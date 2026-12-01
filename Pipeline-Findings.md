@@ -35,7 +35,8 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-20 | Smaller storage edge cases | DESIGN.md | Low | Resolved (2026-10-27); the 1970 wait still needs an on-Pi check |
 | PF-21 | Records from before a restart across midnight go into the next day's segment | DESIGN.md | Medium | Open (found 2026-10-28, after this review) |
 | PF-22 | Deleting the run directory defeats the one-listener lock | Both docs | Low | Open (seen on the Pi 2026-11-30) |
-| PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Open (seen on the Pi 2026-11-30) |
+| PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Decided 2026-11-30: fix (before the soak, SoakTargets.md D4) |
+| PF-24 | A sensor offline spell leaves no GAP record in the log | DESIGN.md | Medium | Decided 2026-11-30: the hub writes a GAP (before the soak, SoakTargets.md D4) |
 
 Resolved since the first pass: `storage_main.c` now exists, `seq_resume` is documented in DESIGN.md, and DESIGN.md's memory budget now matches the single pending buffer (see *What meets the plans*).
 
@@ -320,7 +321,18 @@ Seen on the Pi 2026-11-30, during rung 4.
   - About 200 readings in that run have stored times up to about 2 min late.
 - **Why it matters:** light exposure over the day is exactly what analysis will add up, and the blur lands on the periods when something went wrong. Normal operation is unaffected (receive time ≈ read time).
 - **Candidate fix (not chosen):** the sensor already sends 0 in the 16 B message's `seq` field (offset 8), and the hub never uses it on hop 1. The sensor could send "ms since this reading was taken" there, and the hub would stamp `receive time − age`. That keeps the 16 B size. It needs a DESIGN.md and wire-format decision first.
-- **Still to do:** decide whether to fix or document it as a limit.
+- **Decided (2026-11-30): fix it** before the soak ([SoakTargets.md](SoakTargets.md) D4). Still to do: settle the wire format (the age field's meaning changes DESIGN.md's message table), then test first.
+
+### PF-24: A sensor offline spell leaves no GAP record in the log
+Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
+- **DESIGN.md:** "whichever component refuses a reading records the gap … so no reading is ever lost silently", and the analysis rows judge "insufficient data" by "GAP records or offline periods".
+- **What happens today:** a failed I2C read makes no message and uses no counter, so the hub sees no counter jump. The offline spell shows only as `i2c_read_error` / `sensor_offline` / `sensor_online` on the sensor's stderr and `sensor_timeout` / `sensor_resumed` on the hub's. The stored log has a stretch of time with no records and nothing saying why.
+- **Why it matters:** analysis reads only the stored log, so it can see missing readings but not that the sensor was offline.
+- **Decided (2026-11-30): the hub writes a GAP** for the spell ([SoakTargets.md](SoakTargets.md) D4).
+- **Still to do (plan before code):**
+  - Where the GAP's count comes from: the hub's estimate from elapsed time over the sensor's period, or the sensor reporting how many slots it skipped when it comes back.
+  - How it sits with the `sensor_restart` decision (Sensor-Pipeline.md), which writes no GAP because the hub can't know the count.
+  - Tests first in `HAC` / `HTO` style.
 
 ## What meets the plans
 
@@ -364,4 +376,5 @@ The remaining "Still to do" lines from the findings above, gathered in one place
 | PF-20 | Seeing the 120 s clock wait run | The Pi with the network unplugged |
 | PF-21 | Restart across midnight puts old records in the new day's segment | Decide the case, then fix test first |
 | PF-22 | A second storage (or hub) can start if the run directory is deleted under the first | Choose where the lock lives, then fix test first (LCK pattern) |
-| PF-23 | Readings delayed before the hub carry the hub's late receive time | Decide: fix (age field on hop 1) or document as a limit |
+| PF-23 | Readings delayed before the hub carry the hub's late receive time | Decided: fix. Settle the wire format, then test first |
+| PF-24 | A sensor offline spell leaves no GAP record | Decided: the hub writes a GAP. Settle where the count comes from, then test first |
