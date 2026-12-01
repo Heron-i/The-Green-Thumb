@@ -33,6 +33,9 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-18 | The log sink was chosen by one side | Sensor-Pipeline.md | Low | Resolved in docs (2026-10-27) |
 | PF-19 | The Code map is out of date | Sensor-Pipeline.md | Low | Resolved (2026-10-27) |
 | PF-20 | Smaller storage edge cases | DESIGN.md | Low | Resolved (2026-10-27); the 1970 wait still needs an on-Pi check |
+| PF-21 | Records from before a restart across midnight go into the next day's segment | DESIGN.md | Medium | Open (found 2026-10-28, after this review) |
+| PF-22 | Deleting the run directory defeats the one-listener lock | Both docs | Low | Open (seen on the Pi 2026-11-30) |
+| PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Open (seen on the Pi 2026-11-30) |
 
 Resolved since the first pass: `storage_main.c` now exists, `seq_resume` is documented in DESIGN.md, and DESIGN.md's memory budget now matches the single pending buffer (see *What meets the plans*).
 
@@ -280,6 +283,45 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
   - **Not tested yet:** the wait itself has not been seen running, because WSL's clock is always synced. It needs a check on the Pi with the network unplugged.
   - **Doc follow-up (2026-10-27):** Sensor-Pipeline.md's *Not done yet (Mechanism D)* still listed "the 1970 file" as unfixed, saying a proper fix meant `storage_main` waiting for the clock. That wait now exists, so the bullet was reworded to the open item: the on-Pi check of the clock wait.
 
+## Found after the review
+
+### PF-21: Records from before a restart across midnight go into the next day's segment
+Raised 2026-10-28 while building H10; not part of the original 2026-10-26 review.
+- **DESIGN.md:** "one segment file per UTC day". That should hold by each record's timestamp, not by when storage happens to flush it.
+- **What PF-06 covered:** storage that keeps running through midnight. `gt_storage_rollover` now flushes the old day's records into the old segment first.
+- **What it didn't cover:** a storage (or Pi) restart that spans midnight. On start, `gt_storage_open` reuses the newest segment only if its date is today's or later, and otherwise starts today's file ([src/storage_open.c:261-265](src/storage_open.c#L261-L265)). Records stamped before midnight then go into the new day's file. Those are:
+  - records still waiting in the hub's 1024-record queue while storage was down;
+  - records that arrive during the 120 s clock wait (PF-20).
+- **The opposite case (plausible):** the Pi has no RTC, so after a reboot the clock may be behind until NTP syncs. Records stamped today then go into yesterday's file, because the open rule reuses the newest segment ("the clock may be behind"), until a rollover.
+- **Candidate fixes (none chosen):**
+  - Split each flush by each record's own day. This is the alternative PF-06 rejected as a larger change; it is exact for both cases.
+  - At open, pick the segment for the first pending record's day instead of today's. Smaller, but it only covers the restart case.
+- **Still to do:** confirm which case matters (restart across midnight, clock behind after boot, or both), then fix it test first (`SOP` / `SFL` / `SRO` style). DESIGN.md's "≤ 1 s" note under PF-06 should then name the restart case too.
+
+### PF-22: Deleting the run directory defeats the one-listener lock
+Seen on the Pi 2026-11-30, during the rung 3 run.
+- **Both docs:** "one listener per socket, enforced by a lock" (Sensor-Pipeline.md *Decisions*) and "two storage processes can never touch one segment" (DESIGN.md, Mechanism D/E rows).
+- **What happened:** three attempts each began with `rm -rf /tmp/plantpi ~/gt-run` while the previous attempt's processes were still alive. `pgrep` then showed three `storage_main`s running at once (plus an older hub and light process). Each new storage found no lock file, created a fresh one and took a lock on it, while the old storage still held its lock on the deleted file.
+- **Why it happened:** the lock is an `fcntl` lock on `<socket>.lock`, which sits next to the socket in the run directory. A lock belongs to a file, not to a path name, so deleting the file and making a new one at the same path gives a second lock that doesn't clash with the first.
+- **Why no harm was done this time:** the log directory was deleted too, so each old storage was writing into a deleted directory, and the verified log came from the newest storage alone. The two older storages exited 1 at SIGTERM, which fits being unable to write the clean-shutdown marker into a deleted directory.
+- **The risky case:** only the run directory goes (`/run/plantpi` is a tmpfs), while the log directory (`/var/lib/plantpi`) stays. Then two storages would recover and append to the same segment. The hub has the same pattern (`hub.sock.lock`): a second hub would take over the socket path and orphan the first.
+- **Candidate fixes (none chosen):**
+  - Storage also takes a lock inside the log directory it writes (e.g. `<log dir>/.lock`), so the lock lives with the data it protects.
+  - Or move `storage.sock.lock` into the log directory outright.
+- **Still to do:** pick one, test first with the existing `fork()`-based LCK pattern.
+
+### PF-23: Readings delayed before the hub get the hub's late receive time
+Seen on the Pi 2026-11-30, during rung 4.
+- **DESIGN.md:** the record's timestamp is the hub's µs receive time. The 2026-10-23 hop-2 decision chose this so a record waiting in the *hub's* queue keeps its real time.
+- **What it misses:** readings that wait *before* the hub, in the light process's 64-slot ring (hub down) or in the kernel socket buffer (hub frozen), are stamped when the hub finally receives them.
+- **Seen on the Pi:**
+  - After the 267 s hub kill, the 64 buffered readings were committed in one batch the moment the hub came back, so they carry nearly the same timestamp.
+  - After the 134 s `SIGSTOP`, the 134 readings sent while the hub was frozen were committed within 1 s of `SIGCONT`.
+  - About 200 readings in that run have stored times up to about 2 min late.
+- **Why it matters:** light exposure over the day is exactly what analysis will add up, and the blur lands on the periods when something went wrong. Normal operation is unaffected (receive time ≈ read time).
+- **Candidate fix (not chosen):** the sensor already sends 0 in the 16 B message's `seq` field (offset 8), and the hub never uses it on hop 1. The sensor could send "ms since this reading was taken" there, and the hub would stamp `receive time − age`. That keeps the 16 B size. It needs a DESIGN.md and wire-format decision first.
+- **Still to do:** decide whether to fix or document it as a limit.
+
 ## What meets the plans
 
 **DESIGN.md**
@@ -308,3 +350,18 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
 3. ~~**Fix or document PF-06 and PF-07.**~~ **Done (2026-10-26):** both fixed test-first; see their Resolution lines.
 4. ~~**Mark PF-09's rows as planned**~~ (done 2026-10-26) and settle PF-10's heartbeat owner thread. **Proposed (2026-10-27):** the rx thread, written into both documents and marked pending Lucas, who owns the heartbeat.
 5. ~~**Clean up the docs:** PF-15 (restore "raw count"), PF-17 (Status ownership and file scope), PF-19 (Code map).~~ **Done** (PF-15 2026-10-26; PF-17 and PF-19 2026-10-27). Who owns each Status section is left to the team (PF-17).
+
+## Still open
+The remaining "Still to do" lines from the findings above, gathered in one place (as of 2026-11-30). Everything else is resolved.
+
+| Finding | What's left | Needs |
+|---|---|---|
+| PF-05 | Evidence that a `kill9` recovery actually cut a torn tail (`records_removed > 0`): the script deletes its work directory after a passing run | Keep the round logs on a pass, then rerun `kill9 50` |
+| PF-09 | Disk-full and read-only handling: `ENOSPC`, the 64 KB `statvfs` reserve, `EROFS` (`storage_disk_full`, `storage_readonly`) | A "disk full" status out of the file seam first |
+| PF-10 | Storage heartbeat from the rx thread | Lucas confirms; built with `sup.sock` (Mechanism E) |
+| PF-11 | The real-process check (`storage_main -n 1 -t 1` + `storage_feed SOCK 50 10` → about 50 `storage_commit records=1` lines), then the (N, T) experiment | WSL for the check; the Pi for the experiment |
+| PF-12 | A recorded `storage_faults.sh sigterm` / `kill9` run with the `--sent` settle check | WSL |
+| PF-20 | Seeing the 120 s clock wait run | The Pi with the network unplugged |
+| PF-21 | Restart across midnight puts old records in the new day's segment | Decide the case, then fix test first |
+| PF-22 | A second storage (or hub) can start if the run directory is deleted under the first | Choose where the lock lives, then fix test first (LCK pattern) |
+| PF-23 | Readings delayed before the hub carry the hub's late receive time | Decide: fix (age field on hop 1) or document as a limit |

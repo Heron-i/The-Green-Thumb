@@ -19,12 +19,12 @@ Since 2026-10-26 the file also holds a second top-level part, *Mechanism D: stor
 - **IPC seam (same idea as the I2C seam):** `src/ipc_sock.c` is the only file that makes **client-side** socket system calls (`socket`, `connect`, `send`, `close`). Servers make their own (see *Decisions*, PF-16). The IPC client (`src/ipc_client.c`) talks to the socket only through `gt_sock_ops` (`connect` / `send` / `disconnect` / `destroy`), with the current time passed in as `now_ms`. Tests swap in `tests/fake_sock.h`, so the backoff, ring and GAP logic all run in WSL/CI with no hub and no real waiting.
 
 ### Code map
-How the modules work together to carry a reading from sensor → IPC → hub → storage. Legend: ✅ done · ☐ later. The IPC phase (Steps 10–24) is complete, and so is the hub (H1–H9, 2026-10-28: `hub_main` replaces the `hub_listen` stand-in, which stays as an on-Pi debugging tool). The storage process is built (*Mechanism D: storage* at the end of this file has its own, more detailed code map).
+How the modules work together to carry a reading from sensor → IPC → hub → storage. Legend: ✅ done · ☐ later. The IPC phase (Steps 10–24) is complete, and so is the hub (H1–H9, 2026-10-28: `hub_main` replaces the `hub_listen` stand-in, which stays as an on-Pi debugging tool). The light process is built too (H10, 2026-10-28: `light_sensor_main.c` around a testable `light_loop.c`), and so is Lucas's soil process (S0–S3: `soil_sensor_main.c` around `soil_loop.c`). The storage process is built (*Mechanism D: storage* at the end of this file has its own, more detailed code map).
 
 ```mermaid
 flowchart LR
-    subgraph SENSOR["light_sensor process · light_sensor_main.c ☐ (soil process: same shape, Lucas)"]
-        SMP["sampler ☐<br/>gt_sampler_tick"]
+    subgraph SENSOR["light_sensor process · light_sensor_main.c ✅ (soil process: same shape, soil_loop.c ✅, Lucas)"]
+        SMP["light_loop.c ✅<br/>gt_light_loop_tick: anchored 1 Hz<br/>overrun skip · reinit on probe"]
         DRV["light_sensor.c ✅<br/>gt_light_read"]
         BUS["i2c_bus.c ✅<br/>/dev/i2c-1"]
         HLT["sensor_health.c ✅<br/>gt_health_record"]
@@ -57,13 +57,13 @@ flowchart LR
 
 | Caller | Callee | Passes | Returns |
 |---|---|---|---|
-| sensor main loop | `gt_sampler_tick` | `now_ms` | — |
-| sampler | `gt_light_read` | — | `gt_status` + raw count |
-| sensor main loop | `gt_health_record` | that status + `now_ms` | OFFLINE / ONLINE event |
-| sensor main loop | `gt_ipc_client_send` / `_pump` | `gt_msg{DATA, LIGHT, counter, seq=0, raw}` + `now_ms` | `gt_status` + event flags |
+| `light_sensor_main` | `gt_light_loop_tick` | `now_ms` | `gt_status` + the next due time to sleep until |
+| light loop | `gt_light_read` (`gt_light_reinit` first on a good offline probe) | — | `gt_status` + raw count |
+| light loop | `gt_health_record` | that status + `now_ms` | OFFLINE / ONLINE event |
+| light loop | `gt_ipc_client_send` / `_pump` | `gt_msg{DATA, LIGHT, counter, seq=0, raw}` + `now_ms` | `gt_status` + event flags |
 | `ipc_client.c` | `gt_msg_encode` | `gt_msg` | 16 B frame (into the ring) |
 | `ipc_client.c` | `gt_sock_ops` (`ipc_sock.c`, or the fake in tests) | the frame | OK / FULL (`EAGAIN`) / IO (peer gone) |
-| sensor main loop | `gt_log_format` | the event name + `key=value` fields | the log line |
+| light loop | `gt_log_format` | the event name + `key=value` fields | the log line |
 | hub `recv()` | `gt_ipc_frame_decode` | 17 B buffer + length | `gt_msg`, or CORRUPT / IO |
 | hub rx loop (`gt_hub_serve`) | `gt_hub_accept` | `conn_id` + `gt_msg` + both clocks (`gt_hub_clock`) | `gt_hub_result`: `gt_record` with `seq` left 0 (PF-01) + event flags |
 | hub rx loop | `gt_hub_sender_push`, then `gt_hub_sender_pump` every pass | the unstamped record; `now_ms` | OK / FULL + sender event flags |
@@ -100,7 +100,7 @@ In the worst case a read makes 1 try + 3 retries with 3 × 10 ms gaps, so it wai
 - **The health tracker is generic** (`sensor_health`), not light-only, so the soil process can reuse it. It is a small public struct with no malloc.
 - **Health input:** any non-`GT_OK` result from `gt_light_read` counts as one failure. The driver's 3 retries are already inside a single failed read.
 - **Health output:** `gt_health_record` returns a transition event (`NONE` / `OFFLINE` / `ONLINE`) and the caller logs it. The tracker does no I/O.
-- **Time is passed in** as `now_ms`, matching `gt_sampler_tick`, so tests need no clock.
+- **Time is passed in** as `now_ms`, matching `gt_light_loop_tick`, so tests need no clock.
 - **Test ID prefixes:** `SHR` (sensor health record), `SHS` (sensor health should-read), `SHE` (sensor health event name), `LGF` (log format), `MSE` (message encode), `MSD` (message decode), `CRC` (CRC-32), `RCE` (record encode), `RCD` (record decode), `IFD` (IPC frame decode), `ICO` (IPC client open), `ICC` (IPC client close), `ICS` (IPC client send), `ICR` (IPC client reconnect), `IOV` (IPC client overflow), `IPL` (IPC loopback over a real socket).
 - **Log ownership:** the light sensor's events (`i2c_read_error`, `sensor_offline`, `sensor_online`) are Lily's, as the light process's read-failure handling. The shared formatter (`gt_log_format`) has no owner in the Ownership map because every component uses it, so it counts as **Joint → Architecture integration**. Lily writes it first, as its first caller; give Lucas a heads-up so his components reuse it.
 - **Log line:** `<timestamp_us> <LEVEL> <component> <event>[ key=value ...]`. The timestamp is µs since the Unix epoch, as a plain integer, the same unit as the on-disk record, so logs and records can be joined. The levels are `DEBUG` / `INFO` / `WARN` / `ERROR`. The light process logs `sensor_offline` as WARN and `sensor_online` as INFO.
@@ -111,9 +111,9 @@ In the worst case a read makes 1 try + 3 retries with 3 × 10 ms gaps, so it wai
 - **Message magic is `0xA6`** (proposed), distinct from the on-disk record's `0xA7`, so a record can never be misread as a message.
 - **Truncated messages are rejected at `recv()`,** which must return exactly `GT_MSG_SIZE`, not in decode. Decode keeps its fixed 16 B array.
 - **Range checks stay in the hub:** decode doesn't check that light ≤ 65535. That is the hub's `reading_invalid` check.
-- **Deferred:** `src/light_sensor_main.c` (open → sample → health → send) waited until the IPC client existed. The client was completed on 2026-10-24, so it is now the next item (see *Not done yet*).
+- **Deferred:** `src/light_sensor_main.c` (open → sample → health → send) waited until the IPC client existed. The client was completed on 2026-10-24. **Done 2026-10-28 (H10):** its loop lives in `src/light_loop.c` (LLP), and the main only sleeps and prints log lines.
 - **`hub.sock` is AF_UNIX `SOCK_SEQPACKET`** (decided 2026-10-24). The kernel keeps message boundaries, so each `send()` is one whole 16 B message and each `recv()` returns exactly one message. A short message shows up as a short `recv()`, which is where DESIGN.md rejects it, and there are no partial sends to track. `SOCK_STREAM` would need frame reassembly and resync code in the hub.
-- **`hub_listen` stands in for the hub on the Pi** (decided 2026-10-24) until `gt_hub_accept` and the hub process exist. It's a small tool (`src/hub_listen_main.c`, `make hub_listen`) that prints each decoded message and flags counter gaps. With it, the kill -9 / kill -STOP fault tests can run now.
+- **`hub_listen` stands in for the hub on the Pi** (decided 2026-10-24) until `gt_hub_accept` and the hub process exist. It's a small tool (`src/hub_listen_main.c`, `make hub_listen`) that prints each decoded message and flags counter gaps. With it, the kill -9 / kill -STOP fault tests can run now. **Replaced 2026-10-28** by `hub_main` (H8); `hub_listen` stays as an on-Pi debugging tool.
 - **The client never blocks the sampler:** every socket call is non-blocking, and `send` uses `MSG_NOSIGNAL`, so a dead hub returns `EPIPE` instead of raising SIGPIPE, which would kill the sensor process.
 - **Time is passed in** (`now_ms` on `gt_ipc_client_send` / `_pump`), as with the health tracker, so the backoff tests need no clock and no sleeps.
 - **Events are returned, not logged:** the client returns `GT_IPC_EV_DISCONNECT` / `_RECONNECT` / `_OVERFLOW` bit flags, and the caller logs `ipc_disconnect` / `ipc_reconnect` / `ipc_overflow`, the same pattern as `gt_health_record`.
@@ -204,7 +204,7 @@ gt_status (*recv)(void *ctx, uint8_t *buf, size_t cap, size_t *len_out);
 - **API shape:** `gt_hub_sender_open_ops(ops, ctx)` (doesn't connect; owns the ctx as the client does), `gt_hub_sender_push(sender, const gt_record *unstamped, now_ms)` → OK / FULL / INVAL, `gt_hub_sender_pump(sender, now_ms)` → event flags, `gt_hub_sender_close`, and a stats getter (queued, refused, `next_seq`, `has_own`).
 
 ### Test prefixes (reserved; none collide with the existing ones)
-`NSQ` next seq (fresh, running, empty log, reply ahead of the counter, NULL), `HAC` hub accept (fields, `seq` left 0, timestamp), `HSO` sender open/close, `HSR` resume wait (deadline, bad reply, IO, nothing sent before the reply), `HSS` sending (stamp on OK only, FULL keeps the head, IO keeps the head, the counter survives a reconnect), `HSQ` queue full and GAP, `HSL` loopback against `gt_storage_serve` over a real socket (a storage restart in the middle leaves a GAP for a running sender and none after a SIGTERM). Added 2026-10-27 with *Hub steps*: `HTO` hub timeouts, `HEV` hub event names, `HRX` hub rx loop over real sockets, `LLP` light process loop. Added 2026-10-28: `SSO` / `SSR` / `SSC` / `SSI` soil seesaw driver open / read / close / reinit; `SLC` / `SLS` / `SLH` / `SLI` soil loop create / sampling / health / IPC.
+`NSQ` next seq (fresh, running, empty log, reply ahead of the counter, NULL), `HAC` hub accept (fields, `seq` left 0, timestamp), `HSO` sender open/close, `HSR` resume wait (deadline, bad reply, IO, nothing sent before the reply), `HSS` sending (stamp on OK only, FULL keeps the head, IO keeps the head, the counter survives a reconnect), `HSQ` queue full and GAP, `HSL` loopback against `gt_storage_serve` over a real socket (a storage restart in the middle leaves a GAP for a running sender and none after a SIGTERM). Added 2026-10-27 with *Hub steps*: `HTO` hub timeouts, `HEV` hub event names, `HRX` hub rx loop over real sockets, `LLP` light process loop. Added 2026-10-28: `LSI` light sensor reinit (`gt_light_reinit`, H10); `SSO` / `SSR` / `SSC` / `SSI` soil seesaw driver open / read / close / reinit; `SLC` / `SLS` / `SLH` / `SLI` soil loop create / sampling / health / IPC.
 
 ### Follow-ups this contract creates
 - **DESIGN.md:** done 2026-10-26. The Hub → storage rows, the hub-queue budget and *At what rate* now say a record gets its `seq` + CRC when it is sent.
@@ -543,9 +543,9 @@ This completes rung 5 end to end: the driver detects the failure, the tracker tu
 
 ### Later (not scheduled)
 - **Hardware check:** run `make light_probe` on the Pi and record the rung 1–4 results and jitter numbers under Status.
-- **Hub implementation:** `gt_hub_accept` validates a message, stamps the receive time, and builds the unstamped `gt_record` it queues (`seq` + CRC are added at send; see *Hub contract (hop 2)*). The hub process then replaces `hub_listen`, and the on-Pi rungs of the IPC ladder (see *Verification*) are run again against it.
-- **Hop 2 sender (hub → `storage.sock`):** uses the `ipc_sock` seam with a new `recv` op to read `seq_resume`, and sends 24 B records from its own 1024-record queue (DESIGN.md: hub queue, about 17 min). It is not the 16 B `gt_ipc_client`, whose ring holds messages. Its states and API are in *Hub contract (hop 2)*.
-- **`src/light_sensor_main.c`:** sampler at 1000 ms + health tracker + IPC client, plus a heartbeat to `sup.sock`. Log lines go to stderr (*Decisions*, PF-18) with wall-clock timestamps.
+- ~~**Hub implementation:** `gt_hub_accept` validates a message, stamps the receive time, and builds the unstamped `gt_record` it queues.~~ **Done (2026-10-28, H2–H3, H8):** `src/hub.c`, `src/hub_server.c`, `src/hub_main.c`. The on-Pi rungs of the IPC ladder (see *Verification*) still need running against it.
+- ~~**Hop 2 sender (hub → `storage.sock`).**~~ **Done (2026-10-28, H1, H4–H7):** the seam's `recv` op and `src/hub_sender.c`; see *Hub contract (hop 2)*.
+- ~~**`src/light_sensor_main.c`.**~~ **Done (2026-10-28, H10):** around `src/light_loop.c`; logs to stderr (PF-18). The heartbeat to `sup.sock` still waits on Mechanism E.
 
 ### Hub steps (H1–H10)
 Planned 2026-10-27. These build *Hub contract (hop 2)* plus the hub's receive side, its process main and the light process. The workflow is the same as above: tests first, one function or one test case per write.
@@ -599,6 +599,12 @@ typedef struct { uint64_t wall_us; uint64_t mono_ms; } gt_hub_clock;
 - **New log events:** `sensor_connected`, `sensor_disconnected`, `sensor_refused reason=too_many` (a ninth connection), `hub_start`, `hub_stop`.
 - **Tests:** `fake_sock` keeps 1100 sent frames (was 256) so a full queue can be checked. HRX doesn't wait out a real 3 s timeout (HTO covers the logic).
 - **H9 result (WSL, 2026-10-28):** storage `-n 16`, light at 10 Hz and soil at 1 Hz for 25 s, storage `kill -9` at 4 s (down 5 s), hub `kill -9` at 14 s (down 1 s). 275 readings made: 261 stored and 14 covered by storage's `recovery_gap` (the batch the kill lost); the hub kill lost none (the sensor rings resent). `log_verify` passed, and `--sent 156..274` from `hub_stop` gave `lost=0`. With the default `-n 64`, the same kill landed before the first commit, so the log was empty on restart and the loss (46 readings) shows only as `unclean_shutdown`: the documented empty-log case.
+- **H10 (2026-10-28):** the loop went into `src/light_loop.c` (`gt_light_loop_init` / `gt_light_loop_tick`, LLP 12 cases), so `light_sensor_main.c` only sleeps until the due time each tick returns and prints log lines. Added along the way:
+  - `gt_light_reinit` (LSI, 3 cases): a good probe while offline re-runs the chip's init and reads again, because a replugged BH1750 has lost its mode and its first value is stale.
+  - `0xFFFF` is still sent (real data) and also logs `light_saturated`.
+  - A tick that finds `now` past the due time skips the missed slots and logs `sample_overrun skipped=N` instead of reading in a burst.
+  - The counter goes up once per reading handed to the client, sent or refused, so a client GAP covers the refused counters; a failed read uses no counter.
+  - Makefile target `light_sensor`.
 
 ## Files
 - **Done (Step 0):** `include/i2c_bus.h`, `src/i2c_bus.c`, `include/light_sensor.h`, `src/light_sensor.c`, `src/light_probe_main.c`, `tests/check.h`, `tests/fake_i2c.h`, `tests/test_light_{open,read,close}.c`
@@ -611,7 +617,12 @@ typedef struct { uint64_t wall_us; uint64_t mono_ms; } gt_hub_clock;
   - **New sources:** `src/ipc_client.c` (Steps 16–20, plus `gt_ipc_client_open` in Step 22), `src/ipc_sock.c` (Step 22), `src/hub_listen_main.c` (Step 23).
   - **Modified:** `include/ipc.h` (Step 11), `include/ipc_sock.h` (Step 11, `gt_ipc_client_open_ops`), `src/ipc_msg.c` (Step 14), `tests/test_ipc_close.c` (Step 18, ICC-03), `tests/test_ipc_open.c` (Step 21, ICO-03/04), `Makefile` (Step 23, the `hub_listen` target only), `DESIGN.md` (Step 24).
   - **All done (2026-10-24):** every file above. The `hub_listen` instance lock also added a Decision to this file (Step 23).
-- **Untouched:** the driver and the I2C seam. Through Step 9, the `Makefile` was untouched too, since its wildcards cover new files.
+- **Hub steps H1–H10 (2026-10-28):**
+  - **New sources:** `include/hub.h` (rewritten), `src/hub.c`, `include/hub_sender.h`, `src/hub_sender.c`, `include/hub_server.h`, `src/hub_server.c`, `src/hub_main.c`, `include/light_loop.h`, `src/light_loop.c`, `src/light_sensor_main.c`.
+  - **New tests:** `tests/test_hub_{accept,timeout,event,serve}.c`, `tests/test_hub_sender_{open,resume,send,queue,loopback}.c`, `tests/test_light_loop.c`, `tests/test_light_reinit.c`.
+  - **Modified:** `include/ipc_sock.h`, `src/ipc_sock.c` and `tests/fake_sock.h` (H1, `recv`); `src/light_sensor.c` and `include/light_sensor.h` (`gt_light_reinit`); `Makefile` (`hub_main`, `light_sensor` targets).
+- **Soil steps S0–S3 (Lucas, 2026-10-28):** `src/soil_sensor.c`, `src/soil_loop.c`, `src/soil_sensor_main.c`, `src/soil_probe_main.c`, `tests/test_soil_*.c`, `tests/soil_loop_harness.h`.
+- **Untouched (through Step 24):** the driver and the I2C seam. Through Step 9, the `Makefile` was untouched too, since its wildcards cover new files.
 
 ## Verification
 ```
@@ -633,10 +644,10 @@ Like the "electrically alive" ladder: each rung can only be checked once the run
 |---|---|---|---|
 | 1 | The client's logic: backoff timing, ordering, GAP accounting, events fire once | IFD/ICO/ICC/ICS/ICR/IOV against `fake_sock.h` (WSL/CI) | all pass under `make test` / `asan` / `memcheck` |
 | 2 | Real kernel behaviour: `ENOENT` / `ECONNREFUSED` before the hub is up, `EPIPE` without SIGPIPE, SEQPACKET message boundaries, two sensors on one socket | IPL (WSL/CI) | IPL 5/5 |
-| 3 | A live light reading reaches a hub | Pi: `hub_listen /run/plantpi/hub.sock` + the light process (`light_sensor_main.c`, the next item after Step 24), for 10 min | messages = elapsed seconds ±1, no counter gaps, and covering the sensor drops the raw count |
+| 3 | A live light reading reaches a hub | Pi: `hub_listen /run/plantpi/hub.sock` + the light process (`build/light_sensor`, `make light_sensor`; built 2026-10-28), for 10 min | messages = elapsed seconds ±1, no counter gaps, and covering the sensor drops the raw count |
 | 4 | The client survives hub failures | Pi: `kill -9 hub_listen` for 10 s, then for 90 s; `kill -STOP` for 60 s | 10 s: one `ipc_disconnect` + `ipc_reconnect`, about 10 buffered readings arrive in order, no gap. 90 s: `ipc_overflow`, then a GAP with `value` ≈ 26 (90 − 64), and the data counters + `gap.value` cover every counter. STOP: sends get `EAGAIN` while sampling holds 1 Hz with p99 jitter < 10 ms (the client never blocks) |
 | 5 | The soil sensor joins | Pi: Lucas's soil process uses the same client (`sensor_id = SOIL`), and both processes feed one `hub_listen` | both streams arrive interleaved, each with its own contiguous counters |
-| 6 | The real hub | Pi: the hub process (`gt_hub_accept`) replaces `hub_listen` | rungs 3–5 pass again, and `storage.sock` receives valid 24 B records |
+| 6 | The real hub | Pi: the hub process (`build/hub_main`, built 2026-10-28) replaces `hub_listen` | rungs 3–5 pass again, and `storage.sock` receives valid 24 B records |
 
 ## Status
 _Update at the end of the day, when asked: tick the step table, and add one Log entry with the date, what landed, test counts, and anything surprising._
@@ -669,24 +680,36 @@ _Update at the end of the day, when asked: tick the step table, and add one Log 
 | 23 | `hub_listen` on-Pi tool + instance lock | ✅ Done (2026-10-24): `make hub_listen` builds; smoke-tested in WSL against the real client |
 | 24 | Docs (DESIGN.md, this file) | ✅ Done (2026-10-24) |
 | — | IPC ladder rungs 1–2 (WSL/CI) | ✅ Pass (2026-10-24): rung 1 IFD/ICO/ICC/ICS/ICR/IOV, rung 2 IPL 5/5 |
-| — | IPC ladder rungs 3–6 (on the Pi) | ☐ Needs `src/light_sensor_main.c` (rungs 3–4), the soil process (rung 5) and the hub (rung 6) |
-| — | On-Pi `light_probe` run | ☐ Not recorded |
+| H1 | Socket seam gains `recv` | ✅ Done (2026-10-28): existing tests unchanged, scratchpad smoke test |
+| H2 | `src/hub.c`: create, destroy, `gt_hub_accept` | ✅ Done (2026-10-28): HAC 13 |
+| H3 | Hub timeouts and event names | ✅ Done (2026-10-28): HTO 6, HEV 4 |
+| H4 | `hub_sender` open/close, waiting for `seq_resume` | ✅ Done (2026-10-28): HSO 3, HSR 8 |
+| H5 | Sending: stamp on OK only, counter kept across reconnects | ✅ Done (2026-10-28): HSS 7 |
+| H6 | Queue full and the GAP | ✅ Done (2026-10-28): HSQ 6 |
+| H7 | Sender loopback against real `gt_storage_serve` | ✅ Done (2026-10-28): HSL 4 |
+| H8 | `gt_hub_serve`, `src/hub_main.c`, `make hub_main` | ✅ Done (2026-10-28): HRX 6 |
+| H9 | WSL end to end with `kill -9` of hub and storage | ✅ Done (2026-10-28): 261 stored + 14 GAP-covered of 275; `log_verify --sent 156..274` `lost=0` (see *Changes from the plan*) |
+| H10 | `src/light_loop.c` + `src/light_sensor_main.c`, `gt_light_reinit` | ✅ Done (2026-10-28): LLP 12, LSI 3; `make light_sensor` builds |
+| — | On-Pi `light_probe` run | ✅ Pass (2026-11-30): checks 1–4 PASS; 300/300 reads, interval mean 1000.000 ms (997.6–1002.4), jitter p50 72 µs, **p99 110 µs** (limit 10 ms), one 2.5 ms outlier; raw count followed a hand cover (≈250 → 19) |
+| — | IPC ladder rung 3 on the Pi (light → `hub_main` → `storage_main`, 10 min) | ✅ Pass (2026-11-30): `light_stop counter=599 sent=599`, `hub_stop sent=599`, `storage_stop clean=1 committed=599`; `log_verify --sent 0..598` PASS, `lost=0`; 598.25 s of run = exactly 599 readings; no `i2c_read_error`, `sensor_seq_gap` or `sample_overrun` |
+| — | IPC ladder rung 4 on the Pi (hub `kill -9` / `kill -STOP`) | ✅ Pass (2026-11-30): **49.5 s kill** → disconnect + reconnect, no overflow, `counter=182` = `data=182`, `gaps=0`. **267 s kill** → overflow after 64 s, reconnect 1.4 s after the hub restarted, one GAP of 204 readings, 353 data + 204 = 557 readings = the run length. **134 s STOP** → no light events, no `sample_overrun`, backlog of 134 committed within 1 s of CONT. `log_verify` PASS on both runs |
+| — | IPC ladder rung 6 on the Pi (real hub) | ✅ In effect (2026-11-30): rungs 3–4 ran against `hub_main` + `storage_main`, not `hub_listen`. Rung 5 against it is still to do |
 | S0 | Soil seesaw driver (`src/soil_sensor.c`), SSO/SSR/SSC tests, `soil_probe` | ✅ Done (2026-10-28): SSO 7/7, SSR 10/10, SSC 2/2; `make test`, `make asan`, `make memcheck` green in WSL |
 | — | On-Pi `soil_probe` run | ✅ Pass (2026-10-28): checks 1–4 PASS on the Pi; sensor alive. Raw air/wet counts and jitter numbers not yet recorded |
 | S1 | `gt_soil_reinit` (shared `init_chip`, mirrors `gt_light_reinit`) | ✅ Done (2026-10-28): SSI 4/4; `make test`, `make asan`, `make memcheck` green in WSL |
 | S2 | `src/soil_loop.c`: schedule, health, 5 s offline probe, open retry, IPC send/pump | ✅ Done (2026-10-28): SLC 4/4, SLS 4/4, SLH 4/4, SLI 2/2; `make test`, `make asan`, `make memcheck` green in WSL |
 | S3 | `src/soil_sensor_main.c` + `make soil_sensor` | ✅ Builds in WSL (2026-10-28); first real run is rung 5 |
-| — | IPC ladder rung 5 on the Pi (soil → hub → storage, with unplug/replug and `log_verify --sent`) | ⏸ Deferred (2026-10-28): hardware test, to be done later |
+| — | IPC ladder rung 5 on the Pi (soil → hub → storage, with unplug/replug and `log_verify --sent`) | ⏸ Deferred (2026-10-28; again 2026-11-30): needs the sensor in a real plant's soil |
 | — | Soil at the real 60 s period on the Pi (about 1 h, steady counters) | ⏸ Deferred (2026-10-28): hardware test, to be done later |
 | — | Hop-2 (hub→storage) format | ✅ Decided 2026-10-23: the 24 B record (see Decisions) |
 
 ### Not done yet
-The IPC client is complete (Steps 10–24): send, pump, the 64-slot ring, reconnect backoff, overflow with the GAP message, stats, and the Linux socket layer, with `hub_listen` standing in for the hub. These are what's left before a reading can travel from the light sensor to storage, next item first:
-- **`src/light_sensor_main.c`** (not started, next): the 1000 ms sampler, the health tracker and the IPC client (`send` each reading, `pump` every tick), plus a heartbeat to `sup.sock`. Its log lines go to stderr with wall-clock timestamps (*Decisions*, PF-18). Its prerequisite, the IPC client, is now done. It unblocks IPC ladder rungs 3–4 on the Pi against `hub_listen`.
-- **`gt_hub_accept`** (no `src/hub.c` yet): its signature was updated in Step 7 to output a `gt_record`, but it isn't implemented. It has to validate the message (including the `reading_invalid` range check), stamp `seq` and the µs receive time, and build the record that `gt_record_encode` turns into bytes for `storage.sock`. The hub process that calls it replaces `hub_listen` (rung 6). It must follow the one-listener-per-socket lock rule (*Decisions*), and that is the point where the lock moves into a shared `src/` helper with `fork()`-based tests.
-- **Hop 2 sender** (not started; see *Later*): the hub's 1024-record queue to `storage.sock`, and reading storage's `seq_resume` reply on connect. **The storage process is built** and passes its WSL fault rounds; disk full, the read-only file system, the heartbeat and the on-Pi power pulls are still open. See *Mechanism D: storage* at the end of this file, and its *Not done yet*.
-- **On-Pi `light_probe` run** (not recorded): `make light_probe` on the Pi with the BH1750 attached. Record the rung 1–4 PASS/FAIL results and the jitter numbers in the table above. It needs real I2C, so it can't run in WSL or CI.
-- **On-Pi IPC ladder rungs 3–6** (not run): need the light process (rungs 3–4), Lucas's soil process (rung 5) and the hub (rung 6). See *Verification*.
+Since 2026-10-28 every piece on the path light sensor → hub → storage is built and tested in WSL: the IPC client (Steps 10–24), the hub and its hop-2 sender (H1–H9), and the light process (H10). Lucas's soil process is built too (S0–S3). What's left, next item first:
+- **On-Pi IPC ladder rung 5** (postponed 2026-11-30): the soil process joins the light process on one hub, with unplug/replug and `log_verify --sent`. It needs the soil sensor in a real plant. `light_probe` and rungs 3, 4 and 6 passed on 2026-11-30 (see the table above).
+- **PF-22 and PF-23** (found on the Pi 2026-11-30, Pipeline-Findings.md): the one-listener lock can be dodged by deleting the run directory, and readings delayed in the client ring or a frozen hub get the hub's late receive time.
+- **Records from before a restart across midnight** land in the next day's segment (PF-21, Pipeline-Findings.md). PF-06 only fixed storage running through midnight.
+- **Heartbeats to `sup.sock`:** every `*_main.c` marks where it goes; it waits on Mechanism E (the supervisor, Lucas).
+- **Storage:** disk full, the read-only file system, the heartbeat and the on-Pi power pulls are still open. See *Mechanism D: storage* at the end of this file, and its *Not done yet*.
 
 ### Log
 - **2026-10-23:** Plan written. Step 0 is complete as committed. The last commit says the test structure was verified; this session did not re-run the suite. Next: Step 1.
@@ -746,6 +769,24 @@ The IPC client is complete (Steps 10–24): send, pump, the 64-slot ring, reconn
   - Noted for later, no change made: the client queues a GAP only together with the next accepted reading, never from `pump`. If the sensor goes offline right after an overflow, the GAP waits until readings resume. If the process closes first, the GAP is dropped along with the ring ("Close drops the buffer").
 
   Next: `src/light_sensor_main.c`, then IPC ladder rungs 3–4 on the Pi against `hub_listen`.
+- **2026-10-27:** Pipeline-Findings PF-08 to PF-20 resolved or written into the docs (commit timing, the sent-range check, clock events, log fields, `.corrupt` names, the clock wait, run-time N and T). `Menu-Mechanism-D` merged to `main` (#90). Code-smell refactors (#112–#115): storage split into smaller files (`storage_flusher.c` out of `storage_server.c`), `gt_log_format` down to 3 parameters, fewer returns and simpler conditions. Hub steps H1–H10 planned (*Hub steps*), building the hub before the light process.
+- **2026-10-28:** H1–H10 landed (#116, #118): the socket seam's `recv`, `gt_hub_accept`, timeouts and event names, the hop-2 sender (resume wait, stamping at send, queue full + GAP, loopback against real storage), `hub_main`, and the light process (`light_loop.c`, `gt_light_reinit`). The H9 WSL run with storage and hub `kill -9`s passed `log_verify --sent` with `lost=0`. Lucas's soil driver, loop and process (S0–S3, #120) merged the same day, and `soil_probe` passed checks 1–4 on the Pi.
+
+  Surprises: see *Changes from the plan while building H1–H9* and the H10 bullet there.
+
+  Next: the on-Pi runs (`light_probe`, ladder rungs 3–6), then PF-21.
+- **2026-11-30:** Docs brought up to date with the code (this file, Pipeline-Findings.md with PF-21, Notes-with-Claude.md, PROBLEM.md spelling). Then the first on-Pi runs of the light pipeline, from `main` at `5e585a6`, with the processes started by hand (sockets in `/tmp/plantpi`, logs in the home directory, no `sudo`):
+  - `light_probe`: all four checks PASS, p99 jitter 110 µs.
+  - Rung 3: 599 readings in 598.25 s, sent = committed = 599, `log_verify --sent` `lost=0`.
+  - Rung 4: a 49.5 s hub kill (no overflow, nothing lost), a 267 s hub kill (one GAP of 204 refused readings; data + GAP readings = the run length) and a 134 s `SIGSTOP` (no `sample_overrun`; the backlog arrived within 1 s). The kernel socket buffer held all 134 frozen-hub messages, so the 64-slot ring never filled.
+  - On the Pi's SD card, `storage_commit` fsyncs took 2.9–5.4 ms for 19–69 records.
+
+  Surprises:
+  - Typing slips (`STO=$` without `!`, `.build/` for `./build/`) left processes running from earlier tries. Re-running `rm -rf /tmp/plantpi` under them let three `storage_main`s run at once, because the lock file went with the directory (PF-22). The verified logs came from one storage each.
+  - Readings held during the outages were stamped with the hub's receive time, so about 200 readings in the 267 s / 134 s run carry times up to about 2 min late (PF-23).
+  - `i2cdetect` shows a second device at `0x36` (the soil seesaw) on the same bus.
+
+  Next: rung 5 when the soil sensor is in a plant; meanwhile PF-21, PF-22, PF-23.
 
 # Mechanism D: storage
 
@@ -865,7 +906,7 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
 
 ## Not done yet (Mechanism D)
 - **Disk full and read-only file system:** `ENOSPC`, the 64 KB `statvfs` reserve, and `EROFS` (`storage_disk_full`, `storage_readonly`). Each needs a "disk full" status out of the file seam first.
-- **The hub side of hop 2:** reading `seq_resume` and picking the next `seq` by the max rule (Decisions, PF-03), and the 1024-record queue (see *Not done yet* above).
+- ~~**The hub side of hop 2:** reading `seq_resume` and picking the next `seq` by the max rule (Decisions, PF-03), and the 1024-record queue.~~ **Done (2026-10-28, H4–H9):** `src/hub_sender.c`; see *Hub steps*.
 - **The heartbeat to `sup.sock`:** Mechanism E. Proposed to come from the rx thread (*Decisions*, PF-10, pending Lucas).
 - **The clock wait, on the Pi:** on an empty log `storage_main` now waits up to 120 s for the clock (PF-20), but WSL's clock is always synced, so the wait has not been seen running. Check it on the Pi with the network unplugged.
 - **On-Pi runs:** the fault rounds and power pulls above.
@@ -882,4 +923,4 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
   - A rollover while degraded would have stranded torn bytes in yesterday's segment, which recovery never revisits; found while writing Step 11 and fixed test-first as Step 11b.
   - macOS has no `SOCK_SEQPACKET` for local sockets, no `SOCK_CLOEXEC` / `MSG_NOSIGNAL`, and its leak checker hangs on tests that `fork()`; the socket tests (LBD, SSV) run only on Linux.
 
-  Next: run `storage_faults.sh` in WSL and the power pulls on the Pi, then the hub's hop-2 sender (or Mechanism E).
+  Next: run `storage_faults.sh` in WSL and the power pulls on the Pi, then the hub's hop-2 sender (or Mechanism E). (The `storage_faults.sh` runs were recorded 2026-10-26; the hop-2 sender landed 2026-10-28, H4–H9.)
