@@ -3,25 +3,31 @@ ifeq ($(origin CC),default)
 CC := gcc
 endif
 BUILD ?= build
-BASE_CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 -Iinclude -Itests -pthread
+# Each component folder (include/hub/, include/storage/, ...) is its own -I
+# path, so code keeps writing #include "hub.h" with no folder prefix.
+INCLUDE_DIRS := include $(wildcard include/*/) tests
+BASE_CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 $(addprefix -I,$(INCLUDE_DIRS)) -pthread
 CFLAGS := $(BASE_CFLAGS) $(EXTRA_CFLAGS)
 
-# Library sources are everything in src/ (process main()s should live in
-# src/<name>_main.c and be listed in MAIN_SRC so tests don't link them).
-MAIN_SRC := $(wildcard src/*_main.c)
-LIB_SRC := $(filter-out $(MAIN_SRC),$(wildcard src/*.c))
-HEADERS := $(wildcard include/*.h tests/*.h)
+# Library sources are everything in src/ and its component folders (process
+# main()s live in <name>_main.c and are filtered out so tests don't link them).
+MAIN_SRC := $(wildcard src/*_main.c src/*/*_main.c)
+LIB_SRC := $(filter-out $(MAIN_SRC),$(wildcard src/*.c src/*/*.c))
+HEADERS := $(wildcard include/*.h include/*/*.h tests/*.h)
 
-# Every tests/test_*.c becomes $(BUILD)/test_* linked against all of LIB_SRC.
-TEST_SRC := $(wildcard tests/test_*.c)
-TEST_BINS := $(patsubst tests/%.c,$(BUILD)/%,$(TEST_SRC))
+# Every test_*.c (in tests/ or a tests/ component folder) becomes a flat
+# $(BUILD)/test_* binary linked against all of LIB_SRC. vpath tells make
+# which folders to search for test_%.c.
+TEST_SRC := $(wildcard tests/test_*.c tests/*/test_*.c)
+TEST_BINS := $(addprefix $(BUILD)/,$(basename $(notdir $(TEST_SRC))))
+vpath test_%.c $(sort $(dir $(TEST_SRC)))
 
 VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/supervisor_main
 
-$(BUILD)/%: tests/%.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/test_%: test_%.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 

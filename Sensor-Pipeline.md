@@ -978,5 +978,17 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 | E6 | Heartbeat client: 1 Hz `sendto`, never blocks, `GT_SUP_SOCK` unset = off | `test_hb_client.c` (HBC) |
 | E7 | Beats wired into `hub_main`, `light_sensor_main`, `soil_sensor_main`, `storage_main` (rx thread + clock wait); poll / sleep ≤ 1 s | existing tests stay green |
 | E8 | `src/supervisor_main.c` + `make supervisor`; event → log line wording in `src/supervisor_log.c`. WSL end-to-end run (kill -9 hub, kill -STOP storage, SIGTERM shutdown) passed 2026-12-02 | `test_sup_log.c` (SLG) |
-| E9 | systemd unit (`Restart=always`, `WatchdogSec`, `TimeoutStopSec=30`, `oom_score_adj`) | — |
+| E9 | `tools/green-thumb.service` (`Type=notify`, `Restart=always`, `WatchdogSec=10`, `TimeoutStopSec=30`, `OOMScoreAdjust=-500`); READY / WATCHDOG / STOPPING to systemd from `supervisor_main` via `src/sd_notify.c` (no libsystemd). WSL check with a stand-in NOTIFY_SOCKET passed 2026-12-02 | `test_sd_notify.c` (SNF) |
 | E10 | On the Pi: a supervised run of all four children, one `kill -9` and one `SIGSTOP`; then C4 | — |
+
+### Install on the Pi (step E9)
+Run from the repo directory on the Pi, as the user the service should run as (it must be in group `i2c`; `light_probe` working shows it is). `@REPO@` and `@USER@` in the unit are filled from `$PWD` and `$USER`.
+1. Build: `make supervisor`
+2. Install the unit: `sed "s#@REPO@#$PWD#g; s#@USER@#$USER#g" tools/green-thumb.service | sudo tee /etc/systemd/system/green-thumb.service`
+3. Load and start it, and start it at every boot: `sudo systemctl daemon-reload && sudo systemctl enable --now green-thumb`
+4. Check it: `systemctl status green-thumb` (should say `active (running)` once READY=1 arrives) and `journalctl -u green-thumb -f` (every process's log lines; Ctrl-C to leave)
+5. Stop it (ordered shutdown, storage last): `sudo systemctl stop green-thumb`. `sudo systemctl disable green-thumb` stops it starting at boot.
+
+Hand-run tests with `hub_main`, `storage_main` etc. must not run while the service does: the locks make a second copy exit with "already running" (`/run/plantpi` belongs to the service).
+
+**Decided with E9 (2026-12-02):** `OOMScoreAdjust=-500` for the whole service rather than storage alone (DESIGN.md's wording). Lowering one child's `oom_score_adj` needs root; the service runs as a normal user.

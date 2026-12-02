@@ -1,0 +1,50 @@
+# Green Thumb under systemd (Mechanism E, step E9; DESIGN.md Supervisor row
+# "Supervisor itself crashes or hangs").
+#
+# systemd runs supervisor_main, which starts and watches storage, the hub
+# and the light and soil sensors. This file makes the whole system survive
+# an SSH session closing, a supervisor crash or hang, and a reboot.
+#
+# @REPO@ and @USER@ are placeholders, filled in when it is installed (see
+# Sensor-Pipeline.md, "Mechanism E: supervisor", Install on the Pi):
+#   sed "s#@REPO@#$PWD#g; s#@USER@#$USER#g" tools/green-thumb.service \
+#       | sudo tee /etc/systemd/system/green-thumb.service
+
+[Unit]
+Description=Green Thumb plant monitor (supervisor, storage, hub, sensors)
+# Storage still waits up to 120 s for the clock on an empty log itself;
+# starting after time sync just makes that wait rare.
+Wants=time-sync.target
+After=time-sync.target
+
+[Service]
+# "Started" means the supervisor sent READY=1 (every child started).
+Type=notify
+NotifyAccess=main
+ExecStart=@REPO@/build/supervisor_main @REPO@/build /var/lib/plantpi /run/plantpi
+
+# systemd creates /run/plantpi (emptied at each boot) and /var/lib/plantpi
+# (kept: the log) owned by User=, before ExecStart.
+RuntimeDirectory=plantpi
+StateDirectory=plantpi
+User=@USER@
+# /dev/i2c-1 belongs to group i2c on Raspberry Pi OS.
+SupplementaryGroups=i2c
+
+# A supervisor that exits, crashes or stops pinging is restarted.
+Restart=always
+RestartSec=2
+# The supervisor pings about once a second; 10 s without one is a hang.
+WatchdogSec=10
+# Shutdown stops four children one by one, at most 5 s each.
+TimeoutStopSec=30
+# On stop or restart, systemd SIGTERMs (then SIGKILLs) every process in the
+# service, so no child outlives its supervisor. This is the default.
+KillMode=control-group
+# Make the OOM killer pick other programs first. DESIGN.md asked for this
+# on storage alone, but lowering it needs root, and the service runs as a
+# normal user, so it is set for the whole service.
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

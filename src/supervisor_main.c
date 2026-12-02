@@ -24,6 +24,12 @@
  * Every descriptor this process opens is close-on-exec, so children don't
  * inherit sup.sock, its lock or the pipes (step E5's note).
  *
+ * Under systemd (step E9, tools/green-thumb.service) it also tells systemd
+ * how it is doing through NOTIFY_SOCKET (sd_notify.h): READY=1 once every
+ * child has started, WATCHDOG=1 about once a second from the loop (if the
+ * loop hangs the pings stop and systemd restarts the service), and
+ * STOPPING=1 when shutdown begins. Started by hand, none of this happens.
+ *
  * Log lines go to stderr in gt_log_format's format, component
  * "supervisor" (the shared sink, PF-18). Children inherit stderr, so under
  * systemd every process's lines land in the same journal.
@@ -47,11 +53,16 @@
 #include "gt_log.h"
 #include "heartbeat.h"
 #include "listen_sock.h"
+#include "sd_notify.h"
 #include "supervisor.h"
 
 /* The longest poll() waits: timers (heartbeat deadlines, backoff, the
  * shutdown grace) are checked at least this often. */
 #define LOOP_POLL_MS 100
+
+/* How often systemd's watchdog is pinged. The unit's WatchdogSec=10
+ * allows ten times this before systemd steps in. */
+#define WATCHDOG_PING_MS 1000
 
 /* Room for one built path or argument ("/run/plantpi/storage.sock" ...).
  * Socket paths must also fit in 108 bytes; bind() and the children check
@@ -242,6 +253,47 @@ static void log_events(const gt_sup_event events[], size_t event_count)
     }
 }
 
+/* 1 once every registered child has been started at least once: the
+ * moment to tell systemd READY=1. */
+static int all_children_started(const gt_supervisor *supervisor)
+{
+    for (uint8_t child_id = GT_CHILD_STORAGE; child_id <= GT_CHILD_COUNT; child_id++) {
+        const gt_sup_child *child = &supervisor->children[child_id];
+        if (child->argv != NULL && !child->ever_started) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* What the loop tells systemd, and when (sd_notify.h). */
+typedef struct {
+    gt_sd_notify notifier;
+    int          ready_sent;      /* READY=1 has gone out */
+    int          stopping_sent;   /* STOPPING=1 has gone out */
+    uint64_t     last_ping_ms;    /* when WATCHDOG=1 last went out */
+} systemd_link;
+
+/* Once per loop pass: READY=1 the first time every child has started,
+ * STOPPING=1 the first pass after shutdown begins, and WATCHDOG=1 at most
+ * every WATCHDOG_PING_MS. A failed send is ignored: systemd, if it is
+ * there, notices the missing pings on its own. */
+static void tell_systemd(systemd_link *link, const gt_supervisor *supervisor, uint64_t now_ms)
+{
+    if (!link->ready_sent && all_children_started(supervisor)) {
+        gt_sd_notify_send(&link->notifier, "READY=1");
+        link->ready_sent = 1;
+    }
+    if (!link->stopping_sent && supervisor->shutting_down) {
+        gt_sd_notify_send(&link->notifier, "STOPPING=1");
+        link->stopping_sent = 1;
+    }
+    if (now_ms - link->last_ping_ms >= WATCHDOG_PING_MS) {
+        gt_sd_notify_send(&link->notifier, "WATCHDOG=1");
+        link->last_ping_ms = now_ms;
+    }
+}
+
 /* The command-line choices. */
 typedef struct {
     const char *i2c_dev;      /* -i, default /dev/i2c-1 */
@@ -344,6 +396,12 @@ static void supervise(const supervisor_options *options, const child_paths *path
              !options->skip_light, !options->skip_soil);
     log_line(GT_LOG_INFO, "sup_start", fields);
 
+    /* systemd's NOTIFY_SOCKET: off (and silent) when started by hand. */
+    systemd_link link = { .ready_sent = 0, .stopping_sent = 0, .last_ping_ms = 0 };
+    if (gt_sd_notify_open(&link.notifier, getenv(GT_SD_NOTIFY_ENV)) != GT_OK) {
+        log_line(GT_LOG_WARN, "sd_notify_open_error", NULL);
+    }
+
     gt_sup_event events[GT_SUP_STEP_EVENTS_MAX];
     /* Invariant: every event reported so far has been logged. */
     while (!gt_sup_shutdown_done(&supervisor)) {
@@ -368,8 +426,10 @@ static void supervise(const supervisor_options *options, const child_paths *path
         take_beats(sup_fd, &supervisor, now_ms);
         size_t event_count = gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX);
         log_events(events, event_count);
+        tell_systemd(&link, &supervisor, now_ms);
     }
     log_line(GT_LOG_INFO, "sup_stop", NULL);
+    gt_sd_notify_close(&link.notifier);
 }
 
 /* The whole life of the process after the arguments are read. Returns
