@@ -1,4 +1,4 @@
-/* Unit tests for the supervisor's shutdown (src/supervisor.c):
+/* Unit tests for the supervisor's shutdown (src/supervisor/supervisor.c):
  * gt_sup_begin_shutdown, gt_sup_shutdown_done, and gt_sup_step while
  * shutting down.
  *

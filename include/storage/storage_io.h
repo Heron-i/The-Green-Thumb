@@ -11,7 +11,7 @@
  * Storage touches the log directory (/var/lib/plantpi) only through these
  * ops, so tests can swap in tests/fake_file.h: an in-memory directory
  * that can fail a chosen write or fsync and can simulate a power cut. The
- * Linux impl (src/storage_file.c, Mechanism D Step 12a) is the only file
+ * Linux impl (src/storage/storage_file.c, Mechanism D Step 12a) is the only file
  * that makes file system calls.
  *
  * The ctx stands for one directory, and files are named relative to it
@@ -68,7 +68,7 @@ typedef struct {
     void      (*destroy)(void *ctx);
 } gt_file_ops;
 
-/* Linux impl (src/storage_file.c): opens the directory `dir` (e.g.
+/* Linux impl (src/storage/storage_file.c): opens the directory `dir` (e.g.
  * "/var/lib/plantpi") once and keeps it open in the ctx; every op then
  * works on names inside it. A name containing '/' or equal to "." or ".."
  * is GT_ERR_INVAL, so storage can never reach outside its directory.

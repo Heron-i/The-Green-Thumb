@@ -1,4 +1,4 @@
-/* Unit tests for the Linux process ops (src/supervisor_proc.c):
+/* Unit tests for the Linux process ops (src/supervisor/supervisor_proc.c):
  * gt_sup_proc_ops_linux's spawn, kill and reap.
  *
  * Purpose: prove the real ops do what the fake (tests/fake_proc.h)

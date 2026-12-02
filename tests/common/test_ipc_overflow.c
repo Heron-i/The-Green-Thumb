@@ -1,4 +1,4 @@
-/* Unit tests for a full ring in the IPC client (src/ipc_client.c): the
+/* Unit tests for a full ring in the IPC client (src/common/ipc_client.c): the
  * overflow path of gt_ipc_client_send, the GAP message, and
  * gt_ipc_client_stats.
  *

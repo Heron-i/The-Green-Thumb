@@ -1,4 +1,4 @@
-/* Unit tests for the startup recovery scan (src/storage_recover.c):
+/* Unit tests for the startup recovery scan (src/storage/storage_recover.c):
  * gt_recover_scan.
  *
  * Purpose: prove the scan keeps exactly the valid prefix of a segment and

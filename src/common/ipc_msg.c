@@ -8,7 +8,7 @@
  * version check"): anything it rejects is logged as ipc_bad_message.
  *
  * Pure byte packing: no sockets. The client that sends these bytes goes in
- * src/ipc_client.c. */
+ * src/common/ipc_client.c. */
 #include "ipc.h"
 
 #include <stddef.h>

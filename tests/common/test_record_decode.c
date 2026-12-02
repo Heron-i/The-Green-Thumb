@@ -1,4 +1,4 @@
-/* Unit tests for decoding the 24 B record (src/log_record.c):
+/* Unit tests for decoding the 24 B record (src/common/log_record.c):
  * gt_record_decode.
  *
  * Purpose: prove decode reads every field from its documented offset

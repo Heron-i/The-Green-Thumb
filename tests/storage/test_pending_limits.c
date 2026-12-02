@@ -1,4 +1,4 @@
-/* Unit tests for the pending buffer's flush limits (src/storage_pending.c):
+/* Unit tests for the pending buffer's flush limits (src/storage/storage_pending.c):
  * gt_pending_set_limits, and gt_pending_due following them.
  *
  * Purpose: prove N and T can be changed at run time, so DESIGN.md's (N, T)

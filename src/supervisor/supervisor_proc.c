@@ -2,11 +2,11 @@
  * gt_sup_proc_ops_linux).
  *
  * Purpose: the only supervisor code that makes process system calls, the
- * same split as src/ipc_sock.c for client sockets. src/supervisor.c makes
+ * same split as src/common/ipc_sock.c for client sockets. src/supervisor/supervisor.c makes
  * every decision against the gt_sup_proc_ops seam and is tested with
  * tests/fake_proc.h; this file only turns the three ops into fork / exec,
  * kill and waitpid, and is tested with real short-lived programs
- * (tests/test_sup_reap.c). It keeps no state, so the ctx is unused.
+ * (tests/supervisor/test_sup_reap.c). It keeps no state, so the ctx is unused.
  *
  * Linux only: prctl(PR_SET_PDEATHSIG). */
 #include "supervisor.h"

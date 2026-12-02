@@ -1,4 +1,4 @@
-/* Unit tests for the record checksum (src/log_record.c): gt_crc32.
+/* Unit tests for the record checksum (src/common/log_record.c): gt_crc32.
  *
  * Purpose: prove gt_crc32 is the standard CRC-32 (the one zlib, Ethernet
  * and PNG use), so the log can be checked by any off-the-shelf tool, and

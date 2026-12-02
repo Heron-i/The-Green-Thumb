@@ -1,4 +1,4 @@
-/* Unit tests for frames arriving on storage.sock (src/storage.c):
+/* Unit tests for frames arriving on storage.sock (src/storage/storage.c):
  * gt_storage_rx and gt_storage_resume.
  *
  * Purpose: prove storage keeps the hub's connection for everything that is

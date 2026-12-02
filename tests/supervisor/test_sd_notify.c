@@ -1,5 +1,5 @@
 /* Unit tests for telling systemd how the supervisor is doing
- * (src/sd_notify.c): gt_sd_notify_open, gt_sd_notify_send and
+ * (src/supervisor/sd_notify.c): gt_sd_notify_open, gt_sd_notify_send and
  * gt_sd_notify_close.
  *
  * Purpose: prove the supervisor's READY / WATCHDOG / STOPPING messages

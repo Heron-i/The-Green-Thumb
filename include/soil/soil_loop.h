@@ -16,7 +16,7 @@
  * only through three seams. The bus opener gives it an I2C bus (the real
  * one, or a fake_i2c), the IPC client sends to the hub (the real socket,
  * or a fake_sock), and the log callback receives each event (main formats
- * and prints it; tests capture it). src/soil_sensor_main.c is the thin
+ * and prints it; tests capture it). src/soil/soil_sensor_main.c is the thin
  * process around it. */
 
 #define GT_SOIL_PERIOD_MS 60000u   /* DESIGN.md: 1 soil reading per 60 s */

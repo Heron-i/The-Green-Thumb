@@ -1,5 +1,5 @@
 /* Unit tests for recording read results in the sensor health tracker
- * (src/sensor_health.c): gt_health_init and gt_health_record.
+ * (src/common/sensor_health.c): gt_health_init and gt_health_record.
  *
  * Purpose: prove the DESIGN.md rule "after 10 consecutive failures, mark
  * offline", that a success resets the run, and that each transition is

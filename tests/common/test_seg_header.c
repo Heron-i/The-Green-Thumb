@@ -1,4 +1,4 @@
-/* Unit tests for the 16 B segment header (src/log_record.c):
+/* Unit tests for the 16 B segment header (src/common/log_record.c):
  * gt_seg_header_encode and gt_seg_header_decode.
  *
  * Purpose: prove every header field lands at its documented offset

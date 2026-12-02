@@ -1,4 +1,4 @@
-/* Unit tests for opening the STEMMA seesaw soil driver (src/soil_sensor.c)
+/* Unit tests for opening the STEMMA seesaw soil driver (src/soil/soil_sensor.c)
  * against a fake bus: gt_soil_open_bus.
  *
  * Purpose: prove a successful open resets the seesaw, waits for it to boot

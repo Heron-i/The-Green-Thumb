@@ -1,5 +1,5 @@
 /* Unit tests for opening and closing the hub's hop-2 sender
- * (src/hub_sender.c): gt_hub_sender_open_ops and gt_hub_sender_close.
+ * (src/hub/hub_sender.c): gt_hub_sender_open_ops and gt_hub_sender_close.
  *
  * Purpose: prove the sender starts quietly and owns its socket ctx the
  * same way the sensor client does (Sensor-Pipeline.md Decisions,

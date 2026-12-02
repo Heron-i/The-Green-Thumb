@@ -1,4 +1,4 @@
-/* Unit tests for the hub's receive-side check (src/ipc_msg.c):
+/* Unit tests for the hub's receive-side check (src/common/ipc_msg.c):
  * gt_ipc_frame_decode.
  *
  * Purpose: prove the hub accepts exactly one whole 16 B message per recv()

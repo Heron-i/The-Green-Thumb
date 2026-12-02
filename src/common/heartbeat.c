@@ -3,7 +3,7 @@
  * Purpose: turns a gt_hb into the exact bytes a child sends to sup.sock
  * and back (Mechanism E). Fields are written one byte at a time in
  * little-endian order instead of copying the struct, for the same reason
- * as the sensor -> hub message (src/ipc_msg.c): the compiler may add
+ * as the sensor -> hub message (src/common/ipc_msg.c): the compiler may add
  * padding between struct fields. Decode is the supervisor's first check:
  * anything it rejects is logged as heartbeat_bad and dropped.
  *
@@ -14,7 +14,7 @@
 #include <stddef.h>
 
 /* Write `value` into out[0..3], lowest byte first. The same helper as in
- * src/ipc_msg.c, where it is `static` (private to that file), so each
+ * src/common/ipc_msg.c, where it is `static` (private to that file), so each
  * codec keeps its own copy. */
 static void put_u32_le(uint8_t *out, uint32_t value)
 {

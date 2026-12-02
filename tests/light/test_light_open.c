@@ -1,4 +1,4 @@
-/* Unit tests for opening the BH1750 driver (src/light_sensor.c) against a
+/* Unit tests for opening the BH1750 driver (src/light/light_sensor.c) against a
  * fake bus: gt_light_open / gt_light_open_bus.
  *
  * Purpose: prove the driver detects a missing or broken device and leaves

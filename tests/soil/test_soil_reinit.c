@@ -1,5 +1,5 @@
 /* Unit tests for re-initialising the STEMMA seesaw soil driver
- * (src/soil_sensor.c) against a fake bus: gt_soil_reinit.
+ * (src/soil/soil_sensor.c) against a fake bus: gt_soil_reinit.
  *
  * Purpose: prove reinit re-sends the open-time init sequence and re-checks
  * the hardware ID (DESIGN.md failure-mode table, "Sensor replugged or

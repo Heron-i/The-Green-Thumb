@@ -1,4 +1,4 @@
-/* Unit tests for the supervisor's heartbeat deadlines (src/supervisor.c):
+/* Unit tests for the supervisor's heartbeat deadlines (src/supervisor/supervisor.c):
  * gt_sup_watch_start, gt_sup_watch_beat and gt_sup_watch_check.
  *
  * Purpose: prove the supervisor tells a working child from a hung one the

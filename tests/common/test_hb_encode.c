@@ -1,4 +1,4 @@
-/* Unit tests for encoding the 16 B heartbeat (src/heartbeat.c):
+/* Unit tests for encoding the 16 B heartbeat (src/common/heartbeat.c):
  * gt_hb_encode.
  *
  * Purpose: prove every field lands at its documented offset (heartbeat.h)

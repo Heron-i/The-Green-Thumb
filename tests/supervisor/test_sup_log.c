@@ -1,5 +1,5 @@
 /* Unit tests for the supervisor's event -> log line wording
- * (src/supervisor_log.c): gt_sup_event_name, gt_sup_event_level,
+ * (src/supervisor/supervisor_log.c): gt_sup_event_name, gt_sup_event_level,
  * gt_sup_child_name and gt_sup_event_fields.
  *
  * Purpose: prove every supervisor event becomes the log line DESIGN.md's

@@ -1,4 +1,4 @@
-/* Unit tests for the heartbeat client (src/heartbeat_client.c):
+/* Unit tests for the heartbeat client (src/common/heartbeat_client.c):
  * gt_hb_client_open, gt_hb_client_tick and gt_hb_client_close.
  *
  * Purpose: prove a child's beats reach sup.sock once a second with the

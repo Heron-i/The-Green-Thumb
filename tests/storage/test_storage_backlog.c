@@ -1,4 +1,4 @@
-/* Unit tests for a filling pending buffer (src/storage.c): the backlog
+/* Unit tests for a filling pending buffer (src/storage/storage.c): the backlog
  * thresholds, refused readings and the GAP that covers them, through
  * gt_storage_append, gt_storage_flush and gt_storage_read_stats.
  *

@@ -1,4 +1,4 @@
-/* Unit tests for the hub sender's SENDING state (src/hub_sender.c): how
+/* Unit tests for the hub sender's SENDING state (src/hub/hub_sender.c): how
  * gt_hub_sender_pump stamps and sends queued records.
  *
  * Purpose: prove the PF-01 / PF-03 numbering rules (Sensor-Pipeline.md,

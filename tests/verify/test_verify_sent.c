@@ -1,4 +1,4 @@
-/* Unit tests for the sent-range check (src/log_verify.c): gt_verify_sent.
+/* Unit tests for the sent-range check (src/verify/log_verify.c): gt_verify_sent.
  *
  * Purpose: prove the verifier's last step, the comparison the Evaluation
  * plan's lost-readings formula needs (PF-12): every seq one hub run sent

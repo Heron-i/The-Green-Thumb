@@ -1,4 +1,4 @@
-/* Unit tests for the hub's last-seen timeouts (src/hub.c):
+/* Unit tests for the hub's last-seen timeouts (src/hub/hub.c):
  * gt_hub_check_timeouts, and GT_HUB_EV_RESUMED from gt_hub_accept.
  *
  * Purpose: prove the DESIGN.md Hub row "Sensor goes quiet": a sensor with

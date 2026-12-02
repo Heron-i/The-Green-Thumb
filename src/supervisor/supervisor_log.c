@@ -5,7 +5,7 @@
  * the log: its name, its level and its key=value fields. supervisor_main
  * only passes the results to gt_log_format and prints. The soak report and
  * the fault-isolation tests (SoakTargets.md C4) search for exactly these
- * names and keys, so they are pinned by tests/test_sup_log.c. Pure string
+ * names and keys, so they are pinned by tests/supervisor/test_sup_log.c. Pure string
  * building: no I/O. */
 #include "supervisor.h"
 

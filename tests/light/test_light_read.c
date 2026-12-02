@@ -1,4 +1,4 @@
-/* Unit tests for reading the BH1750 driver (src/light_sensor.c) against a
+/* Unit tests for reading the BH1750 driver (src/light/light_sensor.c) against a
  * fake bus: gt_light_read and gt_light_raw_to_lux.
  *
  * Purpose: prove decoding and lux conversion, that reads send no commands,

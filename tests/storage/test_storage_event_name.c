@@ -1,4 +1,4 @@
-/* Unit tests for naming storage's events (src/storage_event.c):
+/* Unit tests for naming storage's events (src/storage/storage_event.c):
  * gt_storage_event_describe.
  *
  * Purpose: prove every GT_STORAGE_EV_* flag maps to the log event name and

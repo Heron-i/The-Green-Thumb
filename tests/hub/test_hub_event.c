@@ -1,4 +1,4 @@
-/* Unit tests for the hub's event names (src/hub.c, src/hub_sender.c):
+/* Unit tests for the hub's event names (src/hub/hub.c, src/hub/hub_sender.c):
  * gt_hub_event_describe and gt_hub_sender_event_describe.
  *
  * Purpose: pin each GT_HUB_EV_* flag to the event name DESIGN.md's Hub

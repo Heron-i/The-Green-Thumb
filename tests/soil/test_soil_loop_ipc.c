@@ -1,4 +1,4 @@
-/* Unit tests for the soil loop's hub side (src/soil_loop.c): readings
+/* Unit tests for the soil loop's hub side (src/soil/soil_loop.c): readings
  * reaching the hub through the IPC client while the hub comes and goes.
  *
  * Purpose: prove a reading taken while the hub is down is kept and

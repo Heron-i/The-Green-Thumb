@@ -1,6 +1,6 @@
 /* soil_sensor: the soil sensor process (DESIGN.md "soil_sensor process").
  *
- * Purpose: wire the tested soil loop (src/soil_loop.c) to the real world.
+ * Purpose: wire the tested soil loop (src/soil/soil_loop.c) to the real world.
  * Every decision lives in the library; this file only supplies the real
  * seams (the Linux I2C bus, the hub.sock client, stderr for log lines),
  * runs a 100 ms tick on the monotonic clock, and stops on SIGTERM/SIGINT.

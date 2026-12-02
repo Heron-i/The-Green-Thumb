@@ -1,4 +1,4 @@
-/* Unit tests for the offline log verifier (src/log_verify.c):
+/* Unit tests for the offline log verifier (src/verify/log_verify.c):
  * gt_verify_dir_ops.
  *
  * Purpose: prove the verifier passes every log storage can legally write
@@ -11,7 +11,7 @@
  * / asan / memcheck. Implements VFY-01 through VFY-10.
  *
  * The comparison with the sender's range ("lost = sent - committed -
- * covered") is gt_verify_sent, tested in tests/test_verify_sent.c (VSR). */
+ * covered") is gt_verify_sent, tested in tests/verify/test_verify_sent.c (VSR). */
 #include <stdint.h>
 #include <string.h>
 

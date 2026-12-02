@@ -1,4 +1,4 @@
-/* Unit tests for the light process's loop (src/light_loop.c) against a
+/* Unit tests for the light process's loop (src/light/light_loop.c) against a
  * fake bus and a fake hub socket: gt_light_loop_init and gt_light_loop_tick.
  *
  * Purpose: prove one tick does what DESIGN.md's Sensor rows ask, in order:

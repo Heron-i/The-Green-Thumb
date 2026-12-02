@@ -1,4 +1,4 @@
-/* Unit tests for closing the IPC client (src/ipc_client.c):
+/* Unit tests for closing the IPC client (src/common/ipc_client.c):
  * gt_ipc_client_close.
  *
  * Purpose: prove close hands the socket ctx back exactly once (a second
@@ -10,7 +10,7 @@
  * to leave a frame in the ring. Opening is in test_ipc_open.c.
  *
  * What these tests cannot prove: that the Linux destroy really closes the
- * file descriptor. That's src/ipc_sock.c, checked by test_ipc_loopback.c. */
+ * file descriptor. That's src/common/ipc_sock.c, checked by test_ipc_loopback.c. */
 #include <stddef.h>
 
 #include "check.h"

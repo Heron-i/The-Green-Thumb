@@ -1,4 +1,4 @@
-/* Unit tests for decoding the 16 B sensor -> hub message (src/ipc_msg.c):
+/* Unit tests for decoding the 16 B sensor -> hub message (src/common/ipc_msg.c):
  * gt_msg_decode.
  *
  * Purpose: prove decode reads every field from its documented offset

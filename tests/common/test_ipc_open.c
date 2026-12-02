@@ -1,4 +1,4 @@
-/* Unit tests for opening the IPC client (src/ipc_client.c):
+/* Unit tests for opening the IPC client (src/common/ipc_client.c):
  * gt_ipc_client_open_ops and gt_ipc_client_open.
  *
  * Purpose: prove that opening a client only sets it up. It must not try
@@ -6,7 +6,7 @@
  * Mechanism E: processes tolerate unavailable peers at startup); the
  * first send or pump makes the first attempt. Bad arguments give NULL.
  * ICO-01 and ICO-02 run against tests/fake_sock.h. ICO-03 and ICO-04
- * open by path, so they need the Linux socket layer (src/ipc_sock.c) and
+ * open by path, so they need the Linux socket layer (src/common/ipc_sock.c) and
  * arrive with it in Step 21. Run under make test / asan / memcheck.
  * Implements ICO-01 through ICO-04. Closing is in test_ipc_close.c.
  *

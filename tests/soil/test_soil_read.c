@@ -1,4 +1,4 @@
-/* Unit tests for reading the STEMMA seesaw soil driver (src/soil_sensor.c)
+/* Unit tests for reading the STEMMA seesaw soil driver (src/soil/soil_sensor.c)
  * against a fake bus: gt_soil_read.
  *
  * Purpose: prove decoding, the per-read register write and wait, the read

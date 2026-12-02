@@ -1,4 +1,4 @@
-/* Unit tests for accepting records (src/storage.c): gt_storage_append.
+/* Unit tests for accepting records (src/storage/storage.c): gt_storage_append.
  *
  * Purpose: prove storage accepts the next seq, refuses bad bytes and
  * duplicate or old seqs (DESIGN.md "storage rejects any seq <= last

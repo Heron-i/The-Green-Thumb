@@ -1,4 +1,4 @@
-/* Unit tests for decoding the 16 B heartbeat (src/heartbeat.c):
+/* Unit tests for decoding the 16 B heartbeat (src/common/heartbeat.c):
  * gt_hb_decode.
  *
  * Purpose: prove decode reads every field from its documented offset

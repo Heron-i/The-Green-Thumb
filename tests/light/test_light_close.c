@@ -1,4 +1,4 @@
-/* Unit tests for closing the BH1750 driver (src/light_sensor.c) against a
+/* Unit tests for closing the BH1750 driver (src/light/light_sensor.c) against a
  * fake bus: gt_light_close.
  *
  * Purpose: prove close powers the chip down and releases the bus exactly

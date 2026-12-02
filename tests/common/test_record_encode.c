@@ -1,4 +1,4 @@
-/* Unit tests for encoding the 24 B record (src/log_record.c):
+/* Unit tests for encoding the 24 B record (src/common/log_record.c):
  * gt_record_encode.
  *
  * Purpose: prove every field lands at its documented offset (log_record.h,

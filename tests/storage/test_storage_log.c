@@ -1,5 +1,5 @@
 /* Unit tests for logging one received frame's events
- * (src/storage_server.c): gt_storage_log_rx_events.
+ * (src/storage/storage_server.c): gt_storage_log_rx_events.
  *
  * Purpose: prove storage_backlog says which threshold was crossed and how
  * full the buffer is ("percent=N pending=P", DESIGN.md "storage_backlog

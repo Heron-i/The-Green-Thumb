@@ -1,5 +1,5 @@
 /* Loopback tests for the hub's rx loop over real sensor sockets
- * (src/hub_server.c): gt_hub_serve.
+ * (src/hub/hub_server.c): gt_hub_serve.
  *
  * Purpose: prove the loop does over a real AF_UNIX SOCK_SEQPACKET socket
  * what gt_hub_accept and the sender decide on paper (DESIGN.md Hub rows).

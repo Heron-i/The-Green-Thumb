@@ -1,5 +1,5 @@
 /* Unit tests for losing and regaining the hub in the IPC client
- * (src/ipc_client.c): connect retries in gt_ipc_client_send and
+ * (src/common/ipc_client.c): connect retries in gt_ipc_client_send and
  * gt_ipc_client_pump.
  *
  * Purpose: prove the DESIGN.md Sensor -> hub row's reconnect rule. Retries

@@ -5,7 +5,7 @@
  * IPC client (ipc_client.c). It makes no system calls and reads no clock:
  * time is passed in, every bus and socket call goes through those modules'
  * seams, and every event goes to the caller's log callback. That is what
- * lets tests/test_light_loop.c run it against fake_i2c and fake_sock.
+ * lets tests/light/test_light_loop.c run it against fake_i2c and fake_sock.
  *
  * Not here: sleeping until the next due time, signals, opening the sensor
  * and the client, and writing lines to stderr. Those are

@@ -1,5 +1,5 @@
 /* Loopback tests for the hub's hop-2 sender against the real storage rx
- * loop (src/hub_sender.c with src/ipc_sock.c, against src/storage_server.c):
+ * loop (src/hub/hub_sender.c with src/common/ipc_sock.c, against src/storage/storage_server.c):
  * gt_hub_sender_open and gt_hub_sender_pump over a real socket.
  *
  * Purpose: prove the PF-03 rule end to end, with storage's own sequence

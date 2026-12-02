@@ -1,4 +1,4 @@
-/* Unit tests for the shared log line formatter (src/gt_log.c):
+/* Unit tests for the shared log line formatter (src/common/gt_log.c):
  * gt_log_format.
  *
  * Purpose: prove every line matches DESIGN.md's one format,

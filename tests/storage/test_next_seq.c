@@ -1,5 +1,5 @@
 /* Unit tests for picking the next seq after a seq_resume reply
- * (src/storage_proto.c): gt_next_seq.
+ * (src/storage/storage_proto.c): gt_next_seq.
  *
  * Purpose: prove the PF-03 numbering rule, next = max(own next, reply + 1).
  * A fresh sender (the hub just started, or storage_feed without -r) takes

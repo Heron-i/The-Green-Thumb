@@ -11,7 +11,7 @@
  * ipc_sock.c seam. That seam exists to test SEQPACKET connect / reconnect
  * / ring logic against a fake; a beat has none of that, so (as PF-16
  * already allows for servers) it is tested over a real socket instead
- * (tests/test_hb_client.c). */
+ * (tests/common/test_hb_client.c). */
 #include "heartbeat.h"
 
 #include <errno.h>

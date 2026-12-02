@@ -1,4 +1,4 @@
-/* Unit tests for the hub sender's wait for seq_resume (src/hub_sender.c):
+/* Unit tests for the hub sender's wait for seq_resume (src/hub/hub_sender.c):
  * the DISCONNECTED -> AWAITING_RESUME -> SENDING steps of
  * gt_hub_sender_pump.
  *

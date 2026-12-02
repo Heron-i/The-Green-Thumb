@@ -1,4 +1,4 @@
-/* Tests for the one-listener lock (src/listen_sock.c): gt_listen_lock.
+/* Tests for the one-listener lock (src/common/listen_sock.c): gt_listen_lock.
  *
  * Purpose: prove the rule in Sensor-Pipeline.md's Decisions: a free lock
  * is taken; while another process holds it, a second copy is told it is

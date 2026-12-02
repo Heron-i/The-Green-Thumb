@@ -1,4 +1,4 @@
-/* Unit tests for the sequence guard (src/storage_seq.c): gt_seq_check and
+/* Unit tests for the sequence guard (src/storage/storage_seq.c): gt_seq_check and
  * gt_seq_gap_record.
  *
  * Purpose: prove storage accepts the next seq, rejects a repeated or

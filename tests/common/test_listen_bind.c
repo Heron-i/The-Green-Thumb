@@ -1,4 +1,4 @@
-/* Tests for binding a listener (src/listen_sock.c): gt_listen_bind and
+/* Tests for binding a listener (src/common/listen_sock.c): gt_listen_bind and
  * gt_listen_release, used while holding gt_listen_lock.
  *
  * Purpose: prove a listener comes up on a real AF_UNIX SOCK_SEQPACKET

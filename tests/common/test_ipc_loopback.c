@@ -1,5 +1,5 @@
 /* Loopback tests for the IPC client over a real socket: gt_ipc_client_open
- * and the Linux socket layer (src/ipc_sock.c), against a listener the test
+ * and the Linux socket layer (src/common/ipc_sock.c), against a listener the test
  * makes itself.
  *
  * Purpose: prove what tests/fake_sock.h can't, namely that the real kernel

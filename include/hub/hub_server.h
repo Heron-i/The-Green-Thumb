@@ -9,7 +9,7 @@
 /* The hub process's rx loop (DESIGN.md "hub process": main thread,
  * poll() loop; Sensor-Pipeline.md, Hub steps). It lives in the library,
  * not in hub_main, so it can be tested over real sockets
- * (tests/test_hub_serve.c), as gt_storage_serve is. hub_main only wires
+ * (tests/hub/test_hub_serve.c), as gt_storage_serve is. hub_main only wires
  * it to the lock, the signals and stderr.
  *
  * Each pass of one poll() loop:

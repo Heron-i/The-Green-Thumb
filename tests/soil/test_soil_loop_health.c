@@ -1,4 +1,4 @@
-/* Unit tests for the soil loop's failure handling (src/soil_loop.c):
+/* Unit tests for the soil loop's failure handling (src/soil/soil_loop.c):
  * offline/online, re-init after a replug, and a sensor missing at startup.
  *
  * Purpose: prove the DESIGN.md failure-mode rows for a sensor. 10 failed

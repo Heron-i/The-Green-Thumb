@@ -1,4 +1,4 @@
-/* Unit tests for the pending buffer (src/storage_pending.c): create, add,
+/* Unit tests for the pending buffer (src/storage/storage_pending.c): create, add,
  * count, due, peek, commit and destroy.
  *
  * Purpose: prove the buffer keeps records in arrival order, refuses a

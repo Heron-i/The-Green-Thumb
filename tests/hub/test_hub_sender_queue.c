@@ -1,4 +1,4 @@
-/* Unit tests for a full hub queue (src/hub_sender.c): the refuse, count
+/* Unit tests for a full hub queue (src/hub/hub_sender.c): the refuse, count
  * and GAP path of gt_hub_sender_push.
  *
  * Purpose: prove the DESIGN.md Hub -> storage row "Hub queue full". Once

@@ -1,4 +1,4 @@
-/* Unit tests for re-initialising the BH1750 driver (src/light_sensor.c)
+/* Unit tests for re-initialising the BH1750 driver (src/light/light_sensor.c)
  * against a fake bus: gt_light_reinit.
  *
  * Purpose: prove reinit re-sends the open-time init sequence and waits for

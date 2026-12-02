@@ -4,7 +4,7 @@
  * "stopping" without linking libsystemd. Each message is one datagram of
  * plain text to the AF_UNIX SOCK_DGRAM socket named in NOTIFY_SOCKET,
  * sent without waiting, like a heartbeat (heartbeat_client.c). Tested over
- * a real socket in /tmp (tests/test_sd_notify.c). */
+ * a real socket in /tmp (tests/supervisor/test_sd_notify.c). */
 #include "sd_notify.h"
 
 #include <stddef.h>

@@ -10,8 +10,8 @@
 /* The two loops of the storage process (DESIGN.md "storage process": an
  * rx thread and a flush thread). They live in the library rather than in
  * storage_main so they can be tested: gt_storage_serve over a real socket
- * (tests/test_storage_serve.c), and one flush-thread pass with
- * tests/fake_file.h (tests/test_flusher_tick.c). storage_main only wires
+ * (tests/storage/test_storage_serve.c), and one flush-thread pass with
+ * tests/fake_file.h (tests/storage/test_flusher_tick.c). storage_main only wires
  * them to the lock, the signals and stderr.
  *
  * Neither prints. Each event goes to a log callback: a pointer to a

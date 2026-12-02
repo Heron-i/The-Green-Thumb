@@ -1,5 +1,5 @@
 /* Unit tests for sending through the IPC client while the hub is reachable
- * (src/ipc_client.c): gt_ipc_client_send.
+ * (src/common/ipc_client.c): gt_ipc_client_send.
  *
  * Purpose: prove the bytes the hub receives are exactly gt_msg_encode's
  * output, in the order the sensor sent them, that a bad message is turned
@@ -11,7 +11,7 @@
  * test_ipc_overflow.c.
  *
  * What these tests cannot prove: that the kernel really returns EAGAIN
- * instead of blocking. That's the non-blocking socket in src/ipc_sock.c. */
+ * instead of blocking. That's the non-blocking socket in src/common/ipc_sock.c. */
 #include <stdint.h>
 #include <string.h>
 

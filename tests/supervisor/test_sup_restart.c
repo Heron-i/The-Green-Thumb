@@ -1,5 +1,5 @@
 /* Unit tests for the supervisor's exits, kills and restarts
- * (src/supervisor.c): gt_sup_step's reap and health phases, and its
+ * (src/supervisor/supervisor.c): gt_sup_step's reap and health phases, and its
  * restarts after the backoff.
  *
  * Purpose: prove the supervisor keeps Mechanism E's promises when a child

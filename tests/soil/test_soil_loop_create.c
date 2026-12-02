@@ -1,4 +1,4 @@
-/* Unit tests for creating and destroying the soil loop (src/soil_loop.c):
+/* Unit tests for creating and destroying the soil loop (src/soil/soil_loop.c):
  * gt_soil_loop_create, gt_soil_loop_destroy, and tick's NULL check.
  *
  * Purpose: prove create does no I/O, rejects a bad config without leaking

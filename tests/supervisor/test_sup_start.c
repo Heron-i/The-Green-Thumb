@@ -1,4 +1,4 @@
-/* Unit tests for the supervisor's start order (src/supervisor.c):
+/* Unit tests for the supervisor's start order (src/supervisor/supervisor.c):
  * gt_sup_init, gt_sup_add_child, gt_sup_beat and gt_sup_step.
  *
  * Purpose: prove the supervisor brings the system up in dependency order

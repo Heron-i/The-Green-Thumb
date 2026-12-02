@@ -1,4 +1,4 @@
-/* Unit tests for recovering one segment file (src/storage_recover.c):
+/* Unit tests for recovering one segment file (src/storage/storage_recover.c):
  * gt_storage_recover_ops.
  *
  * Purpose: prove recovery does to the file exactly what DESIGN.md "What

@@ -1,4 +1,4 @@
-/* Unit tests for the soil loop's sampling schedule (src/soil_loop.c):
+/* Unit tests for the soil loop's sampling schedule (src/soil/soil_loop.c):
  * gt_soil_loop_tick taking and sending readings.
  *
  * Purpose: prove the first tick opens the seesaw and sends a reading, that
@@ -9,7 +9,7 @@
  * asan / memcheck. Implements SLS-01 through SLS-04.
  *
  * What these tests cannot prove: real timing jitter. That's the 100 ms
- * tick in src/soil_sensor_main.c, measured on the Pi. */
+ * tick in src/soil/soil_sensor_main.c, measured on the Pi. */
 #include <stdint.h>
 #include <string.h>
 

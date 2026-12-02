@@ -1,4 +1,4 @@
-/* Unit tests for encoding the 16 B sensor -> hub message (src/ipc_msg.c):
+/* Unit tests for encoding the 16 B sensor -> hub message (src/common/ipc_msg.c):
  * gt_msg_encode.
  *
  * Purpose: prove every field lands at its documented offset (ipc.h) in

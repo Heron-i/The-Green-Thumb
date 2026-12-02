@@ -1,4 +1,4 @@
-/* Unit tests for encoding the 8 B seq_resume reply (src/storage_proto.c):
+/* Unit tests for encoding the 8 B seq_resume reply (src/storage/storage_proto.c):
  * gt_resume_encode.
  *
  * Purpose: prove every field lands at its documented offset

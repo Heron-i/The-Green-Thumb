@@ -1,5 +1,5 @@
 /* Unit tests for the supervisor's restart backoff and degraded policy
- * (src/supervisor.c): gt_sup_backoff_ms and gt_sup_is_degraded.
+ * (src/supervisor/supervisor.c): gt_sup_backoff_ms and gt_sup_is_degraded.
  *
  * Purpose: prove the wait before each restart follows DESIGN.md's
  * Supervisor rows (1 -> 2 -> 4 ... capped at 30 s; after 10 failures in a

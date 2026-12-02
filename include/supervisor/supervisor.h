@@ -110,7 +110,7 @@ typedef struct {
     gt_status (*reap)(void *ctx, uint32_t *pid_out, int *exit_code_out, int *signal_number_out);
 } gt_sup_proc_ops;
 
-/* The Linux process ops (step E5, src/supervisor_proc.c), the only
+/* The Linux process ops (step E5, src/supervisor/supervisor_proc.c), the only
  * supervisor code that makes process system calls. They keep no state,
  * so pass NULL as the ctx:
  *   gt_sup_init(&supervisor, gt_sup_proc_ops_linux(), NULL);
@@ -287,7 +287,7 @@ int       gt_sup_shutdown_done(const gt_supervisor *supervisor);
 /* ---- Event -> log line (step E8) ----
  * supervisor_main logs every gt_sup_event as one gt_log_format line,
  * component "supervisor". These three pure functions decide the line, so
- * the wording is tested (tests/test_sup_log.c) and the main only prints.
+ * the wording is tested (tests/supervisor/test_sup_log.c) and the main only prints.
  *
  *   kind          event name          level  fields
  *   START         child_start         INFO   child=hub pid=1001

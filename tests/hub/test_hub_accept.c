@@ -1,4 +1,4 @@
-/* Unit tests for the hub's per-message logic (src/hub.c): gt_hub_accept.
+/* Unit tests for the hub's per-message logic (src/hub/hub.c): gt_hub_accept.
  *
  * Purpose: prove what the hub does with each decoded sensor message before
  * it is queued for storage (DESIGN.md Hub rows; Sensor-Pipeline.md Hub

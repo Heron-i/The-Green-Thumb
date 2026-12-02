@@ -1,4 +1,4 @@
-/* Unit tests for the sensor health log event names (src/sensor_health.c):
+/* Unit tests for the sensor health log event names (src/common/sensor_health.c):
  * gt_health_event_name and GT_HEALTH_I2C_READ_ERROR.
  *
  * Purpose: prove each name matches DESIGN.md's failure-mode table exactly
@@ -8,7 +8,7 @@
  * SHE-05. Producing the transitions is in test_health_record.c.
  *
  * What these tests cannot prove: that the light process actually logs the
- * names. That arrives with src/light_sensor_main.c. */
+ * names. That arrives with src/light/light_sensor_main.c. */
 #include <string.h>
 
 #include "check.h"

@@ -1,4 +1,4 @@
-/* Unit tests for decoding the 8 B seq_resume reply (src/storage_proto.c):
+/* Unit tests for decoding the 8 B seq_resume reply (src/storage/storage_proto.c):
  * gt_resume_decode.
  *
  * Purpose: prove decode reads every field from its documented offset

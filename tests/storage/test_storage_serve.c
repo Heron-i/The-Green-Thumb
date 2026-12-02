@@ -1,5 +1,5 @@
 /* Loopback tests for the storage rx loop over a real socket
- * (src/storage_server.c): gt_storage_serve.
+ * (src/storage/storage_server.c): gt_storage_serve.
  *
  * Purpose: prove the loop does over a real AF_UNIX SOCK_SEQPACKET socket
  * what gt_storage_rx decides on paper. A hub that connects is sent

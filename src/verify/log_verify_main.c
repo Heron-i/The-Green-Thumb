@@ -5,7 +5,7 @@
  * power pull): is every record whole and checked, does seq strictly
  * increase across all segments, and is every hole in the numbering
  * explained by a GAP record? The checks are gt_verify_dir_ops
- * (src/log_verify.c, tested by tests/test_log_verify.c); this file only
+ * (src/verify/log_verify.c, tested by tests/verify/test_log_verify.c); this file only
  * opens the directory and prints the report. It only reads, so it can't
  * change the evidence. Run it with storage stopped: while storage is
  * writing, it may catch a batch half-written and report a partial tail.

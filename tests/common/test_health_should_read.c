@@ -1,5 +1,5 @@
 /* Unit tests for the sensor health tracker's probe schedule
- * (src/sensor_health.c): gt_health_should_read.
+ * (src/common/sensor_health.c): gt_health_should_read.
  *
  * Purpose: prove the DESIGN.md rule "while offline, retry every 5 s": an
  * online sensor is read every time it is due, an offline one only once per

@@ -1,4 +1,4 @@
-/* Unit tests for closing the STEMMA seesaw soil driver (src/soil_sensor.c)
+/* Unit tests for closing the STEMMA seesaw soil driver (src/soil/soil_sensor.c)
  * against a fake bus: gt_soil_close.
  *
  * Purpose: prove close releases the bus exactly once and is NULL-safe. The

@@ -7,9 +7,9 @@
 
 /* Socket seam for the IPC client, the same idea as gt_i2c_ops in i2c_bus.h.
  *
- * The client (src/ipc_client.c) talks to hub.sock only through these ops,
+ * The client (src/common/ipc_client.c) talks to hub.sock only through these ops,
  * so tests can swap in tests/fake_sock.h and run every reconnect, backoff
- * and overflow path with no hub and no real waiting. src/ipc_sock.c is the
+ * and overflow path with no hub and no real waiting. src/common/ipc_sock.c is the
  * only file that makes client-side socket system calls; servers
  * (listen_sock.c, storage_server.c) make their own and are tested over
  * real sockets (Sensor-Pipeline.md Decisions, PF-16). The hub's storage
