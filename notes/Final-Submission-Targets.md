@@ -1,0 +1,37 @@
+# Final Submission Targets
+
+These are the TPD3 items that **don't** block the 48 h soak. TPD3 is due **Wed 2026-12-09**. Pre-soak work is in [SoakTargets.md](notes/SoakTargets.md). Most of this list can be written while the soak runs. The EVALUATION.md sections wait for its data.
+
+✅ = complete; ◐ = partly done; ☐ = not started.
+
+## Group: repository
+| Item | Status | Description |
+|---|---|---|
+| Source code and history | ◐ | Commit the outstanding work. Keep the full history, with no squash merges (40+ commits across both partners is already met). |
+| CLAUDE.md | ✅ | Project rules and commands. |
+
+## Group: docs
+| Item | Status | Description |
+|---|---|---|
+| README.md | ☐ | Setup from scratch: Pi OS and I2C, sensor wiring, building and testing (`make test`), installing `tools/green-thumb.service`, running and verifying (`log_verify`). |
+| PROBLEM.md | ◐ | Revise from the proposal to the final system: light + soil, Mechanisms D and E as built. |
+| DESIGN.md | ◐ | Bring up to date with the final build: supervisor/systemd, PF fixes, the 48 h soak, and anything descoped. |
+
+## Group: EVALUATION.md (3–4 pages, after the soak)
+| Item | Status | Description |
+|---|---|---|
+| Latency/timing, idle | ◐ | From the soak: jitter p50/p99 and fsync timing. The existing `light_probe` and rung 3–4 numbers add to it. |
+| Latency/timing, loaded CPU | ☐ | A separate short run under a CPU hog (e.g. `stress-ng`), compared with idle. |
+| CPU and RSS per process | ☐ | From the `soak_monitor.sh` CSV, idle and across the soak. |
+| Domain-specific metric | ☐ | The metric chosen in SoakTargets.md Phase 3. |
+| Fault-injection results with log excerpts | ◐ | Rung 3–4 hub kills exist. Add the C4 fault-isolation runs and `storage_faults.sh` rounds. |
+| Mechanism comparisons | ☐ | D: batched commits vs. per-record fsync. E: recovery with vs. without the supervisor. |
+| Limitations | ☐ | What the evaluation doesn't cover (see Pipeline-Findings.md *Still open*). |
+| 48 h soak proof | ☐ | Timestamped logs covering the 48 h, plus the `soak_report.sh` output. |
+
+## Per partner
+| Item | Lily | Lucas | Description |
+|---|---|---|---|
+| PROMPTLOG.md | ☐ | ☐ | 6–10 annotated episodes, including a review of the partner's work, a rejected/modified diff, a hardware-feedback debugging session and a revised plan. |
+| REFLECTION.md | ☐ | ☐ | One page: how the project went, where Claude did and didn't work well, bugs caught. |
+| .jsonl transcripts | ◐ | ◐ | The TPD2 sessions are in `Transcript_History/`. Add the TPD3-period sessions. |

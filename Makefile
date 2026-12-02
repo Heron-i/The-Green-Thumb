@@ -3,108 +3,132 @@ ifeq ($(origin CC),default)
 CC := gcc
 endif
 BUILD ?= build
-BASE_CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 -Iinclude -Itests -pthread
+# Each component folder (include/hub/, include/storage/, ...) is its own -I
+# path, so code keeps writing #include "hub.h" with no folder prefix.
+INCLUDE_DIRS := include $(wildcard include/*/) tests
+BASE_CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 $(addprefix -I,$(INCLUDE_DIRS)) -pthread
 CFLAGS := $(BASE_CFLAGS) $(EXTRA_CFLAGS)
 
-# Library sources are everything in src/ (process main()s should live in
-# src/<name>_main.c and be listed in MAIN_SRC so tests don't link them).
-MAIN_SRC := $(wildcard src/*_main.c)
-LIB_SRC := $(filter-out $(MAIN_SRC),$(wildcard src/*.c))
-HEADERS := $(wildcard include/*.h tests/*.h)
+# Library sources are everything in src/ and its component folders (process
+# main()s live in <name>_main.c and are filtered out so tests don't link them).
+MAIN_SRC := $(wildcard src/*_main.c src/*/*_main.c)
+LIB_SRC := $(filter-out $(MAIN_SRC),$(wildcard src/*.c src/*/*.c))
+HEADERS := $(wildcard include/*.h include/*/*.h tests/*.h)
 
-# Every tests/test_*.c becomes $(BUILD)/test_* linked against all of LIB_SRC.
-TEST_SRC := $(wildcard tests/test_*.c)
-TEST_BINS := $(patsubst tests/%.c,$(BUILD)/%,$(TEST_SRC))
+# Each library .c is compiled once into an object file (.o: compiled machine
+# code, not yet linked into a program) under $(BUILD)/obj/, mirroring src/'s
+# folders. Every test and program then links these instead of recompiling.
+LIB_OBJ := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(LIB_SRC))
+# Without this, make treats the objects as throwaway in-between files (they
+# are only named in pattern rules) and deletes them after every build.
+.SECONDARY: $(LIB_OBJ)
+
+# Every test_*.c (in tests/ or a tests/ component folder) becomes a flat
+# $(BUILD)/test_* binary linked against the library objects (LIB_OBJ). vpath tells make
+# which folders to search for test_%.c.
+TEST_SRC := $(wildcard tests/test_*.c tests/*/test_*.c)
+TEST_BINS := $(addprefix $(BUILD)/,$(basename $(notdir $(TEST_SRC))))
+vpath test_%.c $(sort $(dir $(TEST_SRC)))
 
 VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/supervisor_main
 
-$(BUILD)/%: tests/%.c $(LIB_SRC) $(HEADERS)
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+# Compile one library file. -MMD writes a .d file next to the .o listing the
+# headers it includes, so a header edit recompiles only the files that use
+# it; -MP keeps make from failing when one of those headers moves or goes.
+$(BUILD)/obj/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-# On-Pi BH1750 bring-up check (see src/light_probe_main.c). Not run by
-# `make test`: it needs real I2C hardware.
-$(BUILD)/light_probe: src/light_probe_main.c $(LIB_SRC) $(HEADERS)
+-include $(LIB_OBJ:.o=.d)
+
+$(BUILD)/test_%: test_%.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $< $(LIB_OBJ) -o $@
+
+# On-Pi BH1750 bring-up check (see src/light/light_probe_main.c). Not run by
+# `make test`: it needs real I2C hardware.
+$(BUILD)/light_probe: src/light/light_probe_main.c $(LIB_OBJ) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 light_probe: $(BUILD)/light_probe
 
-# On-Pi STEMMA seesaw bring-up check (see src/soil_probe_main.c). Not run by
-# `make test`: it needs real I2C hardware.
-$(BUILD)/soil_probe: src/soil_probe_main.c $(LIB_SRC) $(HEADERS)
+# On-Pi STEMMA seesaw bring-up check (see src/soil/soil_probe_main.c). Not
+# run by `make test`: it needs real I2C hardware.
+$(BUILD)/soil_probe: src/soil/soil_probe_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 soil_probe: $(BUILD)/soil_probe
 
-# The soil sensor process (see src/soil_sensor_main.c): reads the seesaw and
-# sends to hub.sock. Not run by `make test`: it runs until SIGTERM.
-$(BUILD)/soil_sensor: src/soil_sensor_main.c $(LIB_SRC) $(HEADERS)
+# The soil sensor process (see src/soil/soil_sensor_main.c): reads the
+# seesaw and sends to hub.sock. Not run by `make test`: it runs until SIGTERM.
+$(BUILD)/soil_sensor: src/soil/soil_sensor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 soil_sensor: $(BUILD)/soil_sensor
-# The light sensor process (see src/light_sensor_main.c): BH1750 readings
-# to hub.sock. Not run by `make test`: it runs until SIGTERM, and reads
-# real I2C (without it, it logs i2c_open_error and retries every 5 s).
-$(BUILD)/light_sensor: src/light_sensor_main.c $(LIB_SRC) $(HEADERS)
+# The light sensor process (see src/light/light_sensor_main.c): BH1750
+# readings to hub.sock. Not run by `make test`: it runs until SIGTERM, and
+# reads real I2C (without it, it logs i2c_open_error and retries every 5 s).
+$(BUILD)/light_sensor: src/light/light_sensor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 light_sensor: $(BUILD)/light_sensor
 
-# On-Pi stand-in for the hub on hub.sock (see src/hub_listen_main.c). Not
-# run by `make test`: it serves until killed.
-$(BUILD)/hub_listen: src/hub_listen_main.c $(LIB_SRC) $(HEADERS)
+# On-Pi stand-in for the hub on hub.sock (see src/hub/hub_listen_main.c).
+# Not run by `make test`: it serves until killed.
+$(BUILD)/hub_listen: src/hub/hub_listen_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 hub_listen: $(BUILD)/hub_listen
 
-# The hub process (see src/hub_main.c): sensors on hub.sock, records to
+# The hub process (see src/hub/hub_main.c): sensors on hub.sock, records to
 # storage.sock. Not run by `make test`: it serves until SIGTERM.
-$(BUILD)/hub_main: src/hub_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/hub_main: src/hub/hub_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 hub_main: $(BUILD)/hub_main
 
-# The storage process (see src/storage_main.c). Not run by `make test`: it
-# serves until SIGTERM.
-$(BUILD)/storage_main: src/storage_main.c $(LIB_SRC) $(HEADERS)
+# The storage process (see src/storage/storage_main.c). Not run by
+# `make test`: it serves until SIGTERM.
+$(BUILD)/storage_main: src/storage/storage_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 storage_main: $(BUILD)/storage_main
 
-# The supervisor (see src/supervisor_main.c): starts storage, hub, light and
-# soil from BIN_DIR, watches their heartbeats on sup.sock, restarts them.
-# Not run by `make test`: it runs until SIGTERM. Needs the four programs
-# built too (make supervisor builds them).
-$(BUILD)/supervisor_main: src/supervisor_main.c $(LIB_SRC) $(HEADERS)
+# The supervisor (see src/supervisor/supervisor_main.c): starts storage, hub,
+# light and soil from BIN_DIR, watches their heartbeats on sup.sock, restarts
+# them. Not run by `make test`: it runs until SIGTERM. Needs the four
+# programs built too (make supervisor builds them).
+$(BUILD)/supervisor_main: src/supervisor/supervisor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
             $(BUILD)/light_sensor $(BUILD)/soil_sensor
 
 # Load generator standing in for the hub on storage.sock (see
-# src/storage_feed_main.c). Not run by `make test`: it needs storage_main.
-$(BUILD)/storage_feed: src/storage_feed_main.c $(LIB_SRC) $(HEADERS)
+# src/storage/storage_feed_main.c). Not run by `make test`: it needs
+# storage_main.
+$(BUILD)/storage_feed: src/storage/storage_feed_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 storage_feed: $(BUILD)/storage_feed
 
-# Offline log verifier (see src/log_verify_main.c), used after every fault
-# test. Not run by `make test`: it needs a real log directory.
-$(BUILD)/log_verify: src/log_verify_main.c $(LIB_SRC) $(HEADERS)
+# Offline log verifier (see src/verify/log_verify_main.c), used after every
+# fault test. Not run by `make test`: it needs a real log directory.
+$(BUILD)/log_verify: src/verify/log_verify_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 log_verify: $(BUILD)/log_verify
 
