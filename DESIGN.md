@@ -399,7 +399,7 @@ The main memory cost is process isolation itself. There are five processes, each
 
 ## Evaluation plan
 
-Each measurement below has a method and a target. Unless a row says otherwise, measurements use the real hardware at the real sampling rates (light 1 Hz, soil 1 per 60 s). Owners: **Lily** covers the sensor → IPC → hub → storage pipeline (Mechanism D), and **Lucas** covers fault isolation and the supervisor (Mechanism E), sensor processes, sampling and analysis. Rows marked **Joint** are measured together.
+Each measurement below has a method and a target. Unless a row says otherwise, measurements use the real hardware at the real sampling rates (light 1 Hz, soil 1 per 60 s). Owners: **Lily** covers the sensor → IPC → hub → storage pipeline (Mechanism D) and the supervisor (Mechanism E), and **Lucas** covers Mechanism D verification, fault-isolation testing, sensor processes, sampling and analysis. Rows marked **Joint** are measured together.
 
 **Test tooling**
 - **Load generator:** writes synthetic records into `storage.sock` at a set rate.
@@ -548,18 +548,21 @@ Ownership means first authorship and answerability at the defense, not exclusive
 - **Storage:** the storage process, its rx and flush threads, batching (N = 64 / T = 60 s), the segment format and 30-day retention.
 - **Persistence and recovery:** the fsync discipline, the durability guarantee, the startup recovery scan, and the handling of write/fsync failures, disk full and storage outages.
 - **Mechanism D (custom storage layer):** the mechanism's design, its justification and its crash-consistency claims.
-- **Pipeline evaluation:** IPC latency, sensor-to-storage latency, write throughput, CPU, memory, data loss/corruption and storage recovery.
+- **Pipeline evaluation:** IPC latency, sensor-to-storage latency, write throughput, CPU and memory.
+- **IPC (control path):** `sup.sock`, the heartbeat protocol, and SIGCHLD handling.
+- **Supervisor:** the process that forks and restarts every child, watches heartbeats, and applies restart backoff.
+- **Mechanism E (multi-process isolation):** the mechanism's design, its justification and its fault-isolation claims.
 
 ### Lucas
 
 - **Soil sensor (driver and process):** the `soil_sensor` process, the STEMMA seesaw I2C code, and its read-failure handling.
-- **IPC (control path):** `sup.sock`, the heartbeat protocol, and SIGCHLD handling.
-- **Supervisor:** the process that forks and restarts every child, watches heartbeats, and applies restart backoff.
+- **Mechanism D verification:** showing D's guarantees hold: injected write/fsync errors, SIGTERM restarts, storage `kill -9`s, recovery time, storage outages longer than the queue, and data loss/corruption.
+- **Fault-isolation evaluation:** the *Fault isolation and restart (Mechanism E)* tests: containment, crash and hang detection, restart time, and restart storms.
+- **Hardware and storage failure checks:** power pulls, and disk-full / read-only handling.
 - **Sampling (timing):** sampling schedules and timing for both sensors (1 Hz light, 1 per 60 s soil).
 - **Hub integration:** how the hub fits into the system: sensor clients connecting to it, its supervision and restart, and handing aggregated data to analysis.
 - **Sensor cooperation:** combining light and soil readings into a joint view of plant conditions.
 - **Plant-care intelligence:** the analysis engine and the guidance it produces (thresholds, alerts, recommendations).
-- **Mechanism E (multi-process isolation):** the mechanism's design, its justification and its fault-isolation claims.
 - **Sensor, sampling and analysis evaluation:** sampling jitter, I2C failure rates, sensor accuracy and alert correctness.
 
 ### Joint (Lily and Lucas)
