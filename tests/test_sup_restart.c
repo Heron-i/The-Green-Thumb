@@ -11,7 +11,7 @@
  * resets the count; and exits that don't fit in this pass's events wait
  * for the next pass instead of being lost. Runs against tests/fake_proc.h
  * with scripted exits; time is passed in, so nothing sleeps. Run under
- * make test / asan / memcheck. Implements SRS-01 through SRS-11.
+ * make test / asan / memcheck. Implements SRS-01 through SRS-12.
  *
  * What these tests cannot prove: that a real SIGKILL ends a real process
  * or that waitpid reports it this way (step E5), or the shutdown order
@@ -518,6 +518,48 @@ static void test_srs11_exit_waits_for_room(void)
     CHECK_EQ(fake.next_exit_to_reap, 2);
 }
 
+/* ---- SRS-12: 10 spawn errors in a row are DEGRADED too ----
+ * The hub can't even be created (fork fails) 10 times in a row. Spawn
+ * errors count as failures just like crashes, so the 10th attempt reports
+ * DEGRADED (value 10) next to its SPAWN_ERROR, and the 9 before it don't.
+ * The 11th attempt, once fork works again, starts the hub. */
+static void test_srs12_spawn_errors_degrade(void)
+{
+    gt_supervisor supervisor;
+    fake_proc fake;
+    gt_sup_event events[GT_SUP_STEP_EVENTS_MAX];
+    uint64_t now_ms = START_MS;
+    gt_sup_init(&supervisor, fake_proc_ops(&fake), &fake);
+    gt_sup_add_child(&supervisor, GT_CHILD_HUB, HUB_ARGV);
+    fake.fail_spawns = (int)GT_SUP_DEGRADED_AFTER;
+
+    /* Invariant: the hub has failed to spawn (failure_number - 1) times. */
+    for (uint32_t failure_number = 1; failure_number <= GT_SUP_DEGRADED_AFTER; failure_number++) {
+        size_t event_count = gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX);
+        const gt_sup_event *spawn_error =
+            find_event(events, event_count, GT_SUP_EV_SPAWN_ERROR, GT_CHILD_HUB);
+        const gt_sup_event *degraded_event =
+            find_event(events, event_count, GT_SUP_EV_DEGRADED, GT_CHILD_HUB);
+        CHECK(spawn_error != NULL);
+        if (failure_number == GT_SUP_DEGRADED_AFTER) {
+            CHECK(degraded_event != NULL);
+            if (degraded_event != NULL) {
+                CHECK_EQ(degraded_event->value, GT_SUP_DEGRADED_AFTER);
+            }
+        } else {
+            CHECK(degraded_event == NULL);
+        }
+        if (spawn_error == NULL) {
+            return;   /* no wait to follow; the CHECK above already failed */
+        }
+        now_ms += spawn_error->value;
+    }
+
+    CHECK_EQ(gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+    CHECK_EQ(events[0].kind, GT_SUP_EV_START);
+    CHECK_EQ(events[0].child_id, GT_CHILD_HUB);
+}
+
 static const test_case_t tests[] = {
     {"SRS-01", "a crashed hub restarts alone, after 1 s", test_srs01_crash_restarts_alone},
     {"SRS-02", "crashes in a row wait 1, 2, then 4 s", test_srs02_backoff_grows},
@@ -532,6 +574,7 @@ static const test_case_t tests[] = {
     {"SRS-09", "60 s healthy resets the failure count", test_srs09_healthy_60s_resets},
     {"SRS-10", "every exit in one pass is reaped", test_srs10_all_exits_reaped},
     {"SRS-11", "an exit that doesn't fit waits, not lost", test_srs11_exit_waits_for_room},
+    {"SRS-12", "10 spawn errors in a row are DEGRADED too", test_srs12_spawn_errors_degrade},
 };
 
 int main(void)

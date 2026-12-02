@@ -109,6 +109,20 @@ typedef struct {
     gt_status (*reap)(void *ctx, uint32_t *pid_out, int *exit_code_out, int *signal_number_out);
 } gt_sup_proc_ops;
 
+/* The Linux process ops (step E5, src/supervisor_proc.c), the only
+ * supervisor code that makes process system calls. They keep no state,
+ * so pass NULL as the ctx:
+ *   gt_sup_init(&supervisor, gt_sup_proc_ops_linux(), NULL);
+ *   spawn  fork(); in the child, ask for SIGTERM if the supervisor dies
+ *          (prctl PR_SET_PDEATHSIG), unblock all signals, then
+ *          execv(argv[0], argv): argv[0] is a path, PATH is not searched.
+ *          If exec fails the child exits with 127.
+ *   kill   kill(); GT_ERR_IO if there is no such process.
+ *   reap   waitpid(-1, WNOHANG), decoded into exit code or signal;
+ *          *pid_out 0 when nothing has exited or there are no children.
+ * Linux only (prctl). */
+const gt_sup_proc_ops *gt_sup_proc_ops_linux(void);
+
 /* At start-up, the next child in order may start once the one before it
  * has sent its first beat, or this long after its first fork, whichever
  * comes first. */
@@ -129,6 +143,12 @@ typedef struct {
  * children running; supervisor_main passes an array this big. */
 #define GT_SUP_STEP_EVENTS_MAX 16u
 
+/* Shutdown (step E4c): a child sent SIGTERM that is still running this
+ * long afterwards gets SIGKILL (DESIGN.md Supervisor row "Child ignores
+ * SIGTERM"). Four children at 5 s each fit inside systemd's 30 s stop
+ * timeout (step E9). */
+#define GT_SUP_STOP_GRACE_MS 5000u
+
 /* Everything the supervisor keeps about one child. */
 typedef struct {
     char *const *argv;          /* NULL = this child isn't registered.
@@ -147,6 +167,8 @@ typedef struct {
                                    reaped; no replacement starts meanwhile */
     uint64_t kill_sent_ms;      /* when that SIGKILL was sent */
     uint64_t next_unkillable_report_ms; /* when to report it unkillable next */
+    int      stop_sent;         /* 1 once shutdown has sent it SIGTERM */
+    uint64_t stop_sent_ms;      /* when that SIGTERM was sent */
 } gt_sup_child;
 
 typedef struct {
@@ -155,6 +177,7 @@ typedef struct {
     /* Indexed by gt_child_id, so children[GT_CHILD_HUB] is the hub.
      * Entry 0 is unused because 0 is not a valid child_id. */
     gt_sup_child           children[GT_CHILD_COUNT + 1];
+    int                    shutting_down;   /* 1 after gt_sup_begin_shutdown */
 } gt_supervisor;
 
 /* What happened during one gt_sup_step; supervisor_main turns each event
@@ -169,7 +192,10 @@ typedef enum {
     GT_SUP_EV_TIMEOUT,        /* heartbeat_timeout: SIGKILL sent */
     GT_SUP_EV_STALLED,        /* heartbeat_stalled: SIGKILL sent */
     GT_SUP_EV_DEGRADED,       /* child_degraded: 10th failure in a row */
-    GT_SUP_EV_UNKILLABLE      /* child_unkillable: still not reaped */
+    GT_SUP_EV_UNKILLABLE,     /* child_unkillable: still not reaped */
+    GT_SUP_EV_STOP,           /* child_stop: shutdown sent SIGTERM */
+    GT_SUP_EV_KILL_FORCED     /* child_kill_forced: still running 5 s
+                                 after SIGTERM, so SIGKILL sent */
 } gt_sup_event_kind;
 
 /* One event. Which fields mean something depends on `kind`:
@@ -182,6 +208,9 @@ typedef enum {
  *   STALLED       the killed pid  stall_ms from its last beat
  *   DEGRADED      0               failures in a row (10)
  *   UNKILLABLE    the killed pid  ms since the SIGKILL
+ *   STOP          the stopped pid -
+ *   KILL_FORCED   the killed pid  ms since the SIGTERM
+ * During shutdown an EXIT's value is 0: nothing will be restarted.
  * EXIT also fills exit_code / signal_number (as reap gave them) and
  * killed_by_supervisor (1 if the supervisor sent the SIGKILL), from
  * which supervisor_main writes cause=crash / supervisor / external. */
@@ -229,5 +258,26 @@ int       gt_sup_beat(gt_supervisor *supervisor, const gt_hb *beat, uint64_t now
  * nothing. */
 size_t    gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
                       gt_sup_event events[], size_t event_capacity);
+
+/* Start shutting down (supervisor_main calls this on SIGTERM / SIGINT).
+ * From the next gt_sup_step on, the supervisor:
+ *   - keeps reaping and reporting exits, but no longer counts them as
+ *     failures and never restarts or starts anything;
+ *   - no longer kills children for a missed heartbeat;
+ *   - stops one child at a time in reverse start order (soil, light,
+ *     hub, storage): SIGTERM (STOP), then SIGKILL (KILL_FORCED) if it is
+ *     still running GT_SUP_STOP_GRACE_MS later. The next child is stopped
+ *     only once this one has been reaped, so the hub can still hand its
+ *     queue to a running storage, and storage stops last and flushes.
+ * A killed child that is never reaped is reported as UNKILLABLE every
+ * 5 s, and the ones before it in the order keep waiting (systemd's stop
+ * timeout ends it, step E9). Calling it again changes nothing. NULL does
+ * nothing. */
+void      gt_sup_begin_shutdown(gt_supervisor *supervisor);
+
+/* 1 once shutdown has begun and no registered child is running (every
+ * one has been reaped, or never started), so supervisor_main may exit.
+ * 0 before shutdown begins, while any child still runs, or for NULL. */
+int       gt_sup_shutdown_done(const gt_supervisor *supervisor);
 
 #endif

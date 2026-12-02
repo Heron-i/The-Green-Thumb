@@ -970,7 +970,8 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 | E2 | Backoff and degraded policy | `test_sup_backoff.c` (SBO) |
 | E3 | Heartbeat deadline: timeout, stall, PID check | `test_sup_deadline.c` (SDL) |
 | E4 | Supervisor object, `gt_sup_proc_ops` seam + `tests/fake_proc.h`, `gt_sup_add_child`, start order | `test_sup_start.c` (SST) |
-| E4b | Through the fake ops: exits, kills on TIMEOUT / STALLED, restarts with backoff, the 60 s failure reset, `child_unkillable` (split from E4, 2026-12-01) | to be proposed |
+| E4b | Through the fake ops: exits, kills on TIMEOUT / STALLED, restarts with backoff, the 60 s failure reset, `child_unkillable` (split from E4, 2026-12-01) | `test_sup_restart.c` (SRS) |
+| E4c | Through the fake ops: shutdown in reverse order (SIGTERM, SIGKILL after 5 s), no restarts or failures while stopping; also DEGRADED after 10 spawn errors (SRS-12) | `test_sup_shutdown.c` (SDN) |
 | E5 | Real process ops: fork / exec, PDEATHSIG, kill, reap | `test_sup_reap.c` (SRP) |
 | E6 | Heartbeat client: 1 Hz `sendto`, never blocks, `GT_SUP_SOCK` unset = off | `test_hb_client.c` (HBC) |
 | E7 | Beats wired into `hub_main`, `light_sensor_main`, `soil_sensor_main`, `storage_main` (rx thread + clock wait); poll / sleep ≤ 1 s | existing tests stay green |
