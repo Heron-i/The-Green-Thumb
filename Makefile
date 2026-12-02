@@ -87,11 +87,11 @@ $(BUILD)/storage_main: src/storage_main.c $(LIB_SRC) $(HEADERS)
 
 storage_main: $(BUILD)/storage_main
 
-# The supervisor (see src/supervisor_main.c): starts storage, hub, light and
-# soil from BIN_DIR, watches their heartbeats on sup.sock, restarts them.
-# Not run by `make test`: it runs until SIGTERM. Needs the four programs
-# built too (make supervisor builds them).
-$(BUILD)/supervisor_main: src/supervisor_main.c $(LIB_SRC) $(HEADERS)
+# The supervisor (see src/supervisor/supervisor_main.c): starts storage, hub,
+# light and soil from BIN_DIR, watches their heartbeats on sup.sock, restarts
+# them. Not run by `make test`: it runs until SIGTERM. Needs the four
+# programs built too (make supervisor builds them).
+$(BUILD)/supervisor_main: src/supervisor/supervisor_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
