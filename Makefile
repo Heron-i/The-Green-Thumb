@@ -63,17 +63,17 @@ $(BUILD)/light_sensor: src/light/light_sensor_main.c $(LIB_SRC) $(HEADERS)
 
 light_sensor: $(BUILD)/light_sensor
 
-# On-Pi stand-in for the hub on hub.sock (see src/hub_listen_main.c). Not
-# run by `make test`: it serves until killed.
-$(BUILD)/hub_listen: src/hub_listen_main.c $(LIB_SRC) $(HEADERS)
+# On-Pi stand-in for the hub on hub.sock (see src/hub/hub_listen_main.c).
+# Not run by `make test`: it serves until killed.
+$(BUILD)/hub_listen: src/hub/hub_listen_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
 hub_listen: $(BUILD)/hub_listen
 
-# The hub process (see src/hub_main.c): sensors on hub.sock, records to
+# The hub process (see src/hub/hub_main.c): sensors on hub.sock, records to
 # storage.sock. Not run by `make test`: it serves until SIGTERM.
-$(BUILD)/hub_main: src/hub_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/hub_main: src/hub/hub_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
