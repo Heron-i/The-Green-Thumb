@@ -10,8 +10,8 @@
  * is turning"; the supervisor kills and restarts a child whose beats stop
  * for 5 s, or whose stall_ms passes 30 s.
  *
- * This header is the codec only (step E1). The client that sends beats
- * arrives in step E6.
+ * The codec is step E1; the client that sends beats (end of this file)
+ * is step E6.
  *
  * Wire layout, little-endian, written byte by byte (never by struct copy,
  * so compiler padding can't leak onto the wire). Same header order as the
@@ -75,5 +75,68 @@ gt_status gt_hb_encode(const gt_hb *beat, uint8_t out[GT_HB_SIZE]);
  * `beat` is untouched on failure. Whether the pid is the child's current
  * one is the supervisor's check (step E3), not decode's. */
 gt_status gt_hb_decode(const uint8_t in[GT_HB_SIZE], gt_hb *beat);
+
+/* ---- Heartbeat client (step E6) ----
+ * Each child keeps one gt_hb_client and calls gt_hb_client_tick from its
+ * work loop on every pass. When a beat is due (at most once every
+ * GT_HB_PERIOD_MS) it sends one beat to sup.sock with a non-blocking
+ * sendto() and returns event flags; the caller logs them (the same
+ * pattern as gt_ipc_client in ipc.h). sup.sock is AF_UNIX SOCK_DGRAM, so
+ * there is no connection: each beat is sent on its own, a supervisor that
+ * restarts simply receives the next one, and a hung supervisor can only
+ * make beats fail (EAGAIN), never block the child. A beat that fails
+ * never stops or slows the child's real work. */
+#define GT_HB_PERIOD_MS 1000u
+
+/* The environment variable the supervisor sets for each child: the path
+ * of sup.sock. A process started by hand has none, and sends no beats. */
+#define GT_HB_SOCK_ENV "GT_SUP_SOCK"
+
+/* Room for a socket path, including its ending '\0'. Linux's limit is
+ * 108 bytes (sun_path in struct sockaddr_un). */
+#define GT_HB_SOCK_PATH_MAX 108
+
+/* Event flags, like GT_IPC_EV_* in ipc.h: one bit each, ORed together,
+ * tested with &. Both are once per spell, so a supervisor that stays
+ * away doesn't fill the log. */
+#define GT_HB_EV_SEND_ERROR 0x1u   /* first failed beat of a spell:
+                                      log heartbeat_send_error errno=N (WARN) */
+#define GT_HB_EV_RECONNECT  0x2u   /* first good beat after a failed spell:
+                                      log heartbeat_reconnect (INFO) */
+
+typedef struct {
+    int      socket_fd;        /* -1 = disabled (no GT_SUP_SOCK): tick
+                                  does nothing */
+    char     sup_sock_path[GT_HB_SOCK_PATH_MAX];
+    uint8_t  child_id;         /* gt_child_id */
+    uint32_t pid;              /* getpid(), read once at open */
+    uint64_t next_beat_ms;     /* when the next beat is due; 0 = the
+                                  first tick sends at once */
+    int      in_failed_spell;  /* 1 while beats keep failing */
+    int      last_errno;       /* errno of the last failed beat, for the
+                                  heartbeat_send_error log line */
+} gt_hb_client;
+
+/* Set up a client for this process as `child_id`.
+ *   sup_sock_path NULL or "" (GT_SUP_SOCK not set): GT_OK, disabled;
+ *   otherwise an unbound SOCK_DGRAM socket is made (non-blocking, and
+ *   close-on-exec so programs this child might start don't inherit it).
+ *   The supervisor doesn't need to exist yet.
+ *   GT_ERR_INVAL  NULL client, a child_id outside 1..GT_CHILD_COUNT, or a
+ *                 path too long for a socket address
+ *   GT_ERR_IO     socket() failed
+ * On any error the client is left disabled, so tick and close are safe. */
+gt_status gt_hb_client_open(gt_hb_client *client, gt_child_id child_id,
+                            const char *sup_sock_path);
+
+/* Send a beat if one is due at now_ms, carrying progress and stall_ms
+ * (see gt_hb). Returns GT_HB_EV_* flags, 0 when nothing to report
+ * (including "not due yet", disabled, or NULL client). Never blocks. */
+unsigned  gt_hb_client_tick(gt_hb_client *client, uint64_t now_ms,
+                            uint32_t progress, uint32_t stall_ms);
+
+/* Close the socket and disable the client. Safe to call twice, and on a
+ * client whose open failed. NULL does nothing. */
+void      gt_hb_client_close(gt_hb_client *client);
 
 #endif
