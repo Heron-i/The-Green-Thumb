@@ -31,9 +31,9 @@ $(BUILD)/test_%: test_%.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
-# On-Pi BH1750 bring-up check (see src/light_probe_main.c). Not run by
+# On-Pi BH1750 bring-up check (see src/light/light_probe_main.c). Not run by
 # `make test`: it needs real I2C hardware.
-$(BUILD)/light_probe: src/light_probe_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/light_probe: src/light/light_probe_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
@@ -54,10 +54,10 @@ $(BUILD)/soil_sensor: src/soil_sensor_main.c $(LIB_SRC) $(HEADERS)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
 soil_sensor: $(BUILD)/soil_sensor
-# The light sensor process (see src/light_sensor_main.c): BH1750 readings
-# to hub.sock. Not run by `make test`: it runs until SIGTERM, and reads
-# real I2C (without it, it logs i2c_open_error and retries every 5 s).
-$(BUILD)/light_sensor: src/light_sensor_main.c $(LIB_SRC) $(HEADERS)
+# The light sensor process (see src/light/light_sensor_main.c): BH1750
+# readings to hub.sock. Not run by `make test`: it runs until SIGTERM, and
+# reads real I2C (without it, it logs i2c_open_error and retries every 5 s).
+$(BUILD)/light_sensor: src/light/light_sensor_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
