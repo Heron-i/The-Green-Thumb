@@ -100,14 +100,34 @@ typedef struct {
      * Used from step E4b. */
     gt_status (*kill)(void *ctx, uint32_t pid, int signal_number);
     /* Collect one child that has exited, without waiting. GT_OK with
-     * *pid_out = 0 when none is left to collect. Used from step E4b. */
-    gt_status (*reap)(void *ctx, uint32_t *pid_out, int *wait_status_out);
+     * *pid_out = 0 when none is left to collect. Otherwise exactly one of
+     * the two results is meaningful: *signal_number_out is 0 when the
+     * child exited by itself with *exit_code_out, or the signal that
+     * ended it (e.g. 9 for SIGKILL) with *exit_code_out 0. The Linux ops
+     * decode waitpid()'s status for this (step E5), so the supervisor and
+     * the fake never deal with its bit layout. Used from step E4b. */
+    gt_status (*reap)(void *ctx, uint32_t *pid_out, int *exit_code_out, int *signal_number_out);
 } gt_sup_proc_ops;
 
 /* At start-up, the next child in order may start once the one before it
  * has sent its first beat, or this long after its first fork, whichever
  * comes first. */
 #define GT_SUP_READY_AFTER_MS 5000u
+
+/* Restart rules (step E4b; DESIGN.md Failure-mode table, Supervisor rows):
+ *   - a child up and beating this long has its failure count reset to 0;
+ *   - an exit this soon after fork, or with exit code 127 (exec failed),
+ *     is also reported as a failed start;
+ *   - a SIGKILLed child not reaped after this long is reported as
+ *     unkillable, and again every time this long passes. */
+#define GT_SUP_HEALTHY_RESET_MS     60000u
+#define GT_SUP_EARLY_EXIT_MS        1000u
+#define GT_SUP_EXEC_FAILED_CODE     127
+#define GT_SUP_UNKILLABLE_REPORT_MS 5000u
+
+/* Enough room for everything one gt_sup_step can report with all four
+ * children running; supervisor_main passes an array this big. */
+#define GT_SUP_STEP_EVENTS_MAX 16u
 
 /* Everything the supervisor keeps about one child. */
 typedef struct {
@@ -122,6 +142,11 @@ typedef struct {
     int      ready_for_next_child; /* latched to 1 by the first beat, or
                                       GT_SUP_READY_AFTER_MS after the first
                                       fork; lets the next child start */
+    uint64_t last_fork_ms;      /* when the current (or last) run started */
+    int      kill_sent;         /* 1 from the SIGKILL until the child is
+                                   reaped; no replacement starts meanwhile */
+    uint64_t kill_sent_ms;      /* when that SIGKILL was sent */
+    uint64_t next_unkillable_report_ms; /* when to report it unkillable next */
 } gt_sup_child;
 
 typedef struct {
@@ -136,14 +161,38 @@ typedef struct {
  * into a log line (the library never logs, like gt_health_record). */
 typedef enum {
     GT_SUP_EV_START = 1,      /* child_start: spawned, pid set */
-    GT_SUP_EV_SPAWN_ERROR     /* child_start_failed: spawn returned an
+    GT_SUP_EV_SPAWN_ERROR,    /* child_start_failed: spawn returned an
                                  error; retried after the backoff */
+    GT_SUP_EV_EXIT,           /* child_exit: a child was reaped */
+    GT_SUP_EV_START_FAILED,   /* child_start_failed: it exited with code
+                                 127 or within 1 s of its fork */
+    GT_SUP_EV_TIMEOUT,        /* heartbeat_timeout: SIGKILL sent */
+    GT_SUP_EV_STALLED,        /* heartbeat_stalled: SIGKILL sent */
+    GT_SUP_EV_DEGRADED,       /* child_degraded: 10th failure in a row */
+    GT_SUP_EV_UNKILLABLE      /* child_unkillable: still not reaped */
 } gt_sup_event_kind;
 
+/* One event. Which fields mean something depends on `kind`:
+ *   kind          pid             value
+ *   START         new pid         -
+ *   SPAWN_ERROR   0               ms until the retry
+ *   EXIT          the exited pid  ms until the restart (child_backoff)
+ *   START_FAILED  the exited pid  -
+ *   TIMEOUT       the killed pid  progress from its last beat
+ *   STALLED       the killed pid  stall_ms from its last beat
+ *   DEGRADED      0               failures in a row (10)
+ *   UNKILLABLE    the killed pid  ms since the SIGKILL
+ * EXIT also fills exit_code / signal_number (as reap gave them) and
+ * killed_by_supervisor (1 if the supervisor sent the SIGKILL), from
+ * which supervisor_main writes cause=crash / supervisor / external. */
 typedef struct {
     gt_sup_event_kind kind;
     uint8_t           child_id;   /* gt_child_id */
-    uint32_t          pid;        /* the new pid for START; 0 otherwise */
+    uint32_t          pid;
+    uint32_t          value;
+    int               exit_code;
+    int               signal_number;
+    int               killed_by_supervisor;
 } gt_sup_event;
 
 /* Set up an empty supervisor: no children registered, nothing started.
@@ -165,11 +214,19 @@ gt_status gt_sup_add_child(gt_supervisor *supervisor, gt_child_id child_id, char
  * registered, or a child_id outside 1..GT_CHILD_COUNT. */
 int       gt_sup_beat(gt_supervisor *supervisor, const gt_hb *beat, uint64_t now_ms);
 
-/* One pass of the supervisor's poll() loop at now_ms: start any child
- * whose turn has come (step E4); reaping, kills and restarts follow in
- * E4b. Writes up to `event_capacity` events into `events` and returns how
- * many it wrote. NULL supervisor or events, or a capacity of 0, returns 0
- * and does nothing. */
+/* One pass of the supervisor's poll() loop at now_ms, in this order:
+ *   1. reap every child that has exited (EXIT, maybe START_FAILED and
+ *      DEGRADED), and schedule its restart after the backoff;
+ *   2. SIGKILL any running child whose watch says TIMEOUT or STALLED,
+ *      report killed children not yet reaped (UNKILLABLE), and reset the
+ *      failure count of a child healthy for GT_SUP_HEALTHY_RESET_MS;
+ *   3. start children: the first bring-up in child_id order (step E4),
+ *      and restarts of stopped children once their backoff is over.
+ * Writes up to `event_capacity` events into `events` and returns how
+ * many it wrote. An exit is only reaped while 3 slots are free, so one
+ * that doesn't fit waits for the next pass instead of being lost. NULL
+ * supervisor, ops or events, or a capacity of 0, returns 0 and does
+ * nothing. */
 size_t    gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
                       gt_sup_event events[], size_t event_capacity);
 

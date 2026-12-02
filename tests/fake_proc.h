@@ -81,11 +81,13 @@ static inline gt_status fake_proc_kill(void *ctx, uint32_t pid, int signal_numbe
 }
 
 /* No child ever exits until step E4b scripts exits. */
-static inline gt_status fake_proc_reap(void *ctx, uint32_t *pid_out, int *wait_status_out)
+static inline gt_status fake_proc_reap(void *ctx, uint32_t *pid_out, int *exit_code_out,
+                                       int *signal_number_out)
 {
     (void)ctx;
     *pid_out = 0;
-    *wait_status_out = 0;
+    *exit_code_out = 0;
+    *signal_number_out = 0;
     return GT_OK;
 }
 
