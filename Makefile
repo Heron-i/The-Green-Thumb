@@ -79,9 +79,9 @@ $(BUILD)/hub_main: src/hub/hub_main.c $(LIB_SRC) $(HEADERS)
 
 hub_main: $(BUILD)/hub_main
 
-# The storage process (see src/storage_main.c). Not run by `make test`: it
-# serves until SIGTERM.
-$(BUILD)/storage_main: src/storage_main.c $(LIB_SRC) $(HEADERS)
+# The storage process (see src/storage/storage_main.c). Not run by
+# `make test`: it serves until SIGTERM.
+$(BUILD)/storage_main: src/storage/storage_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
@@ -99,8 +99,9 @@ supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
             $(BUILD)/light_sensor $(BUILD)/soil_sensor
 
 # Load generator standing in for the hub on storage.sock (see
-# src/storage_feed_main.c). Not run by `make test`: it needs storage_main.
-$(BUILD)/storage_feed: src/storage_feed_main.c $(LIB_SRC) $(HEADERS)
+# src/storage/storage_feed_main.c). Not run by `make test`: it needs
+# storage_main.
+$(BUILD)/storage_feed: src/storage/storage_feed_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
