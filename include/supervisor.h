@@ -117,7 +117,10 @@ typedef struct {
  *          (prctl PR_SET_PDEATHSIG), unblock all signals, then
  *          execv(argv[0], argv): argv[0] is a path, PATH is not searched.
  *          If exec fails the child exits with 127.
- *   kill   kill(); GT_ERR_IO if there is no such process.
+ *   kill   kill(); GT_ERR_IO if there is no such process. GT_ERR_INVAL,
+ *          without calling kill(), for pid 0 or a pid above INT32_MAX
+ *          (it would be 0 or negative as a pid_t, and kill() treats
+ *          those as "a whole group" or "every process").
  *   reap   waitpid(-1, WNOHANG), decoded into exit code or signal;
  *          *pid_out 0 when nothing has exited or there are no children.
  * Linux only (prctl). */
