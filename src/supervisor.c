@@ -182,16 +182,21 @@ static void start_child(gt_supervisor *supervisor, uint8_t child_id, uint64_t no
     gt_sup_child *child = &supervisor->children[child_id];
     uint32_t new_pid = 0;
 
+    /* Zero the whole event first, so fields this kind doesn't use read as
+     * 0 instead of whatever was left in the caller's array. */
+    memset(event_out, 0, sizeof *event_out);
     event_out->child_id = child_id;
     if (supervisor->ops->spawn(supervisor->ctx, child->argv, &new_pid) != GT_OK) {
         child->failures++;
-        child->next_start_ms = now_ms + gt_sup_backoff_ms(child->failures);
+        uint32_t retry_wait_ms = gt_sup_backoff_ms(child->failures);
+        child->next_start_ms = now_ms + retry_wait_ms;
         event_out->kind = GT_SUP_EV_SPAWN_ERROR;
-        event_out->pid = 0;
+        event_out->value = retry_wait_ms;   /* ms until the retry */
         return;
     }
 
     gt_sup_watch_start(&child->watch, new_pid, now_ms);
+    child->last_fork_ms = now_ms;
     if (!child->ever_started) {
         child->ever_started = 1;
         child->first_fork_ms = now_ms;
