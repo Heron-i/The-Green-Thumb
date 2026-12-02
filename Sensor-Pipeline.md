@@ -969,7 +969,8 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 | E1 | `include/heartbeat.h`: `gt_hb` + encode / decode | `test_hb_encode.c` (HBE), `test_hb_decode.c` (HBD) |
 | E2 | Backoff and degraded policy | `test_sup_backoff.c` (SBO) |
 | E3 | Heartbeat deadline: timeout, stall, PID check | `test_sup_deadline.c` (SDL) |
-| E4 | `gt_sup_add_child` + start order through the fake ops | `test_sup_start.c` (SST) |
+| E4 | Supervisor object, `gt_sup_proc_ops` seam + `tests/fake_proc.h`, `gt_sup_add_child`, start order | `test_sup_start.c` (SST) |
+| E4b | Through the fake ops: exits, kills on TIMEOUT / STALLED, restarts with backoff, the 60 s failure reset, `child_unkillable` (split from E4, 2026-12-01) | to be proposed |
 | E5 | Real process ops: fork / exec, PDEATHSIG, kill, reap | `test_sup_reap.c` (SRP) |
 | E6 | Heartbeat client: 1 Hz `sendto`, never blocks, `GT_SUP_SOCK` unset = off | `test_hb_client.c` (HBC) |
 | E7 | Beats wired into `hub_main`, `light_sensor_main`, `soil_sensor_main`, `storage_main` (rx thread + clock wait); poll / sleep ≤ 1 s | existing tests stay green |

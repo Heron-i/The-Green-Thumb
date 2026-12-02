@@ -1,6 +1,7 @@
 #ifndef SUPERVISOR_H
 #define SUPERVISOR_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "heartbeat.h"
 #include "ipc.h"
@@ -79,13 +80,97 @@ int            gt_sup_watch_beat(gt_sup_watch *watch, const gt_hb *beat, uint64_
  * unsigned wrap). NOT_RUNNING when pid is 0 or `watch` is NULL. */
 gt_sup_verdict gt_sup_watch_check(const gt_sup_watch *watch, uint64_t now_ms);
 
-typedef struct gt_supervisor gt_supervisor;
+/* Process seam (step E4), the same idea as gt_sock_ops in ipc_sock.h: the
+ * supervisor starts, signals and reaps children only through these ops,
+ * so tests swap in tests/fake_proc.h and run every start-order, restart
+ * and kill path with no real processes. The Linux ops (fork / exec /
+ * kill / waitpid) arrive in step E5. Pids are uint32_t here, like the
+ * heartbeat's pid; the Linux ops convert to and from pid_t.
+ *
+ * `char *const argv[]` is the form exec() takes: an array of pointers to
+ * strings (argv[0] is the program path), ended by a NULL pointer. `const`
+ * after the `*` means the pointers in the array can't be changed. */
+typedef struct {
+    /* Start a child running argv[0] with argv. GT_OK with *pid_out set,
+     * or GT_ERR_IO if the child couldn't be created (fork failed). An
+     * exec failure is not seen here: the child exits with status 127,
+     * which reaping reports later. */
+    gt_status (*spawn)(void *ctx, char *const argv[], uint32_t *pid_out);
+    /* Send signal_number (e.g. SIGKILL) to pid. GT_OK or GT_ERR_IO.
+     * Used from step E4b. */
+    gt_status (*kill)(void *ctx, uint32_t pid, int signal_number);
+    /* Collect one child that has exited, without waiting. GT_OK with
+     * *pid_out = 0 when none is left to collect. Used from step E4b. */
+    gt_status (*reap)(void *ctx, uint32_t *pid_out, int *wait_status_out);
+} gt_sup_proc_ops;
 
-gt_supervisor *gt_sup_create(void);
-/* Register a child by argv; started in dependency order. */
-gt_status      gt_sup_add_child(gt_supervisor *s, const char *name, char *const argv[]);
-/* One poll() iteration: reap SIGCHLD, check heartbeats, restart with backoff. */
-gt_status      gt_sup_step(gt_supervisor *s, uint64_t now_ms);
-void           gt_sup_destroy(gt_supervisor *s);
+/* At start-up, the next child in order may start once the one before it
+ * has sent its first beat, or this long after its first fork, whichever
+ * comes first. */
+#define GT_SUP_READY_AFTER_MS 5000u
+
+/* Everything the supervisor keeps about one child. */
+typedef struct {
+    char *const *argv;          /* NULL = this child isn't registered.
+                                   Not copied: must outlive the supervisor */
+    gt_sup_watch watch;         /* heartbeat deadline (step E3) */
+    uint32_t failures;          /* exits / kills / spawn errors in a row
+                                   (input to gt_sup_backoff_ms) */
+    uint64_t next_start_ms;     /* earliest time the next start may happen */
+    int      ever_started;      /* 1 once the first spawn succeeded */
+    uint64_t first_fork_ms;     /* when that first spawn happened */
+    int      ready_for_next_child; /* latched to 1 by the first beat, or
+                                      GT_SUP_READY_AFTER_MS after the first
+                                      fork; lets the next child start */
+} gt_sup_child;
+
+typedef struct {
+    const gt_sup_proc_ops *ops;
+    void                  *ctx;   /* passed to every op */
+    /* Indexed by gt_child_id, so children[GT_CHILD_HUB] is the hub.
+     * Entry 0 is unused because 0 is not a valid child_id. */
+    gt_sup_child           children[GT_CHILD_COUNT + 1];
+} gt_supervisor;
+
+/* What happened during one gt_sup_step; supervisor_main turns each event
+ * into a log line (the library never logs, like gt_health_record). */
+typedef enum {
+    GT_SUP_EV_START = 1,      /* child_start: spawned, pid set */
+    GT_SUP_EV_SPAWN_ERROR     /* child_start_failed: spawn returned an
+                                 error; retried after the backoff */
+} gt_sup_event_kind;
+
+typedef struct {
+    gt_sup_event_kind kind;
+    uint8_t           child_id;   /* gt_child_id */
+    uint32_t          pid;        /* the new pid for START; 0 otherwise */
+} gt_sup_event;
+
+/* Set up an empty supervisor: no children registered, nothing started.
+ * The supervisor doesn't own `ctx`; the caller keeps and frees it.
+ * NULL `supervisor` does nothing. */
+void      gt_sup_init(gt_supervisor *supervisor, const gt_sup_proc_ops *ops, void *ctx);
+
+/* Register one child. Children always start in child_id order (storage,
+ * hub, light, soil), whatever order they are added in; a child that is
+ * never added is skipped (e.g. a run with no soil sensor).
+ *   GT_OK        registered; it starts on a later gt_sup_step
+ *   GT_ERR_INVAL NULL supervisor or argv, a child_id outside
+ *                1..GT_CHILD_COUNT, or a child already registered */
+gt_status gt_sup_add_child(gt_supervisor *supervisor, gt_child_id child_id, char *const argv[]);
+
+/* Hand one decoded beat to the child it names (beat->child_id). Returns
+ * gt_sup_watch_beat's answer: 1 accepted, 0 dropped (logged as
+ * heartbeat_bad reason=pid). Also 0 for NULL args, a child that isn't
+ * registered, or a child_id outside 1..GT_CHILD_COUNT. */
+int       gt_sup_beat(gt_supervisor *supervisor, const gt_hb *beat, uint64_t now_ms);
+
+/* One pass of the supervisor's poll() loop at now_ms: start any child
+ * whose turn has come (step E4); reaping, kills and restarts follow in
+ * E4b. Writes up to `event_capacity` events into `events` and returns how
+ * many it wrote. NULL supervisor or events, or a capacity of 0, returns 0
+ * and does nothing. */
+size_t    gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
+                      gt_sup_event events[], size_t event_capacity);
 
 #endif
