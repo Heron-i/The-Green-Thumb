@@ -15,6 +15,14 @@ MAIN_SRC := $(wildcard src/*_main.c src/*/*_main.c)
 LIB_SRC := $(filter-out $(MAIN_SRC),$(wildcard src/*.c src/*/*.c))
 HEADERS := $(wildcard include/*.h include/*/*.h tests/*.h)
 
+# Each library .c is compiled once into an object file (.o: compiled machine
+# code, not yet linked into a program) under $(BUILD)/obj/, mirroring src/'s
+# folders. Every test and program then links these instead of recompiling.
+LIB_OBJ := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(LIB_SRC))
+# Without this, make treats the objects as throwaway in-between files (they
+# are only named in pattern rules) and deletes them after every build.
+.SECONDARY: $(LIB_OBJ)
+
 # Every test_*.c (in tests/ or a tests/ component folder) becomes a flat
 # $(BUILD)/test_* binary linked against all of LIB_SRC. vpath tells make
 # which folders to search for test_%.c.
@@ -27,9 +35,18 @@ VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/supervisor_main
 
-$(BUILD)/test_%: test_%.c $(LIB_SRC) $(HEADERS)
+# Compile one library file. -MMD writes a .d file next to the .o listing the
+# headers it includes, so a header edit recompiles only the files that use
+# it; -MP keeps make from failing when one of those headers moves or goes.
+$(BUILD)/obj/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+-include $(LIB_OBJ:.o=.d)
+
+$(BUILD)/test_%: test_%.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $< $(LIB_OBJ) -o $@
 
 # On-Pi BH1750 bring-up check (see src/light/light_probe_main.c). Not run by
 # `make test`: it needs real I2C hardware.
