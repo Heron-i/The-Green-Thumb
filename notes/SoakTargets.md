@@ -1,6 +1,6 @@
 # Soak Targets
 
-The path from where Green Thumb stands on 2026-11-30 to **48 successful hours of unattended operation on the Pi**, the first full soak, and then to the **72 h soak** that [DESIGN.md](DESIGN.md) *Evaluation plan* commits to. The targets come from DESIGN.md; the current state comes from [Sensor-Pipeline.md](Sensor-Pipeline.md) *Status* and [Pipeline-Findings.md](Pipeline-Findings.md). Tick items off here as they land; record results in Sensor-Pipeline.md's Status at the end of the day.
+The path from where Green Thumb stands on 2026-11-30 to **48 successful hours of unattended operation on the Pi**, the first full soak, and then to the **72 h soak** that [DESIGN.md](../DESIGN.md) *Evaluation plan* commits to. The targets come from DESIGN.md; the current state comes from [Sensor-Pipeline.md](Sensor-Pipeline.md) *Status* and [Pipeline-Findings.md](Pipeline-Findings.md). Tick items off here as they land; record results in Sensor-Pipeline.md's Status at the end of the day.
 
 ## Decisions (2026-11-30)
 | # | Decision | What it means for the plan |
@@ -20,7 +20,7 @@ The path from where Green Thumb stands on 2026-11-30 to **48 successful hours of
   - Rung 6 in effect (rungs 3–4 ran on the real hub and storage).
   - fsync on the Pi's SD card: 2.9–5.4 ms per commit.
 - **Soil:** driver, loop and process built (S0–S3); `soil_probe` PASS on the Pi (2026-10-28). Rung 5 not run (needs the plant).
-- **Supervisor (Mechanism E):** not built; `include/supervisor.h` is a stub, and every `*_main.c` marks where its heartbeat goes. **Update 2026-12-02:** built and run end to end in WSL (steps E0–E9, see L1); the on-Pi run (E10) is set for 2026-12-03.
+- **Supervisor (Mechanism E):** not built; `include/supervisor/supervisor.h` is a stub, and every `*_main.c` marks where its heartbeat goes. **Update 2026-12-02:** built and run end to end in WSL (steps E0–E9, see L1); the on-Pi run (E10) is set for 2026-12-03.
 - **Not yet:** the longest continuous run is 10 min. No real hardware failure (I2C fault, unplug, storage kill) has been caused on the Pi yet.
 
 ## Soak targets
@@ -45,7 +45,7 @@ What a passing soak (48 h, then 72 h) must show. All rows are from DESIGN.md's *
 ## Lily's track (in this order; tests first, one step per turn)
 
 ### L1. Mechanism E: build it first (required by D3)
-- **Supervisor** (`supervisor.c` against `include/supervisor.h`): fork/exec storage → hub → light → soil in dependency order, create the run directory, reap with `waitpid` from a self-pipe or `signalfd`, restart with backoff 1 → 30 s, mark persistently degraded after 10 failed starts.
+- **Supervisor** (`supervisor.c` against `include/supervisor/supervisor.h`): fork/exec storage → hub → light → soil in dependency order, create the run directory, reap with `waitpid` from a self-pipe or `signalfd`, restart with backoff 1 → 30 s, mark persistently degraded after 10 failed starts.
 - **Heartbeats to `sup.sock`** from every child at 1 Hz, with a progress counter; storage's from the rx thread (PF-10, confirmed by Lily 2026-12-01).
 - **Run under systemd** (`Restart=always`, watchdog), as DESIGN.md's Supervisor rows describe, so it survives SSH sessions and reboots.
 
@@ -96,7 +96,7 @@ Pull wires at the sensor's end and keep them away from the 5 V pins (2 and 4). I
 ### L5. Pipeline performance evaluation
 - DESIGN.md *Evaluation plan*: IPC latency (UDS ping-pong), sensor-to-storage latency, storage write throughput (Baseline, Stress 1–3, and the (N, T) comparison), CPU and memory.
 - **`soak_monitor.sh`:** every 60 s, append one CSV line: each process's CPU and RSS from `/proc`, SoC temperature and throttle flags (`vcgencmd`), free disk, log size. Itself detached (`setsid nohup` or a systemd unit), because jobs started in an SSH session die when it closes.
-- **Only `soak_monitor.sh` blocks the soak.** The other experiments above (IPC latency, throughput, the (N, T) comparison) run after it, on the otherwise idle Pi. See [Final-Submission-Targets.md](Final-Submission-Targets.md).
+- **Only `soak_monitor.sh` blocks the soak.** The other experiments above (IPC latency, throughput, the (N, T) comparison) run after it, on the otherwise idle Pi. See [Final-Submission-Targets.md](../Final-Submission-Targets.md).
 
 ## Lucas's track
 
@@ -133,7 +133,7 @@ Not needed for the 48 h soak:
 The 48 h soak can't be rerun before the deadline, so anything EVALUATION.md takes from it has to be logged from the first minute:
 - **Choose the domain-specific metric now** (e.g. lux across day/night, or soil moisture falling between waterings). If it needs logging that doesn't exist yet, build that before the soak.
 - **The idle data the soak records:** jitter p50/p99 (`sample_stats`, L2 and C2), fsync timing (`storage_commit`), per-process CPU and RSS (`soak_monitor.sh`, L5). The Phase 5 rehearsal checks that all three show up.
-- **The loaded-CPU latency run is not part of the soak.** It would spoil the idle baseline, so it runs afterwards (see [Final-Submission-Targets.md](Final-Submission-Targets.md)).
+- **The loaded-CPU latency run is not part of the soak.** It would spoil the idle baseline, so it runs afterwards (see [Final-Submission-Targets.md](../Final-Submission-Targets.md)).
 
 ### Phase 4: soak tooling (scripts, no C)
 With the supervisor under systemd, starting and stopping is `systemctl start` / `stop`. `soak_monitor.sh` is in L5. The report:
@@ -156,7 +156,7 @@ Run each undisturbed and judge it against *Soak targets*. Record the results in 
 **Deadline:** start the 48 h soak by the evening of 2026-12-05, or the morning of 2026-12-06 at the latest. TPD3 is due 2026-12-09.
 
 ## Separate from the soak
-Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak. Work for after the soak (docs, EVALUATION.md, per-partner files, mechanism comparisons) is listed in [Final-Submission-Targets.md](Final-Submission-Targets.md).
+Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak. Work for after the soak (docs, EVALUATION.md, per-partner files, mechanism comparisons) is listed in [Final-Submission-Targets.md](../Final-Submission-Targets.md).
 
 ## Checklists
 ◐ = logic tested in WSL and/or partly shown on the Pi; ✅ = complete; ☐ = not started.

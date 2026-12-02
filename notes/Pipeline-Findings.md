@@ -28,7 +28,7 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-13 | `clock_unsynced` / `clock_synced` are never logged | DESIGN.md | Low | Resolved (2026-10-27) |
 | PF-14 | Some log lines are missing their `key=value` fields | DESIGN.md | Low | Resolved (2026-10-27) |
 | PF-15 | Doc errors: "lux" range check, wrong decode function | [Both docs] / DESIGN.md | Low | Resolved (2026-10-26) |
-| PF-16 | Socket calls outside `src/ipc_sock.c` | Sensor-Pipeline.md | Low | Resolved in docs (2026-10-27) |
+| PF-16 | Socket calls outside `src/common/ipc_sock.c` | Sensor-Pipeline.md | Low | Resolved in docs (2026-10-27) |
 | PF-17 | Lily's Status section edited; "storage is done" overclaims | Sensor-Pipeline.md | Low | Resolved (2026-10-27) |
 | PF-18 | The log sink was chosen by one side | Sensor-Pipeline.md | Low | Resolved in docs (2026-10-27) |
 | PF-19 | The Code map is out of date | Sensor-Pipeline.md | Low | Resolved (2026-10-27) |
@@ -37,6 +37,7 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-22 | Deleting the run directory defeats the one-listener lock | Both docs | Low | Open (seen on the Pi 2026-11-30) |
 | PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Decided 2026-11-30: fix (before the soak, SoakTargets.md D4) |
 | PF-24 | A sensor offline spell leaves no GAP record in the log | DESIGN.md | Medium | Decided 2026-11-30: the hub writes a GAP (before the soak, SoakTargets.md D4) |
+| PF-25 | Every test binary recompiled the whole library, so test runs took minutes | Tooling (confirmed by timing) | Medium | Resolved (2026-12-02): library compiled once; the slow `/mnt/c` checkout is still open |
 
 Resolved since the first pass: `storage_main.c` now exists, `seq_resume` is documented in DESIGN.md, and DESIGN.md's memory budget now matches the single pending buffer (see *What meets the plans*).
 
@@ -47,7 +48,7 @@ Resolved since the first pass: `storage_main.c` now exists, `seq_resume` is docu
 These three come from the same change: on every connect, storage now sends the hub an 8 B `seq_resume` reply, and DESIGN.md says "the hub continues from the next value". They decide the hub's design, so they should be settled in the PR before the hub is written.
 
 ### PF-01: The hub can't stamp `seq` when a message arrives [Both docs] [Breaks plan]
-- **Sensor-Pipeline.md** (*Decisions*, "Hop 2 … carries the 24 B on-disk record", 2026-10-23): the hub stamps `seq` and the µs time and builds the whole record, CRC included, as each message arrives; the record then waits in the 1024-record queue. `include/hub.h` matches: `gt_hub_accept(h, msg, now_us, gt_record *out)` returns a finished record.
+- **Sensor-Pipeline.md** (*Decisions*, "Hop 2 … carries the 24 B on-disk record", 2026-10-23): the hub stamps `seq` and the µs time and builds the whole record, CRC included, as each message arrives; the record then waits in the 1024-record queue. `include/hub/hub.h` matches: `gt_hub_accept(h, msg, now_us, gt_record *out)` returns a finished record.
 - **DESIGN.md:** the hub stamps `seq`; the hub queue is "1024 records × 24 B"; Mechanism E requires that processes "tolerate unavailable peers during startup".
 - **What breaks:** a hub that has just started doesn't know its `seq` until storage replies. If storage is down or still recovering when the hub starts, which Mechanism E says must be tolerated, `gt_hub_accept` can't fill `seq` and so can't compute the CRC. The hub must either stop taking sensor messages (breaking Mechanism E) or queue records without a `seq` and stamp `seq` + CRC at send time, which changes `hub.h`, what the queue holds, and DESIGN.md's "records" wording.
 - **Still possible:** the timestamp can still be taken on arrival, so a queued record keeps its real receive time.
@@ -56,24 +57,24 @@ These three come from the same change: on every connect, storage now sends the h
   - **Where it's written:**
     - Sensor-Pipeline.md: the new *Hub contract (hop 2)* section, a Decisions bullet, an amendment note on the 2026-10-23 hop-2 Decision, and the *Later* bullets.
     - DESIGN.md: both Hub → storage rows, the hub-queue budget row, and *At what rate*.
-  - ~~**Still to do:** rewrite the `gt_hub_accept` comment in `include/hub.h` when the hub steps start.~~ **Done (2026-10-28, hub step H2):** `include/hub.h` now says the record leaves accept with `seq` 0, and `src/hub.c` builds it that way (HAC-01).
+  - ~~**Still to do:** rewrite the `gt_hub_accept` comment in `include/hub/hub.h` when the hub steps start.~~ **Done (2026-10-28, hub step H2):** `include/hub/hub.h` now says the record leaves accept with `seq` 0, and `src/hub/hub.c` builds it that way (HAC-01).
 
 ### PF-02: The hop-2 sender can't reuse the `ipc_sock` seam [Breaks plan]
 - **Sensor-Pipeline.md** (*Later*): the sender "reuses the `ipc_sock` seam to send 24 B records".
-- **The seam can't receive:** `gt_sock_ops` has only `connect`, `send`, `disconnect` and `destroy` ([include/ipc_sock.h:19-32](include/ipc_sock.h#L19-L32)).
+- **The seam can't receive:** `gt_sock_ops` has only `connect`, `send`, `disconnect` and `destroy` ([include/common/ipc_sock.h:19-32](../include/common/ipc_sock.h#L19-L32)).
 - **What `seq_resume` needs:** a `recv` op; a third state between connecting and sending ("connected, waiting for the reply"), where the plan's state machine (*IPC client: connection and ring rules*) has only DISCONNECTED and CONNECTED; and a rule for a reply that never comes, without blocking (`storage_feed` simply waits up to 2 s). `tests/fake_sock.h` would need the same additions.
 - **DESIGN.md** documents the reply, so it is consistent here; Sensor-Pipeline.md is not.
 - **Resolution (decided 2026-10-26, docs only):**
   - **The seam:** `gt_sock_ops` gains a non-blocking `recv` op. It returns 0 bytes when nothing is waiting and `GT_ERR_IO` when the peer has closed.
   - **The sender:** it gets an `AWAITING_RESUME` state between DISCONNECTED and SENDING, and sends nothing until the reply arrives. A reply that doesn't come within 2 s, or a bad one, means disconnect and retry with backoff.
   - **Where it's written:** in Sensor-Pipeline.md's *Hub contract (hop 2)*: the state diagram, the API sketch (`hub_sender.h`), the `fake_sock.h` additions and the reserved test prefixes (`HSO`, `HSR`, `HSS`, `HSQ`, `HSL`).
-  - ~~**Still to do:** the header, fake and sender, test first.~~ **Done (2026-10-28, hub steps H1 and H4–H7):** the seam's `recv` op (`ipc_sock.h`, `ipc_sock.c`, `fake_sock.h`) and `src/hub_sender.c` with its three states, test first (HSO, HSR, HSS, HSQ, HSL). HSL runs the sender against the real `gt_storage_serve`, so the real `recv` reads the real reply.
+  - ~~**Still to do:** the header, fake and sender, test first.~~ **Done (2026-10-28, hub steps H1 and H4–H7):** the seam's `recv` op (`ipc_sock.h`, `ipc_sock.c`, `fake_sock.h`) and `src/hub/hub_sender.c` with its three states, test first (HSO, HSR, HSS, HSQ, HSL). HSL runs the sender against the real `gt_storage_serve`, so the real `recv` reads the real reply.
 
 ### PF-03: A storage `kill -9` loses records with no trace in the log [Both docs]
 - **Sensor-Pipeline.md** treats every loss as visible: "whichever component refuses a reading records the gap"; a message lost in transit shows up as "the jump in the counter" (`sensor_seq_gap`); ladder rung 4 requires the data counters plus `gap.value` to "cover every counter".
 - **DESIGN.md:** the row "Storage killed (`kill -9` or OOM) with an unsynced batch" promises one GAP record covering the lost range (`recovery_gap`), and the Evaluation plan counts lost readings as "seqs the hub sent − seqs committed − seqs covered by a GAP record".
 - **What breaks:** this PR changed the hand-off to "storage replies with its last **accepted** `seq` … and the hub continues from the next value". After a `kill -9`, the accepted-but-unsynced records are gone, so the reply is the last `seq` on disk. A hub that continues from there reuses the lost records' `seq`s: no hole appears, no GAP is written, and the hub's sent list holds the same `seq` twice, so the Evaluation plan's formula no longer works.
-- **The code disagrees with itself:** the header comment in [src/storage_feed_main.c:11-12](src/storage_feed_main.c#L11-L12) says the next records "start a recovery_gap", but the code sends from `resume + 1` ([src/storage_feed_main.c:73](src/storage_feed_main.c#L73)), so it never does. `storage_faults.sh`'s check that "the reply equals the last `seq` on disk" passes precisely because the loss isn't marked.
+- **The code disagrees with itself:** the header comment in [src/storage/storage_feed_main.c:11-12](../src/storage/storage_feed_main.c#L11-L12) says the next records "start a recovery_gap", but the code sends from `resume + 1` ([src/storage/storage_feed_main.c:73](../src/storage/storage_feed_main.c#L73)), so it never does. `storage_faults.sh`'s check that "the reply equals the last `seq` on disk" passes precisely because the loss isn't marked.
 - **Proposed fix (a DESIGN.md decision):** a hub that is still running keeps its own counter, so storage sees the hole and writes the GAP; only a freshly started hub uses `resume + 1`. In short, the next `seq` is the larger of the hub's own next `seq` and `resume + 1`.
 - **Resolution (decided 2026-10-26, docs only): the proposed fix was adopted.**
   - **The rule:** next `seq` = max(own next, `resume + 1`), where the hub's own counter is 1 + the last `seq` whose `send()` succeeded.
@@ -103,7 +104,7 @@ storage_faults: 2 sigterm rounds, 2 failed checks
 ```
 
 Storage itself was correct: the feed's output file later held `seq_resume: last=59, sending from 60`, and the round log showed `storage_stop clean=1` with no `unclean_shutdown`.
-- **Cause:** `storage_feed` prints with `printf`, and stdout redirected to a file is fully buffered until the program exits. The script reads the file after `sleep 0.2` ([tools/storage_faults.sh:97-98](tools/storage_faults.sh#L97-L98)), before the line has been written.
+- **Cause:** `storage_feed` prints with `printf`, and stdout redirected to a file is fully buffered until the program exits. The script reads the file after `sleep 0.2` ([tools/storage_faults.sh:97-98](../tools/storage_faults.sh#L97-L98)), before the line has been written.
 - **Fix:** `setvbuf(stdout, NULL, _IOLBF, 0)` (line buffering) or an `fflush(stdout)` after the reply line in `storage_feed`, then re-run `sigterm 20` and `kill9 50`. The PR's status table marks these runs "Not recorded", which is accurate.
 - **Resolution (2026-10-26):**
   - `storage_feed` sets line buffering first thing in `main`. A smoke run showed the reply line in the output file while the feed was still running.
@@ -112,7 +113,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
   - **Results:** `sigterm 20` gave 0 failed checks: 1773 sent, 1773 committed, 0 GAP readings. `kill9 50` is under PF-05.
 
 ### PF-05: `kill9` rounds verify the log before recovery has run (plausible)
-- `log_verify` runs right after the kill, before the next start's recovery ([tools/storage_faults.sh:116-117](tools/storage_faults.sh#L116-L117)).
+- `log_verify` runs right after the kill, before the next start's recovery ([tools/storage_faults.sh:116-117](../tools/storage_faults.sh#L116-L117)).
 - A SIGKILL can cut a large `pwrite` short, leaving a partial tail. DESIGN.md allows that, because recovery truncates it, and its target is "0 corrupt records accepted **after restart**". The verifier would still report `partial_tail` as a failure.
 - **Fix:** in `kill9` mode, start and stop storage once (so recovery runs) before verifying, or verify at the start of the next round.
 - **Resolution (2026-10-26):**
@@ -125,7 +126,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
 
 ### PF-06: Records from the end of a day go into the next day's segment
 - **DESIGN.md:** "one segment file per UTC day".
-- `gt_flusher_tick` rolls over to the new day's segment *before* it flushes ([src/storage_server.c:212-228](src/storage_server.c#L212-L228)), and `gt_storage_rollover` doesn't flush first. Up to about 60 s of records received before midnight are written into the new day's file.
+- `gt_flusher_tick` rolls over to the new day's segment *before* it flushes ([src/storage/storage_server.c:212-228](../src/storage/storage_server.c#L212-L228)), and `gt_storage_rollover` doesn't flush first. Up to about 60 s of records received before midnight are written into the new day's file.
 - **Fix:** flush (or attempt to) before switching segments.
 - **Resolution (2026-10-26):** the fix was adopted.
   - **The change:** `gt_storage_rollover` flushes pending records into the old segment before creating the new one, and its events are passed on. If that flush fails, the existing degraded path cuts the old tail and the records go into the new segment.
@@ -134,7 +135,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
 
 ### PF-07: A storage-made GAP record carries the gap's end time
 - **DESIGN.md** record table: a GAP's timestamp is the "gap start"; "a gap ends at the timestamp of the next DATA record".
-- `gt_seq_gap_record` uses the incoming record's timestamp ([src/storage_seq.c:42](src/storage_seq.c#L42)), so start and end come out identical and the gap's length is lost. Its `seq` (the first refused reading) and `value` are correct.
+- `gt_seq_gap_record` uses the incoming record's timestamp ([src/storage/storage_seq.c:42](../src/storage/storage_seq.c#L42)), so start and end come out identical and the gap's length is lost. Its `seq` (the first refused reading) and `value` are correct.
 - **Resolution (2026-10-26):**
   - **The rule:** a storage-made GAP is stamped with the last accepted record's time, the earliest the gap could have started.
   - **After a restart:** recovery reports the newest record's time (`last_timestamp_us` in `gt_scan_result`, `gt_recover_report` and `gt_storage_open_info`), so a GAP found after a `kill -9` gets it too.
@@ -174,7 +175,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
 
 ### PF-11: The (N, T) batching experiment can't run as specified
 - **DESIGN.md**, Mechanism D: compare fsync count, latency and CPU at (N, T) = (1, 1 s), (64, 10 s) and (64, 60 s).
-- N and T are compile-time `#define`s, and the flush thread checks only once a second ([src/storage_server.c:26](src/storage_server.c#L26)), so N = 1 can't mean one fsync per record, and the N = 64 trigger can be up to 1 s late.
+- N and T are compile-time `#define`s, and the flush thread checks only once a second ([src/storage/storage_server.c:26](../src/storage/storage_server.c#L26)), so N = 1 can't mean one fsync per record, and the N = 64 trigger can be up to 1 s late.
 - **Resolution (2026-10-27):**
   - **Run-time N and T:** `storage_main -n N -t T_SECONDS` (N 1..43,690, T 1 s..1 day; default 64 / 60 s) sets them through the new `gt_storage_set_batch` → `gt_pending_set_limits`. `storage_start` logs `batch_n` / `batch_t_s`. The `#define`s stay as the defaults, so no existing test changed.
   - **The flusher is woken at N:** between its 1 s passes, `gt_flusher_run` waits in the new `gt_storage_wait_due` on a condition variable (`CLOCK_MONOTONIC` on Linux) instead of sleeping. The append that makes a flush due wakes it, so N = 1 is one fsync per record and N = 64 is no longer up to 1 s late. T, rollover and the clock checks stay on the 1 s pass. On stop, `storage_main` calls the new `gt_storage_wake`.
@@ -182,9 +183,9 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
     - **Signal on "becomes due", used once.** The plan said a wait returns while pending ≥ N. That would make the flusher spin after a failed flush, because the records stay pending. Now the signal fires only when an append turns a flush from not due to due, and each wait uses it up (SWT-03).
     - **The two cross-thread tests also check timing.** The plan said they would check return values only, but a wait that ignored the wake would still return 1 at its 2 s timeout. SWT-04/05 therefore also check the wait ended in under 1.5 s.
   - **Tests, written first:**
-    - `PNL` (`tests/test_pending_limits.c`, 5 cases);
-    - `SBT` (`tests/test_storage_batch.c`, 4 cases);
-    - `SWT` (`tests/test_storage_wait.c`, 6 cases, two of them on a real second thread).
+    - `PNL` (`tests/storage/test_pending_limits.c`, 5 cases);
+    - `SBT` (`tests/storage/test_storage_batch.c`, 4 cases);
+    - `SWT` (`tests/storage/test_storage_wait.c`, 6 cases, two of them on a real second thread).
 
     PNL replaced the plan's "defaults equal the `#define`s" case, which PND-05/06 already cover.
   - **Docs:** DESIGN.md *How writes are batched* (the options and the wake) and the Evaluation plan's (N, T) line; Sensor-Pipeline.md's Mechanism D Code map, a Decisions bullet, the three prefixes and a verification step.
@@ -202,7 +203,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
     - `seq`s before A are earlier hub runs and are allowed.
   - **Changed from the plan:** checking `data + gap_readings = B − A + 1` was dropped. It only held because `storage_feed` never sends a GAP. A hub GAP has its own `seq`, and its value counts refused readings that never got a `seq`, so the sum would break once the hub exists.
   - **The code:**
-    - `gt_verify_sent` in `log_verify.h` / `log_verify.c`, written test first (VSR-01 to VSR-07 in `tests/test_verify_sent.c`).
+    - `gt_verify_sent` in `log_verify.h` / `log_verify.c`, written test first (VSR-01 to VSR-07 in `tests/verify/test_verify_sent.c`).
     - `log_verify [--sent A..B] DIR` prints `sent=N lost=L` and fails on a mismatch.
     - `storage_faults.sh`'s settle check uses it in place of the bash arithmetic. It still checks N = B − A + 1 (no `seq` reused) and that the log starts at A, since its log starts empty.
   - **Docs:** DESIGN.md *Test tooling → Verifier*; Sensor-Pipeline.md's Mechanism D Code map, a Decisions bullet, the `VSR` prefix and the settle-check description.
@@ -238,13 +239,13 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
 
 ## Contradicts Sensor-Pipeline.md only
 
-### PF-16: Socket calls outside `src/ipc_sock.c`
-- **Sensor-Pipeline.md** (*Design principle*): "`src/ipc_sock.c` is the only file that makes socket system calls"; everything else goes through `gt_sock_ops` so tests can use a fake.
+### PF-16: Socket calls outside `src/common/ipc_sock.c`
+- **Sensor-Pipeline.md** (*Design principle*): "`src/common/ipc_sock.c` is the only file that makes socket system calls"; everything else goes through `gt_sock_ops` so tests can use a fake.
 - `listen_sock.c` calling `socket` / `bind` / `listen` is expected: the plan's own *Decisions* asked for that shared helper.
-- `storage_server.c` calls `accept`, `recv` and `send` directly ([src/storage_server.c:79](src/storage_server.c#L79), [96](src/storage_server.c#L96), [115](src/storage_server.c#L115)), so its loop is tested only over real sockets (SSV), not with a fake. Defensible for a server, but it should be recorded as a Decision.
+- `storage_server.c` calls `accept`, `recv` and `send` directly ([src/storage/storage_server.c:79](../src/storage/storage_server.c#L79), [96](../src/storage/storage_server.c#L96), [115](../src/storage/storage_server.c#L115)), so its loop is tested only over real sockets (SSV), not with a fake. Defensible for a server, but it should be recorded as a Decision.
 - **Resolution (2026-10-27, docs only):**
   - **The rule:** the socket seam is for clients. Servers (`listen_sock.c`, `storage_server.c`, and later the hub's rx loop) call the socket API directly and are tested over real sockets (LBD, SSV, and later the hub loopback). A server-side seam with its own fake was rejected: an ops table and a second fake to test very little logic.
-  - **Where it's written:** a new Sensor-Pipeline.md Decisions bullet; the *Design principle → IPC seam* bullet now says "client-side"; so does the header comment in `include/ipc_sock.h`.
+  - **Where it's written:** a new Sensor-Pipeline.md Decisions bullet; the *Design principle → IPC seam* bullet now says "client-side"; so does the header comment in `include/common/ipc_sock.h`.
 
 ### PF-17: Lily's Status section edited; "storage is done" overclaims
 - **Sensor-Pipeline.md**: "Update the Status section only at the end of the day, when asked." The PR rewrites Lily's *Not done yet* bullet to say "**The storage process itself is done**".
@@ -257,7 +258,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
 
 ### PF-18: The log sink was chosen by one side
 - **Sensor-Pipeline.md** (*Decisions → Log sink deferred*): where log lines go is to be decided together with the light process.
-- `storage_main` writes to stderr ([src/storage_main.c:68-75](src/storage_main.c#L68-L75)). A reasonable choice, but it now sets the precedent for every process.
+- `storage_main` writes to stderr ([src/storage/storage_main.c:68-75](../src/storage/storage_main.c#L68-L75)). A reasonable choice, but it now sets the precedent for every process.
 - **Resolution (2026-10-27, docs only):**
   - **The rule:** stderr for every process, adopted as a joint decision. Children inherit the supervisor's stderr, so under systemd every line reaches the journal. A shared file sink (rotation becomes our problem) and the monitor process (waits on Mechanism E) were rejected.
   - **Where it's written:** Sensor-Pipeline.md's *Log sink* Decision (was *Log sink deferred*), plus its *Later* and *Not done yet* bullets for `light_sensor_main.c`; one sentence in DESIGN.md's log-format paragraph.
@@ -291,7 +292,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
 Raised 2026-10-28 while building H10; not part of the original 2026-10-26 review.
 - **DESIGN.md:** "one segment file per UTC day". That should hold by each record's timestamp, not by when storage happens to flush it.
 - **What PF-06 covered:** storage that keeps running through midnight. `gt_storage_rollover` now flushes the old day's records into the old segment first.
-- **What it didn't cover:** a storage (or Pi) restart that spans midnight. On start, `gt_storage_open` reuses the newest segment only if its date is today's or later, and otherwise starts today's file ([src/storage_open.c:261-265](src/storage_open.c#L261-L265)). Records stamped before midnight then go into the new day's file. Those are:
+- **What it didn't cover:** a storage (or Pi) restart that spans midnight. On start, `gt_storage_open` reuses the newest segment only if its date is today's or later, and otherwise starts today's file ([src/storage/storage_open.c:261-265](../src/storage/storage_open.c#L261-L265)). Records stamped before midnight then go into the new day's file. Those are:
   - records still waiting in the hub's 1024-record queue while storage was down;
   - records that arrive during the 120 s clock wait (PF-20).
 - **The opposite case (plausible):** the Pi has no RTC, so after a reboot the clock may be behind until NTP syncs. Records stamped today then go into yesterday's file, because the open rule reuses the newest segment ("the clock may be behind"), until a rollover.
@@ -335,6 +336,21 @@ Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
   - How it sits with the `sensor_restart` decision (Sensor-Pipeline.md), which writes no GAP because the hub can't know the count.
   - Tests first in `HAC` / `HTO` style.
 
+### PF-25: Every test binary recompiled the whole library, so test runs took minutes
+Found 2026-12-02 during the folder refactor, when building the 24 storage tests ran past a 10-minute limit.
+- **What was slow:** building, not running. Each storage test ran in 0.01–0.05 s. The only real waits are SSV-08's deliberate 1.5 s sleep (it proves the 1 s `GT_STORAGE_POLL_MS` timeout path) and `test_storage_wait`'s short timeouts, about 2 s in all.
+- **Why:** the Makefile rule `$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@` compiled all 35 library `.c` files again for every test binary and program, about 3,000 compiles for a clean build of 78 tests and 10 programs. One test binary took 39.7 s to build on the WSL `/mnt/c` checkout, and test runs per commit averaged about 3 minutes.
+- **Fix (2026-12-02, Makefile only, no test or source changes):**
+  - Each library `.c` compiles once into `build/obj/<component>/*.o` (`build/asan/obj/` for sanitizer builds), and every test and program links those objects.
+  - `-MMD -MP` records which headers each file includes, so a header edit recompiles only the files that use it.
+  - `.SECONDARY: $(LIB_OBJ)` is needed too. Without it, GNU Make 4.3 treats the objects as throwaway in-between files and deletes all 35 after every build.
+- **Result:**
+  - **CI:** `make test` 22 s, `make asan` 37 s, `make memcheck` 51 s, all passing (was about 3 minutes per run).
+  - **WSL `/mnt/c`, from clean:** 78 binaries, 563/563 cases in all three runs, 0 valgrind errors. Running the tests takes 8–9 s. A serial cold build still takes about 355 s, but `make -j4 all` builds everything in 28 s.
+- **Still open: the `/mnt/c` checkout is slow.** WSL2 reaches Windows files through a file server (9P), so every file lookup is a round trip. OneDrive also syncs every new build file, and Defender scans them. GitHub's runner builds on a native Linux disk and has none of this.
+  - Use `make -j4` on `/mnt/c` until something changes.
+  - The full fix is to clone the repo into WSL's own disk (e.g. `~/projects/`). That also stops OneDrive syncing a live `.git`.
+
 ## What meets the plans
 
 **DESIGN.md**
@@ -358,7 +374,7 @@ Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
 
 ## Recommended before merge
 
-1. ~~**Decide PF-01 to PF-03 in DESIGN.md:** the hub stamps the timestamp on arrival and `seq` + CRC at send time; the socket seam gains a `recv` op and the sender a "waiting for `seq_resume`" state; a running hub keeps its own `seq` counter. Update Sensor-Pipeline.md's *Decisions* and `include/hub.h` to match.~~ **Done in both documents (2026-10-26).** `include/hub.h` waits for the hub steps.
+1. ~~**Decide PF-01 to PF-03 in DESIGN.md:** the hub stamps the timestamp on arrival and `seq` + CRC at send time; the socket seam gains a `recv` op and the sender a "waiting for `seq_resume`" state; a running hub keeps its own `seq` counter. Update Sensor-Pipeline.md's *Decisions* and `include/hub/hub.h` to match.~~ **Done in both documents (2026-10-26).** `include/hub/hub.h` waits for the hub steps.
 2. ~~**Fix PF-04** (and PF-05), then run `storage_faults.sh sigterm 20` and `kill9 50` and record the results.~~ **Done (2026-10-26):** both ran with 0 failed checks; results are in PF-04/05 and the Mechanism D Status table.
 3. ~~**Fix or document PF-06 and PF-07.**~~ **Done (2026-10-26):** both fixed test-first; see their Resolution lines.
 4. ~~**Mark PF-09's rows as planned**~~ (done 2026-10-26) and settle PF-10's heartbeat owner thread. **Proposed (2026-10-27):** the rx thread, written into both documents and marked pending Lucas, who owned the heartbeat then. **Confirmed 2026-12-01 by Lily,** who now owns Mechanism E.
@@ -379,3 +395,4 @@ The remaining "Still to do" lines from the findings above, gathered in one place
 | PF-22 | A second storage (or hub) can start if the run directory is deleted under the first | Choose where the lock lives, then fix test first (LCK pattern) |
 | PF-23 | Readings delayed before the hub carry the hub's late receive time | Decided: fix. Settle the wire format, then test first |
 | PF-24 | A sensor offline spell leaves no GAP record | Decided: the hub writes a GAP. Settle where the count comes from, then test first |
+| PF-25 | Builds on the `/mnt/c` OneDrive checkout are still slow (serial cold build about 355 s, against 22 s on CI) | Team decision: clone into WSL's own disk; meanwhile `make -j4` |

@@ -1,6 +1,6 @@
 # Final Submission Targets
 
-These are the TPD3 items that **don't** block the 48 h soak. TPD3 is due **Wed 2026-12-09**. Pre-soak work is in [SoakTargets.md](SoakTargets.md). Most of this list can be written while the soak runs. The EVALUATION.md sections wait for its data.
+These are the TPD3 items that **don't** block the 48 h soak. TPD3 is due **Wed 2026-12-09**. Pre-soak work is in [SoakTargets.md](notes/SoakTargets.md). Most of this list can be written while the soak runs. The EVALUATION.md sections wait for its data.
 
 ✅ = complete; ◐ = partly done; ☐ = not started.
 
