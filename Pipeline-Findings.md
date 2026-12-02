@@ -22,7 +22,7 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-07 | A storage-made GAP record carries the gap's end time | DESIGN.md | Medium | Resolved (2026-10-26) |
 | PF-08 | Commits are not logged and fsync is not timed | DESIGN.md (2 rows) | Medium | Resolved (2026-10-27) |
 | PF-09 | DESIGN.md describes disk-full and read-only handling as done | DESIGN.md | Medium | Resolved in docs (2026-10-26); handling not built |
-| PF-10 | Storage heartbeat: not built, and DESIGN.md disagrees with itself | DESIGN.md | Medium | Proposed in docs (2026-10-27); pending Lucas |
+| PF-10 | Storage heartbeat: not built, and DESIGN.md disagrees with itself | DESIGN.md | Medium | Resolved in docs (confirmed 2026-12-01 by Lily); built with Mechanism E (E7) |
 | PF-11 | The (N, T) batching experiment can't run as specified | DESIGN.md | Low | Resolved (2026-10-27); the experiment itself is not run yet |
 | PF-12 | The verifier doesn't compare against the hub's sent `seq`s | DESIGN.md | Low | Resolved (2026-10-27); the hub's `hub_stop` sent range added 2026-10-28 |
 | PF-13 | `clock_unsynced` / `clock_synced` are never logged | DESIGN.md | Low | Resolved (2026-10-27) |
@@ -169,7 +169,8 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
   - **The proposal:** the **rx thread** sends it, as the `fsync_slow` row already said. The flush thread can sit in a stalled `fsync()`, so a heartbeat from it would stop exactly when the supervisor needs to tell "slow" from "hung".
   - **Where it's written:** DESIGN.md's diagram arrow now runs from the rx thread to `sup.sock`. Sensor-Pipeline.md has a Mechanism D Decisions bullet marked *pending Lucas*, and its *Not done yet* points to it.
   - **What building it needs:** `gt_storage_serve`'s `poll()` gets a 1000 ms timeout instead of `-1`, and `gt_storage_stats` gains the time the current flush started (the beat carries "flush in progress since t" and the committed count).
-  - **Still to do:** Lucas confirms it, then it is built with `sup.sock` (Mechanism E).
+  - **Confirmed (2026-12-01, Lily, who now owns the heartbeat):** the rx thread sends it. The beat carries `stall_ms` (time since the flush thread last finished a pass) in place of "flush in progress since t"; see Sensor-Pipeline.md *Decisions (Mechanism E)*.
+  - **Still to do:** build it with `sup.sock` (Mechanism E, step E7).
 
 ### PF-11: The (N, T) batching experiment can't run as specified
 - **DESIGN.md**, Mechanism D: compare fsync count, latency and CPU at (N, T) = (1, 1 s), (64, 10 s) and (64, 60 s).
@@ -360,7 +361,7 @@ Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
 1. ~~**Decide PF-01 to PF-03 in DESIGN.md:** the hub stamps the timestamp on arrival and `seq` + CRC at send time; the socket seam gains a `recv` op and the sender a "waiting for `seq_resume`" state; a running hub keeps its own `seq` counter. Update Sensor-Pipeline.md's *Decisions* and `include/hub.h` to match.~~ **Done in both documents (2026-10-26).** `include/hub.h` waits for the hub steps.
 2. ~~**Fix PF-04** (and PF-05), then run `storage_faults.sh sigterm 20` and `kill9 50` and record the results.~~ **Done (2026-10-26):** both ran with 0 failed checks; results are in PF-04/05 and the Mechanism D Status table.
 3. ~~**Fix or document PF-06 and PF-07.**~~ **Done (2026-10-26):** both fixed test-first; see their Resolution lines.
-4. ~~**Mark PF-09's rows as planned**~~ (done 2026-10-26) and settle PF-10's heartbeat owner thread. **Proposed (2026-10-27):** the rx thread, written into both documents and marked pending Lucas, who owns the heartbeat.
+4. ~~**Mark PF-09's rows as planned**~~ (done 2026-10-26) and settle PF-10's heartbeat owner thread. **Proposed (2026-10-27):** the rx thread, written into both documents and marked pending Lucas, who owned the heartbeat then. **Confirmed 2026-12-01 by Lily,** who now owns Mechanism E.
 5. ~~**Clean up the docs:** PF-15 (restore "raw count"), PF-17 (Status ownership and file scope), PF-19 (Code map).~~ **Done** (PF-15 2026-10-26; PF-17 and PF-19 2026-10-27). Who owns each Status section is left to the team (PF-17).
 
 ## Still open
@@ -370,7 +371,7 @@ The remaining "Still to do" lines from the findings above, gathered in one place
 |---|---|---|
 | PF-05 | Evidence that a `kill9` recovery actually cut a torn tail (`records_removed > 0`): the script deletes its work directory after a passing run | Keep the round logs on a pass, then rerun `kill9 50` |
 | PF-09 | Disk-full and read-only handling: `ENOSPC`, the 64 KB `statvfs` reserve, `EROFS` (`storage_disk_full`, `storage_readonly`) | A "disk full" status out of the file seam first |
-| PF-10 | Storage heartbeat from the rx thread | Lucas confirms; built with `sup.sock` (Mechanism E) |
+| PF-10 | Storage heartbeat from the rx thread (confirmed 2026-12-01) | Built with `sup.sock` (Mechanism E, E7) |
 | PF-11 | The real-process check (`storage_main -n 1 -t 1` + `storage_feed SOCK 50 10` → about 50 `storage_commit records=1` lines), then the (N, T) experiment | WSL for the check; the Pi for the experiment |
 | PF-12 | A recorded `storage_faults.sh sigterm` / `kill9` run with the `--sent` settle check | WSL |
 | PF-20 | Seeing the 120 s clock wait run | The Pi with the network unplugged |
