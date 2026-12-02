@@ -12,6 +12,7 @@
  * do the fork / exec / sup.sock work. */
 #include "supervisor.h"
 
+#include <signal.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -205,11 +206,170 @@ static void start_child(gt_supervisor *supervisor, uint8_t child_id, uint64_t no
     event_out->pid = new_pid;
 }
 
-/* One pass of the poll() loop (supervisor.h). For now (step E4) it only
- * brings children up: walking them in child_id order, a child that has
- * never been started may start once every registered child before it is
- * ready_for_next_child and its own backoff wait (after a spawn error) is
- * over. Stops early when `events` is full, so every start is reported. */
+/* Most events one reaped exit can produce: EXIT, START_FAILED, DEGRADED.
+ * Reaping only goes on while this many slots are free, so an exit is
+ * never collected without room to report it. */
+#define EVENTS_PER_EXIT_MAX 3u
+
+/* The registered child whose current pid is `pid`, or 0 if none is (an
+ * exit the supervisor doesn't know about: ignored). */
+static uint8_t child_id_for_pid(const gt_supervisor *supervisor, uint32_t pid)
+{
+    for (uint8_t child_id = GT_CHILD_STORAGE; child_id <= GT_CHILD_COUNT; child_id++) {
+        const gt_sup_child *child = &supervisor->children[child_id];
+        if (child->argv != NULL && pid != 0 && child->watch.pid == pid) {
+            return child_id;
+        }
+    }
+    return 0;
+}
+
+/* Record that a child exited, and report it into events[*event_count...]
+ * (the caller made sure EVENTS_PER_EXIT_MAX slots are free). The child is
+ * marked stopped, one failure is counted, and its restart is scheduled
+ * after the backoff for that many failures in a row. */
+static void handle_exit(gt_supervisor *supervisor, uint8_t child_id, int exit_code,
+                        int signal_number, uint64_t now_ms, gt_sup_event events[],
+                        size_t *event_count)
+{
+    gt_sup_child *child = &supervisor->children[child_id];
+    uint32_t exited_pid = child->watch.pid;
+    int killed_by_supervisor = child->kill_sent;
+    uint64_t run_length_ms = now_ms > child->last_fork_ms ? now_ms - child->last_fork_ms : 0;
+    int exec_failed = signal_number == 0 && exit_code == GT_SUP_EXEC_FAILED_CODE;
+    int exited_early = run_length_ms < GT_SUP_EARLY_EXIT_MS;
+
+    /* Stopped: a zeroed watch is "not running" (pid 0), and no kill is
+     * outstanding any more. */
+    memset(&child->watch, 0, sizeof child->watch);
+    child->kill_sent = 0;
+    child->failures++;
+    uint32_t restart_wait_ms = gt_sup_backoff_ms(child->failures);
+    child->next_start_ms = now_ms + restart_wait_ms;
+
+    gt_sup_event *exit_event = &events[(*event_count)++];
+    memset(exit_event, 0, sizeof *exit_event);
+    exit_event->kind = GT_SUP_EV_EXIT;
+    exit_event->child_id = child_id;
+    exit_event->pid = exited_pid;
+    exit_event->value = restart_wait_ms;
+    exit_event->exit_code = exit_code;
+    exit_event->signal_number = signal_number;
+    exit_event->killed_by_supervisor = killed_by_supervisor;
+
+    /* A child the supervisor killed didn't fail to start: it was hung. */
+    if (!killed_by_supervisor && (exec_failed || exited_early)) {
+        gt_sup_event *failed_start_event = &events[(*event_count)++];
+        memset(failed_start_event, 0, sizeof *failed_start_event);
+        failed_start_event->kind = GT_SUP_EV_START_FAILED;
+        failed_start_event->child_id = child_id;
+        failed_start_event->pid = exited_pid;
+    }
+    /* == (not >=) so it is reported once, on the failure that crosses. */
+    if (child->failures == GT_SUP_DEGRADED_AFTER) {
+        gt_sup_event *degraded_event = &events[(*event_count)++];
+        memset(degraded_event, 0, sizeof *degraded_event);
+        degraded_event->kind = GT_SUP_EV_DEGRADED;
+        degraded_event->child_id = child_id;
+        degraded_event->value = child->failures;
+    }
+}
+
+/* Phase 1: collect every child that has exited, while there is room to
+ * report one more exit. Exits left uncollected wait (as zombies) for the
+ * next pass. */
+static void reap_exits(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
+                       size_t event_capacity, size_t *event_count)
+{
+    /* Invariant: every exit reap has handed out so far is reported in
+     * events[0..*event_count-1], or belonged to no child. */
+    while (event_capacity - *event_count >= EVENTS_PER_EXIT_MAX) {
+        uint32_t exited_pid = 0;
+        int exit_code = 0;
+        int signal_number = 0;
+        if (supervisor->ops->reap(supervisor->ctx, &exited_pid, &exit_code, &signal_number) != GT_OK
+            || exited_pid == 0) {
+            return;   /* nothing left to collect (or reap failed: next pass) */
+        }
+        uint8_t child_id = child_id_for_pid(supervisor, exited_pid);
+        if (child_id != 0) {
+            handle_exit(supervisor, child_id, exit_code, signal_number, now_ms, events,
+                        event_count);
+        }
+    }
+}
+
+/* Phase 2: look at every running child once.
+ *   - Already SIGKILLed and not yet reaped: report UNKILLABLE every
+ *     GT_SUP_UNKILLABLE_REPORT_MS, and never kill it twice.
+ *   - TIMEOUT or STALLED: SIGKILL it once and report why. It keeps its
+ *     pid until reaped, so no replacement starts before then.
+ *   - Healthy, has beaten, and up for GT_SUP_HEALTHY_RESET_MS: its run
+ *     of failures is over, so the count goes back to 0.
+ * A child that needs an event when the array is full is simply looked at
+ * again on the next pass. */
+static void check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
+                         size_t event_capacity, size_t *event_count)
+{
+    for (uint8_t child_id = GT_CHILD_STORAGE; child_id <= GT_CHILD_COUNT; child_id++) {
+        gt_sup_child *child = &supervisor->children[child_id];
+        if (child->argv == NULL || child->watch.pid == 0) {
+            continue;   /* not registered, or not running */
+        }
+
+        if (child->kill_sent) {
+            if (now_ms >= child->next_unkillable_report_ms && *event_count < event_capacity) {
+                gt_sup_event *unkillable_event = &events[(*event_count)++];
+                memset(unkillable_event, 0, sizeof *unkillable_event);
+                unkillable_event->kind = GT_SUP_EV_UNKILLABLE;
+                unkillable_event->child_id = child_id;
+                unkillable_event->pid = child->watch.pid;
+                unkillable_event->value = (uint32_t)(now_ms - child->kill_sent_ms);
+                child->next_unkillable_report_ms += GT_SUP_UNKILLABLE_REPORT_MS;
+            }
+            continue;
+        }
+
+        gt_sup_verdict verdict = gt_sup_watch_check(&child->watch, now_ms);
+        if (verdict == GT_SUP_TIMEOUT || verdict == GT_SUP_STALLED) {
+            if (*event_count == event_capacity) {
+                continue;
+            }
+            supervisor->ops->kill(supervisor->ctx, child->watch.pid, SIGKILL);
+            child->kill_sent = 1;
+            child->kill_sent_ms = now_ms;
+            child->next_unkillable_report_ms = now_ms + GT_SUP_UNKILLABLE_REPORT_MS;
+
+            gt_sup_event *hang_event = &events[(*event_count)++];
+            memset(hang_event, 0, sizeof *hang_event);
+            hang_event->kind = verdict == GT_SUP_TIMEOUT ? GT_SUP_EV_TIMEOUT : GT_SUP_EV_STALLED;
+            hang_event->child_id = child_id;
+            hang_event->pid = child->watch.pid;
+            hang_event->value = verdict == GT_SUP_TIMEOUT ? child->watch.progress
+                                                          : child->watch.stall_ms;
+            continue;
+        }
+
+        uint64_t run_length_ms = now_ms > child->last_fork_ms ? now_ms - child->last_fork_ms : 0;
+        if (child->failures > 0 && child->watch.has_beaten
+            && run_length_ms >= GT_SUP_HEALTHY_RESET_MS) {
+            child->failures = 0;
+        }
+    }
+}
+
+/* One pass of the poll() loop (supervisor.h): reap exits (phase 1),
+ * check health (phase 2), then start children (phase 3). Reaping comes
+ * first so a child that has just exited is never "killed" afterwards.
+ *
+ * Phase 3, walking the children in child_id order:
+ *   - first bring-up: a child never started yet may start once every
+ *     registered child before it is ready_for_next_child;
+ *   - restart: a child that has run before and is now stopped (reaped,
+ *     not running) starts again on its own, whatever the others are
+ *     doing, so one child's crash never waits on or touches another.
+ * Either way only once its backoff wait (next_start_ms) is over. Stops
+ * early when `events` is full, so every start is reported. */
 size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
                    gt_sup_event events[], size_t event_capacity)
 {
@@ -217,8 +377,10 @@ size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
         return 0;
     }
     size_t event_count = 0;
-    int earlier_children_ready = 1;
+    reap_exits(supervisor, now_ms, events, event_capacity, &event_count);
+    check_health(supervisor, now_ms, events, event_capacity, &event_count);
 
+    int earlier_children_ready = 1;
     /* Invariant: earlier_children_ready is 1 exactly when every registered
      * child before child_id has latched ready_for_next_child. */
     for (uint8_t child_id = GT_CHILD_STORAGE; child_id <= GT_CHILD_COUNT; child_id++) {
@@ -228,8 +390,10 @@ size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
         }
 
         update_ready_for_next_child(child, now_ms);
-        int waiting_to_start = !child->ever_started && child->watch.pid == 0;
-        if (waiting_to_start && earlier_children_ready && now_ms >= child->next_start_ms) {
+        int stopped = child->watch.pid == 0;   /* a killed child keeps its pid */
+        int waiting_to_start = !child->ever_started && stopped && earlier_children_ready;
+        int waiting_to_restart = child->ever_started && stopped;
+        if ((waiting_to_start || waiting_to_restart) && now_ms >= child->next_start_ms) {
             if (event_count == event_capacity) {
                 break;
             }
