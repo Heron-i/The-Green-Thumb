@@ -39,17 +39,17 @@ $(BUILD)/light_probe: src/light/light_probe_main.c $(LIB_SRC) $(HEADERS)
 
 light_probe: $(BUILD)/light_probe
 
-# On-Pi STEMMA seesaw bring-up check (see src/soil_probe_main.c). Not run by
-# `make test`: it needs real I2C hardware.
-$(BUILD)/soil_probe: src/soil_probe_main.c $(LIB_SRC) $(HEADERS)
+# On-Pi STEMMA seesaw bring-up check (see src/soil/soil_probe_main.c). Not
+# run by `make test`: it needs real I2C hardware.
+$(BUILD)/soil_probe: src/soil/soil_probe_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
 soil_probe: $(BUILD)/soil_probe
 
-# The soil sensor process (see src/soil_sensor_main.c): reads the seesaw and
-# sends to hub.sock. Not run by `make test`: it runs until SIGTERM.
-$(BUILD)/soil_sensor: src/soil_sensor_main.c $(LIB_SRC) $(HEADERS)
+# The soil sensor process (see src/soil/soil_sensor_main.c): reads the
+# seesaw and sends to hub.sock. Not run by `make test`: it runs until SIGTERM.
+$(BUILD)/soil_sensor: src/soil/soil_sensor_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
