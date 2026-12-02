@@ -282,6 +282,20 @@ gt_status gt_storage_read_stats(const gt_storage *storage, gt_storage_stats *sta
     stats_out->last_commit_records = storage->last_commit_records;
     stats_out->last_commit_us = storage->last_commit_us;
     stats_out->last_fsync_us = storage->last_fsync_us;
+    stats_out->last_flush_pass_ms = storage->last_flush_pass_ms;
     pthread_mutex_unlock(lock);
     return GT_OK;
+}
+
+/* Record the flush thread's latest finished pass (storage.h). Under the
+ * lock because the rx thread reads it (for the heartbeat) while the flush
+ * thread writes it. */
+void gt_storage_note_flush_pass(gt_storage *storage, uint64_t now_ms)
+{
+    if (storage == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&storage->lock);
+    storage->last_flush_pass_ms = now_ms;
+    pthread_mutex_unlock(&storage->lock);
 }

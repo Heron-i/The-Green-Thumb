@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "gt_log.h"
 #include "heartbeat.h"
 #include "ipc.h"
 
@@ -282,5 +283,52 @@ void      gt_sup_begin_shutdown(gt_supervisor *supervisor);
  * one has been reaped, or never started), so supervisor_main may exit.
  * 0 before shutdown begins, while any child still runs, or for NULL. */
 int       gt_sup_shutdown_done(const gt_supervisor *supervisor);
+
+/* ---- Event -> log line (step E8) ----
+ * supervisor_main logs every gt_sup_event as one gt_log_format line,
+ * component "supervisor". These three pure functions decide the line, so
+ * the wording is tested (tests/test_sup_log.c) and the main only prints.
+ *
+ *   kind          event name          level  fields
+ *   START         child_start         INFO   child=hub pid=1001
+ *   SPAWN_ERROR   child_start_failed  WARN   child=hub reason=spawn retry_in_ms=V
+ *   START_FAILED  child_start_failed  WARN   child=hub pid=N
+ *                 (follows that child's EXIT line, which has the code)
+ *   EXIT          child_exit          WARN   child=hub pid=N code=C signal=S
+ *                                            cause=crash|supervisor|external
+ *                                            restart_in_ms=V
+ *                 (during shutdown:   INFO   ... cause=shutdown restart_in_ms=0)
+ *   TIMEOUT       heartbeat_timeout   WARN   child=hub pid=N progress=V
+ *   STALLED       heartbeat_stalled   WARN   child=storage pid=N stall_ms=V
+ *   DEGRADED      child_degraded      ERROR  child=hub failures=V
+ *   UNKILLABLE    child_unkillable    ERROR  child=hub pid=N since_kill_ms=V
+ *   STOP          child_stop          INFO   child=soil pid=N
+ *   KILL_FORCED   child_kill_forced   WARN   child=soil pid=N since_term_ms=V
+ *
+ * EXIT's cause: an EXIT with value 0 happened during shutdown (no restart
+ * is ever 0 ms away otherwise), so "shutdown"; else "supervisor" if it
+ * sent the SIGKILL; else "external" for a signal 9 it didn't send (the
+ * OOM killer, or kill -9 by hand); else "crash". A shutdown exit is INFO,
+ * so a clean end of a soak logs no WARN child_exit. */
+
+/* The event's log name ("child_start" ...), or "unknown_event" for a kind
+ * outside the enum. Never NULL. */
+const char  *gt_sup_event_name(gt_sup_event_kind kind);
+
+/* The event's log level, per the table above (EXIT needs the whole event,
+ * to tell a shutdown exit from a failure). NULL gives GT_LOG_ERROR. */
+gt_log_level gt_sup_event_level(const gt_sup_event *event);
+
+/* The child's name for log lines: "storage", "hub", "light", "soil", or
+ * "unknown" for any other id. Never NULL. */
+const char  *gt_sup_child_name(uint8_t child_id);
+
+/* Write the event's "key=value ..." fields (the table above) into
+ * buffer, '\0'-terminated.
+ *   GT_OK        buffer holds the fields
+ *   GT_ERR_INVAL NULL event or buffer, or buffer_size too small for the
+ *                whole line; buffer is then left untouched (no cut-off
+ *                half line is ever logged) */
+gt_status    gt_sup_event_fields(const gt_sup_event *event, char *buffer, size_t buffer_size);
 
 #endif

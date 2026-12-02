@@ -19,15 +19,20 @@
  * counted as queued=Q.
  *
  * Log lines go to stderr in gt_log_format's format, component "light" (the
- * shared sink, PF-18). The heartbeat to sup.sock arrives with Mechanism E.
+ * shared sink, PF-18). The heartbeat to sup.sock (Mechanism E, step E7) is
+ * off unless the supervisor set GT_SUP_SOCK. Every sleep is cut into steps
+ * of at most a second with a beat between them, so the beats keep coming
+ * through the 5 s waits while the sensor is offline.
  *
  * Usage: light_sensor /dev/i2c-1 /run/plantpi/hub.sock */
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "gt_log.h"
+#include "heartbeat.h"
 #include "ipc.h"
 #include "light_loop.h"
 #include "light_sensor.h"
@@ -98,6 +103,52 @@ static void sleep_until_ms(uint64_t due_ms)
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &due, NULL);
 }
 
+/* The heartbeat (step E7): the client, and the hub client whose count of
+ * readings sent is the beat's progress (NULL until it is made). File-level
+ * like stop_requested, because both sleeps below beat. */
+static struct {
+    gt_hb_client         client;
+    const gt_ipc_client *hub_client;
+} heartbeat;
+
+/* Beat if one is due (the client sends at most once a second), and log
+ * what it reported: a failed spell once, with its errno, and the first
+ * good beat after it. The light process has one thread, so stall_ms is 0. */
+static void beat_if_due(uint64_t now_ms)
+{
+    gt_ipc_stats stats = { 0 };
+    if (heartbeat.hub_client != NULL) {
+        gt_ipc_client_stats(heartbeat.hub_client, &stats);
+    }
+    unsigned events = gt_hb_client_tick(&heartbeat.client, now_ms, stats.sent, 0);
+    if (events & GT_HB_EV_SEND_ERROR) {
+        char fields[32];
+        snprintf(fields, sizeof fields, "errno=%d", heartbeat.client.last_errno);
+        write_log(NULL, GT_LOG_WARN, "heartbeat_send_error", fields);
+    }
+    if (events & GT_HB_EV_RECONNECT) {
+        write_log(NULL, GT_LOG_INFO, "heartbeat_reconnect", NULL);
+    }
+}
+
+/* Sleep until monotonic time due_ms, but in steps of at most
+ * GT_HB_PERIOD_MS with a beat before each, so a long wait (5 s while the
+ * sensor is offline) never runs past the supervisor's 5 s timeout. A stop
+ * signal ends it early. */
+static void sleep_until_beating(uint64_t due_ms)
+{
+    /* Invariant: a beat was offered less than GT_HB_PERIOD_MS ago. */
+    while (!stop_requested) {
+        uint64_t now_ms = mono_now_ms();
+        beat_if_due(now_ms);
+        if (now_ms >= due_ms) {
+            return;
+        }
+        uint64_t next_beat_ms = now_ms + GT_HB_PERIOD_MS;
+        sleep_until_ms(due_ms < next_beat_ms ? due_ms : next_beat_ms);
+    }
+}
+
 /* Start-up step 2: open the BH1750 on i2c_dev, retrying every
  * GT_HEALTH_RETRY_MS until it answers or a stop is asked for. Each failed
  * attempt logs i2c_open_error; the first also logs sensor_offline, and a
@@ -115,7 +166,7 @@ static gt_light_sensor *open_sensor(const char *i2c_dev)
             write_log(NULL, GT_LOG_WARN, gt_health_event_name(GT_HEALTH_EV_OFFLINE), NULL);
             was_offline = 1;
         }
-        sleep_until_ms(mono_now_ms() + GT_HEALTH_RETRY_MS);
+        sleep_until_beating(mono_now_ms() + GT_HEALTH_RETRY_MS);
         sensor = stop_requested ? NULL : gt_light_open(i2c_dev);
     }
     if (sensor != NULL && was_offline) {
@@ -139,7 +190,7 @@ static uint32_t run_loop(gt_light_sensor *sensor, gt_ipc_client *client)
     /* Invariant: every due time before next_due_ms has been ticked or skipped. */
     while (!stop_requested) {
         gt_light_loop_tick(&loop, mono_now_ms(), &next_due_ms);
-        sleep_until_ms(next_due_ms);
+        sleep_until_beating(next_due_ms);
     }
     return loop.counter;
 }
@@ -174,10 +225,20 @@ static int run_light(const char *i2c_dev, const char *hub_sock)
     snprintf(fields, sizeof fields, "dev=%s hub_sock=%s", i2c_dev, hub_sock);
     write_log(NULL, GT_LOG_INFO, "light_start", fields);
 
+    /* The heartbeat: off (and silent) unless the supervisor set
+     * GT_SUP_SOCK. A failed open only costs the beats, never the readings.
+     * The first beat goes out now, before the sensor is even opened. */
+    if (gt_hb_client_open(&heartbeat.client, GT_CHILD_LIGHT, getenv(GT_HB_SOCK_ENV)) != GT_OK) {
+        write_log(NULL, GT_LOG_WARN, "heartbeat_open_error", NULL);
+    }
+    heartbeat.hub_client = client;
+    beat_if_due(mono_now_ms());
+
     gt_light_sensor *sensor = open_sensor(i2c_dev);
     uint32_t counter = sensor != NULL ? run_loop(sensor, client) : 0;
 
     log_light_stop(client, counter);
+    gt_hb_client_close(&heartbeat.client);
     gt_light_close(sensor);
     gt_ipc_client_close(client);
     return 0;

@@ -71,6 +71,7 @@ struct gt_storage {
     size_t             last_commit_records;
     uint64_t           last_commit_us;      /* write (and any cut) + fsync */
     uint64_t           last_fsync_us;       /* the fsync alone */
+    uint64_t           last_flush_pass_ms;  /* flush thread's last finished pass (E7) */
 };
 
 /* The highest backlog threshold `pending` records have reached: 90, 75,

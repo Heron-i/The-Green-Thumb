@@ -370,6 +370,9 @@ gt_status gt_hub_serve(const gt_hub_serve_ctx *ctx, int listen_fd, int stop_fd)
             accept_sensor(&state, listen_fd);
         }
         housekeeping(&state);
+        if (ctx->on_pass != NULL) {
+            ctx->on_pass(ctx->pass_ctx, mono_ms());   /* e.g. hub_main's heartbeat */
+        }
     }
 
     /* Invariant: conns[0..conn_index-1] have been closed. */

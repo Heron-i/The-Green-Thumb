@@ -41,13 +41,23 @@
 typedef void (*gt_hub_log_fn)(void *log_ctx, gt_log_level level, const char *event,
                               const char *fields);
 
+/* The per-pass hook (step E7): called once at the end of every loop pass
+ * with the monotonic time, so hub_main can send its heartbeat from the
+ * loop that does the work (if the loop is stuck, the beats stop too).
+ * Passes are at most GT_HUB_POLL_MS apart, so a 1 Hz beat is never late.
+ * Like the log callback, it is a function pointer the caller provides. */
+typedef void (*gt_hub_pass_fn)(void *pass_ctx, uint64_t now_ms);
+
 /* What the loop works with, in one struct so gt_hub_serve takes three
- * arguments rather than six. The loop uses them but owns none of them. */
+ * arguments rather than six. The loop uses them but owns none of them.
+ * on_pass is optional: NULL (as a zero-initialised ctx has) means none. */
 typedef struct {
     gt_hub        *hub;
     gt_hub_sender *sender;
     gt_hub_log_fn  log;
     void          *log_ctx;
+    gt_hub_pass_fn on_pass;
+    void          *pass_ctx;   /* passed to on_pass */
 } gt_hub_serve_ctx;
 
 /* Run the loop on the calling thread until stop_fd becomes readable

@@ -28,8 +28,13 @@
  * storage_start logs them as batch_n and batch_t_s.
  *
  * Log lines go to stderr in gt_log_format's format, component "storage"
- * (the shared sink, PF-18). The heartbeat to sup.sock arrives with
- * Mechanism E.
+ * (the shared sink, PF-18). The heartbeat to sup.sock (Mechanism E, step
+ * E7) is off unless the supervisor set GT_SUP_SOCK. The first beat goes
+ * out right after the lock, then once a second through the clock wait,
+ * then from the rx thread's per-pass hook (PF-10: never the flush thread,
+ * which can sit in a slow fsync). Its stall_ms is how long the flush
+ * thread has gone without finishing a pass, so the supervisor can tell a
+ * slow flush from a stuck one (heartbeat_stalled after 30 s).
  *
  * Usage: storage_main [-n N] [-t T_SECONDS] /var/lib/plantpi /run/plantpi/storage.sock */
 #define _DEFAULT_SOURCE   /* adjtimex() in <sys/timex.h> is a Linux extension */
@@ -49,6 +54,7 @@
 #endif
 
 #include "gt_log.h"
+#include "heartbeat.h"
 #include "listen_sock.h"
 #include "storage.h"
 #include "storage_pending.h"
@@ -107,6 +113,49 @@ static void log_line(void *log_ctx, gt_log_level level, const char *event, const
     }
 }
 
+/* Everything storage's heartbeat needs: the client, and the storage whose
+ * stats give the beat's progress and stall_ms (storage is NULL until it
+ * has been opened). */
+typedef struct {
+    gt_hb_client client;
+    gt_storage  *storage;
+} storage_heartbeat;
+
+/* Log what gt_hb_client_tick reported (heartbeat.h): a failed spell once,
+ * with its errno, and the first good beat after it. */
+static void log_heartbeat_events(unsigned events, const gt_hb_client *client)
+{
+    if (events & GT_HB_EV_SEND_ERROR) {
+        char fields[32];
+        snprintf(fields, sizeof fields, "errno=%d", client->last_errno);
+        log_line(NULL, GT_LOG_WARN, "heartbeat_send_error", fields);
+    }
+    if (events & GT_HB_EV_RECONNECT) {
+        log_line(NULL, GT_LOG_INFO, "heartbeat_reconnect", NULL);
+    }
+}
+
+/* Beat if one is due. progress is the records committed so far; stall_ms
+ * is how long the flush thread has gone without finishing a pass (0
+ * before storage is open or before its first pass). Also the rx loop's
+ * per-pass hook (gt_storage_serve_with_pass), so it runs on the rx thread. */
+static void beat_on_pass(void *pass_ctx, uint64_t now_ms)
+{
+    storage_heartbeat *heartbeat = pass_ctx;
+    uint32_t progress = 0;
+    uint32_t stall_ms = 0;
+    gt_storage_stats stats;
+    if (heartbeat->storage != NULL && gt_storage_read_stats(heartbeat->storage, &stats) == GT_OK) {
+        progress = (uint32_t)stats.committed_records;   /* low 32 bits: logs only */
+        if (stats.last_flush_pass_ms != 0 && now_ms > stats.last_flush_pass_ms) {
+            uint64_t stalled_for_ms = now_ms - stats.last_flush_pass_ms;
+            stall_ms = stalled_for_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)stalled_for_ms;
+        }
+    }
+    unsigned events = gt_hb_client_tick(&heartbeat->client, now_ms, progress, stall_ms);
+    log_heartbeat_events(events, &heartbeat->client);
+}
+
 /* 1 if the wall clock can be trusted for rollover and retention: the
  * kernel says NTP has synced it (adjtimex returns TIME_ERROR while it
  * hasn't), and it is not earlier than this project. adjtimex is Linux
@@ -134,8 +183,10 @@ static int clock_synced(void)
  * while the clock is unsynced. The hub's 1024-record queue (about 17 min
  * at 1 Hz) holds readings meanwhile. If the clock is still unsynced at the
  * end, open goes ahead with the time it has (logged at WARN). Signals are
- * not installed yet, so a SIGTERM here simply ends the process. */
-static void wait_for_clock_if_empty(const char *log_dir)
+ * not installed yet, so a SIGTERM here simply ends the process. It beats
+ * once a second while it waits, so a supervisor doesn't take a 120 s
+ * clock wait for a hang. */
+static void wait_for_clock_if_empty(const char *log_dir, storage_heartbeat *heartbeat)
 {
     int empty = 0;
     if (gt_storage_log_empty(log_dir, &empty) != GT_OK || !empty || clock_synced()) {
@@ -150,6 +201,7 @@ static void wait_for_clock_if_empty(const char *log_dir)
     while (waited_s < CLOCK_WAIT_MAX_S && !clock_synced()) {
         nanosleep(&one_second, NULL);
         waited_s++;
+        beat_on_pass(heartbeat, monotonic_us() / 1000u);
     }
     int synced = clock_synced();
     snprintf(fields, sizeof fields, "waited_s=%d synced=%d", waited_s, synced);
@@ -328,13 +380,13 @@ static void report_lock_error(const char *sock_path, int already_running)
  * range-checked by the caller, so set_batch can't fail (PF-11). Returns
  * NULL on failure, already reported. */
 static gt_storage *open_storage(const char *log_dir, unsigned long batch_records,
-                                unsigned long batch_age_s)
+                                unsigned long batch_age_s, storage_heartbeat *heartbeat)
 {
     if (mkdir(log_dir, 0755) != 0 && errno != EEXIST) {
         fprintf(stderr, "storage_main: %s: %s\n", log_dir, strerror(errno));
         return NULL;
     }
-    wait_for_clock_if_empty(log_dir);
+    wait_for_clock_if_empty(log_dir, heartbeat);
     gt_storage *storage = NULL;
     gt_storage_open_info info;
     gt_status status = gt_storage_open(log_dir, wall_us(), &storage, &info);
@@ -363,12 +415,24 @@ static int run_storage(const char *log_dir, const char *sock_path,
         return 1;
     }
 
+    /* The heartbeat: off (and silent) unless the supervisor set
+     * GT_SUP_SOCK. The first beat goes out now, before recovery and any
+     * clock wait, so a new storage is never mistaken for a hung one. A
+     * failed open only costs the beats, never storage. */
+    storage_heartbeat heartbeat = { .storage = NULL };
+    if (gt_hb_client_open(&heartbeat.client, GT_CHILD_STORAGE, getenv(GT_HB_SOCK_ENV)) != GT_OK) {
+        log_line(NULL, GT_LOG_WARN, "heartbeat_open_error", NULL);
+    }
+    beat_on_pass(&heartbeat, monotonic_us() / 1000u);
+
     /* 2. Open storage; recovery runs here. */
-    gt_storage *storage = open_storage(log_dir, batch_records, batch_age_s);
+    gt_storage *storage = open_storage(log_dir, batch_records, batch_age_s, &heartbeat);
     if (storage == NULL) {
+        gt_hb_client_close(&heartbeat.client);
         gt_listen_release(sock_path, -1, lock_fd);
         return 1;
     }
+    heartbeat.storage = storage;
 
     /* 3. Bind storage.sock, and make the stop pipe. */
     int listen_fd = -1;
@@ -377,6 +441,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
         fprintf(stderr, "storage_main: %s: %s\n", sock_path, strerror(errno));
         gt_storage_shutdown(storage, NULL);
         gt_storage_close(storage);
+        gt_hb_client_close(&heartbeat.client);
         gt_listen_release(sock_path, listen_fd, lock_fd);
         return 1;
     }
@@ -392,7 +457,8 @@ static int run_storage(const char *log_dir, const char *sock_path,
         log_line(NULL, GT_LOG_ERROR, "flusher_start_error", NULL);
     }
     if (flusher_running
-        && gt_storage_serve(storage, listen_fd, stop_pipe[0], log_line, NULL) != GT_OK) {
+        && gt_storage_serve_with_pass(storage, listen_fd, stop_pipe[0], log_line, NULL,
+                                      beat_on_pass, &heartbeat) != GT_OK) {
         log_line(NULL, GT_LOG_ERROR, "rx_loop_error", NULL);
     }
 
@@ -427,6 +493,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
     log_line(NULL, shutdown_status == GT_OK ? GT_LOG_INFO : GT_LOG_ERROR, "storage_stop", fields);
 
     gt_storage_close(storage);
+    gt_hb_client_close(&heartbeat.client);
     stop_write_fd = -1;
     close(stop_pipe[0]);
     close(stop_pipe[1]);

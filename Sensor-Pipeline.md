@@ -961,7 +961,8 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 - **Testable without processes:** `now_ms` is passed in. Starting, killing and reaping go through a small `gt_sup_proc_ops` seam (spawn, kill, reap), so start order, backoff and hang handling are tested against a fake. Beats are handed in as decoded structs (`gt_sup_beat`), so those tests need no socket. Only the real process ops are tested with real `fork()`s (SRP), and only `supervisor_main.c` touches `sup.sock`. `include/supervisor.h` keeps its shape (create / add_child / step / destroy) and gains the ops argument and `gt_sup_beat`.
 - **The child sets `PR_SET_PDEATHSIG` (SIGTERM) between `fork` and `exec`,** as DESIGN.md's *Supervisor itself crashes* row asks, so no child outlives a supervisor killed outside systemd.
 - **Deferred to E9:** storage's low `oom_score_adj` (a negative value needs root, so it goes in the systemd unit, not the code).
-- **Test ID prefixes:** `HBE` heartbeat encode, `HBD` heartbeat decode, `SBO` supervisor backoff, `SDL` supervisor deadline (timeout and stall), `SST` supervisor start order, `SRP` supervisor reap (real fork), `HBC` heartbeat client.
+- **Test ID prefixes:** `HBE` heartbeat encode, `HBD` heartbeat decode, `SBO` supervisor backoff, `SDL` supervisor deadline (timeout and stall), `SST` supervisor start order, `SRS` supervisor restarts, `SDN` supervisor shutdown, `SRP` supervisor reap (real fork), `HBC` heartbeat client, `SLG` supervisor log wording. Step E7 added `HRX-07`, `SSV-08` and `FTK-13` to existing files.
+- **A shutdown exit is logged at INFO with `cause=shutdown`** (decided 2026-12-02, step E8), so a clean end of a soak logs no WARN `child_exit` and the soak target "0 `child_exit` in an undisturbed soak" counts only real failures. An EXIT during shutdown is the only one whose restart wait is 0.
 
 ## Steps (Mechanism E)
 | Step | What | Tests |
@@ -976,6 +977,6 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 | E5 | Real process ops: fork / exec, PDEATHSIG, kill, reap | `test_sup_reap.c` (SRP) |
 | E6 | Heartbeat client: 1 Hz `sendto`, never blocks, `GT_SUP_SOCK` unset = off | `test_hb_client.c` (HBC) |
 | E7 | Beats wired into `hub_main`, `light_sensor_main`, `soil_sensor_main`, `storage_main` (rx thread + clock wait); poll / sleep ≤ 1 s | existing tests stay green |
-| E8 | `src/supervisor_main.c` + Makefile target | — |
+| E8 | `src/supervisor_main.c` + `make supervisor`; event → log line wording in `src/supervisor_log.c`. WSL end-to-end run (kill -9 hub, kill -STOP storage, SIGTERM shutdown) passed 2026-12-02 | `test_sup_log.c` (SLG) |
 | E9 | systemd unit (`Restart=always`, `WatchdogSec`, `TimeoutStopSec=30`, `oom_score_adj`) | — |
 | E10 | On the Pi: a supervised run of all four children, one `kill -9` and one `SIGSTOP`; then C4 | — |

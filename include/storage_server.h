@@ -67,6 +67,25 @@ void gt_storage_log_commit(gt_storage_log_fn log, void *log_ctx, const gt_storag
 gt_status gt_storage_serve(gt_storage *storage, int listen_fd, int stop_fd,
                            gt_storage_log_fn log, void *log_ctx);
 
+/* The longest the rx loop's poll() waits (step E7, PF-10). It used to
+ * wait for ever when the hub was quiet; now every pass ends within this,
+ * so the per-pass hook below (storage's heartbeat) runs at least once a
+ * second even when nothing arrives. */
+#define GT_STORAGE_POLL_MS 1000
+
+/* The per-pass hook (step E7): called at the end of every rx loop pass
+ * with the monotonic time. storage_main sends its heartbeat from it, so
+ * the beat comes from the rx thread, which never touches the disk (PF-10):
+ * a flush thread stuck in fsync() can't stop it. */
+typedef void (*gt_storage_pass_fn)(void *pass_ctx, uint64_t now_ms);
+
+/* gt_storage_serve, plus on_pass(pass_ctx, now_ms) at the end of every
+ * pass. on_pass may be NULL (then it is exactly gt_storage_serve, which
+ * calls this). Same returns as gt_storage_serve. */
+gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int stop_fd,
+                                     gt_storage_log_fn log, void *log_ctx,
+                                     gt_storage_pass_fn on_pass, void *pass_ctx);
+
 /* The flush thread's state. */
 typedef struct {
     gt_storage        *storage;

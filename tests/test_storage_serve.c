@@ -14,7 +14,7 @@
  * tests/fake_file.h: only the socket is real. Each test uses its own
  * mkdtemp directory under /tmp and removes it after. Waits are bounded by
  * poll() timeouts, so a broken loop is a FAIL line, not a hang. Run under
- * make test / asan / memcheck. Implements SSV-01 through SSV-07.
+ * make test / asan / memcheck. Implements SSV-01 through SSV-08.
  *
  * Note: macOS does not support SOCK_SEQPACKET for AF_UNIX, so these run on
  * Linux (WSL and the Pi) only, like test_listen_bind.c. */
@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "check.h"
@@ -85,14 +86,29 @@ typedef struct {
     gt_storage *storage;
     pthread_t   thread;
     gt_status   result;
+    gt_storage_pass_fn on_pass;    /* NULL except in SSV-08 */
+    void              *pass_ctx;
 } server;
 
-/* The thread's body: run the loop and keep what it returned. */
+/* The per-pass hook SSV-08 installs (start_server copies these into the
+ * server before the loop's thread starts; other tests leave them NULL). */
+static gt_storage_pass_fn next_on_pass = NULL;
+static void              *next_pass_ctx = NULL;
+
+/* The thread's body: run the loop and keep what it returned. Without a
+ * hook it runs gt_storage_serve, as storage did before step E7, so both
+ * entry points are exercised. */
 static void *serve_thread(void *arg)
 {
     server *running = arg;
-    running->result = gt_storage_serve(running->storage, running->listen_fd,
-                                       running->stop_pipe[0], record_log, &book);
+    if (running->on_pass == NULL) {
+        running->result = gt_storage_serve(running->storage, running->listen_fd,
+                                           running->stop_pipe[0], record_log, &book);
+    } else {
+        running->result = gt_storage_serve_with_pass(running->storage, running->listen_fd,
+                                                     running->stop_pipe[0], record_log, &book,
+                                                     running->on_pass, running->pass_ctx);
+    }
     return NULL;
 }
 
@@ -134,6 +150,8 @@ static int start_server(server *running, uint32_t last_on_disk)
         || pipe(running->stop_pipe) != 0) {
         return 0;
     }
+    running->on_pass = next_on_pass;
+    running->pass_ctx = next_pass_ctx;
     return pthread_create(&running->thread, NULL, serve_thread, running) == 0;
 }
 
@@ -356,6 +374,46 @@ static void test_ssv07_bad_args(void)
     gt_storage_close(storage);
 }
 
+/* What SSV-08's hook saw. Written only by the loop's thread while it
+ * runs, read only after it has been joined. */
+typedef struct {
+    int      pass_count;
+    uint64_t last_now_ms;
+} pass_record;
+
+/* SSV-08's on_pass: count the call and keep the time it was given. */
+static void record_pass(void *pass_ctx, uint64_t now_ms)
+{
+    pass_record *passes = pass_ctx;
+    passes->last_now_ms = now_ms;
+    passes->pass_count++;
+}
+
+/* ---- SSV-08: on_pass runs with no hub connected ----
+ * Storage's heartbeat comes from this hook, so it must run while the hub
+ * is quiet or absent, or an idle storage would be killed as hung. With no
+ * hub for 1.5 s, poll() times out after GT_STORAGE_POLL_MS (1 s) and the
+ * hook runs: at least once, with a real (non-zero) monotonic time. Before
+ * step E7, poll() waited for ever here and the hook would never run. */
+static void test_ssv08_on_pass_with_no_hub(void)
+{
+    server running;
+    pass_record passes = { 0 };
+    next_on_pass = record_pass;
+    next_pass_ctx = &passes;
+    CHECK(start_server(&running, 0));
+    next_on_pass = NULL;
+    next_pass_ctx = NULL;
+
+    const struct timespec one_and_a_half_seconds = { .tv_sec = 1, .tv_nsec = 500000000L };
+    nanosleep(&one_and_a_half_seconds, NULL);
+    stop_server(&running);
+
+    CHECK(passes.pass_count >= 1);
+    CHECK(passes.last_now_ms > 0);
+    remove_server(&running);
+}
+
 static const test_case_t tests[] = {
     {"SSV-01", "a new hub is sent seq_resume", test_ssv01_resume_on_connect},
     {"SSV-02", "frames are stored, even at stop", test_ssv02_frames_stored_at_stop},
@@ -364,6 +422,7 @@ static const test_case_t tests[] = {
     {"SSV-05", "a duplicate keeps the connection", test_ssv05_duplicate_keeps},
     {"SSV-06", "stop with no hub returns", test_ssv06_stop_with_no_hub},
     {"SSV-07", "bad arguments are rejected", test_ssv07_bad_args},
+    {"SSV-08", "on_pass runs with no hub connected", test_ssv08_on_pass_with_no_hub},
 };
 
 int main(void)

@@ -20,17 +20,21 @@
  * Records still queued after that are dropped and counted (dropped=Q).
  *
  * Log lines go to stderr in gt_log_format's format, component "hub" (the
- * shared sink, PF-18). The heartbeat to sup.sock arrives with Mechanism E.
+ * shared sink, PF-18). The heartbeat to sup.sock (Mechanism E, step E7)
+ * goes out from the rx loop's per-pass hook, so it stops if the loop does;
+ * it is off unless the supervisor set GT_SUP_SOCK.
  *
  * Usage: hub_main /run/plantpi/hub.sock /run/plantpi/storage.sock */
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "gt_log.h"
+#include "heartbeat.h"
 #include "hub.h"
 #include "hub_sender.h"
 #include "hub_server.h"
@@ -131,6 +135,39 @@ static int listen_on_hub_sock(const char *hub_sock, int *lock_fd_out)
     return listen_fd;
 }
 
+/* Everything the heartbeat hook needs: the client, and the sender whose
+ * count of records sent is the beat's progress. */
+typedef struct {
+    gt_hb_client   client;
+    gt_hub_sender *sender;
+} hub_heartbeat;
+
+/* Log what gt_hb_client_tick reported (heartbeat.h): a failed spell once,
+ * with its errno, and the first good beat after it. */
+static void log_heartbeat_events(unsigned events, const gt_hb_client *client)
+{
+    if (events & GT_HB_EV_SEND_ERROR) {
+        char fields[32];
+        snprintf(fields, sizeof fields, "errno=%d", client->last_errno);
+        log_line(NULL, GT_LOG_WARN, "heartbeat_send_error", fields);
+    }
+    if (events & GT_HB_EV_RECONNECT) {
+        log_line(NULL, GT_LOG_INFO, "heartbeat_reconnect", NULL);
+    }
+}
+
+/* The rx loop's per-pass hook (gt_hub_serve_ctx.on_pass): beat if one is
+ * due. The hub has one thread, so stall_ms is always 0; a stuck loop shows
+ * up as missing beats instead. */
+static void beat_on_pass(void *pass_ctx, uint64_t now_ms)
+{
+    hub_heartbeat *heartbeat = pass_ctx;
+    gt_hub_send_stats stats;
+    gt_hub_sender_stats(heartbeat->sender, &stats);
+    unsigned events = gt_hb_client_tick(&heartbeat->client, now_ms, stats.sent, 0);
+    log_heartbeat_events(events, &heartbeat->client);
+}
+
 /* After the loop stops: keep pumping the sender every 10 ms until its
  * queue is empty or DRAIN_MAX_MS has passed, so a SIGTERM costs no
  * readings while storage is up. If storage is down the deadline ends it
@@ -206,8 +243,16 @@ static int run_hub(const char *hub_sock, const char *storage_sock)
     snprintf(fields, sizeof fields, "hub_sock=%s storage_sock=%s", hub_sock, storage_sock);
     log_line(NULL, GT_LOG_INFO, "hub_start", fields);
 
+    /* The heartbeat: off (and silent) unless the supervisor set
+     * GT_SUP_SOCK. A failed open only costs the beats, never the hub. */
+    hub_heartbeat heartbeat = { .sender = sender };
+    if (gt_hb_client_open(&heartbeat.client, GT_CHILD_HUB, getenv(GT_HB_SOCK_ENV)) != GT_OK) {
+        log_line(NULL, GT_LOG_WARN, "heartbeat_open_error", NULL);
+    }
+
     /* 3. The loop, until a stop. */
-    const gt_hub_serve_ctx ctx = { .hub = hub, .sender = sender, .log = log_line, .log_ctx = NULL };
+    const gt_hub_serve_ctx ctx = { .hub = hub, .sender = sender, .log = log_line, .log_ctx = NULL,
+                                   .on_pass = beat_on_pass, .pass_ctx = &heartbeat };
     gt_status serve_status = gt_hub_serve(&ctx, listen_fd, stop_pipe[0]);
     if (serve_status != GT_OK) {
         log_line(NULL, GT_LOG_ERROR, "rx_loop_error", NULL);
@@ -216,6 +261,7 @@ static int run_hub(const char *hub_sock, const char *storage_sock)
     /* Stop: give the queue its last chance, report the run, release. */
     drain_queue(sender);
     log_hub_stop(sender);
+    gt_hb_client_close(&heartbeat.client);
     stop_write_fd = -1;
     close(stop_pipe[0]);
     close(stop_pipe[1]);

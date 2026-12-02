@@ -336,10 +336,8 @@ static void check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_even
 
         if (child->kill_sent) {
             if (now_ms >= child->next_unkillable_report_ms && *event_count < event_capacity) {
-                gt_sup_event *unkillable_event = &events[(*event_count)++];
-                memset(unkillable_event, 0, sizeof *unkillable_event);
-                unkillable_event->kind = GT_SUP_EV_UNKILLABLE;
-                unkillable_event->child_id = child_id;
+                gt_sup_event *unkillable_event =
+                    next_event(events, event_count, GT_SUP_EV_UNKILLABLE, child_id);
                 unkillable_event->pid = child->watch.pid;
                 unkillable_event->value = (uint32_t)(now_ms - child->kill_sent_ms);
                 child->next_unkillable_report_ms += GT_SUP_UNKILLABLE_REPORT_MS;
@@ -357,10 +355,9 @@ static void check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_even
             child->kill_sent_ms = now_ms;
             child->next_unkillable_report_ms = now_ms + GT_SUP_UNKILLABLE_REPORT_MS;
 
-            gt_sup_event *hang_event = &events[(*event_count)++];
-            memset(hang_event, 0, sizeof *hang_event);
-            hang_event->kind = verdict == GT_SUP_TIMEOUT ? GT_SUP_EV_TIMEOUT : GT_SUP_EV_STALLED;
-            hang_event->child_id = child_id;
+            gt_sup_event_kind hang_kind =
+                verdict == GT_SUP_TIMEOUT ? GT_SUP_EV_TIMEOUT : GT_SUP_EV_STALLED;
+            gt_sup_event *hang_event = next_event(events, event_count, hang_kind, child_id);
             hang_event->pid = child->watch.pid;
             hang_event->value = verdict == GT_SUP_TIMEOUT ? child->watch.progress
                                                           : child->watch.stall_ms;
