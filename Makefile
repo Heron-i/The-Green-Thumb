@@ -106,9 +106,9 @@ $(BUILD)/storage_feed: src/storage_feed_main.c $(LIB_SRC) $(HEADERS)
 
 storage_feed: $(BUILD)/storage_feed
 
-# Offline log verifier (see src/log_verify_main.c), used after every fault
-# test. Not run by `make test`: it needs a real log directory.
-$(BUILD)/log_verify: src/log_verify_main.c $(LIB_SRC) $(HEADERS)
+# Offline log verifier (see src/verify/log_verify_main.c), used after every
+# fault test. Not run by `make test`: it needs a real log directory.
+$(BUILD)/log_verify: src/verify/log_verify_main.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
 
