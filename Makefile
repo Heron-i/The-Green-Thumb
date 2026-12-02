@@ -24,7 +24,7 @@ LIB_OBJ := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(LIB_SRC))
 .SECONDARY: $(LIB_OBJ)
 
 # Every test_*.c (in tests/ or a tests/ component folder) becomes a flat
-# $(BUILD)/test_* binary linked against all of LIB_SRC. vpath tells make
+# $(BUILD)/test_* binary linked against the library objects (LIB_OBJ). vpath tells make
 # which folders to search for test_%.c.
 TEST_SRC := $(wildcard tests/test_*.c tests/*/test_*.c)
 TEST_BINS := $(addprefix $(BUILD)/,$(basename $(notdir $(TEST_SRC))))
@@ -50,57 +50,57 @@ $(BUILD)/test_%: test_%.c $(LIB_OBJ) $(HEADERS)
 
 # On-Pi BH1750 bring-up check (see src/light/light_probe_main.c). Not run by
 # `make test`: it needs real I2C hardware.
-$(BUILD)/light_probe: src/light/light_probe_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/light_probe: src/light/light_probe_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 light_probe: $(BUILD)/light_probe
 
 # On-Pi STEMMA seesaw bring-up check (see src/soil/soil_probe_main.c). Not
 # run by `make test`: it needs real I2C hardware.
-$(BUILD)/soil_probe: src/soil/soil_probe_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/soil_probe: src/soil/soil_probe_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 soil_probe: $(BUILD)/soil_probe
 
 # The soil sensor process (see src/soil/soil_sensor_main.c): reads the
 # seesaw and sends to hub.sock. Not run by `make test`: it runs until SIGTERM.
-$(BUILD)/soil_sensor: src/soil/soil_sensor_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/soil_sensor: src/soil/soil_sensor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 soil_sensor: $(BUILD)/soil_sensor
 # The light sensor process (see src/light/light_sensor_main.c): BH1750
 # readings to hub.sock. Not run by `make test`: it runs until SIGTERM, and
 # reads real I2C (without it, it logs i2c_open_error and retries every 5 s).
-$(BUILD)/light_sensor: src/light/light_sensor_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/light_sensor: src/light/light_sensor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 light_sensor: $(BUILD)/light_sensor
 
 # On-Pi stand-in for the hub on hub.sock (see src/hub/hub_listen_main.c).
 # Not run by `make test`: it serves until killed.
-$(BUILD)/hub_listen: src/hub/hub_listen_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/hub_listen: src/hub/hub_listen_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 hub_listen: $(BUILD)/hub_listen
 
 # The hub process (see src/hub/hub_main.c): sensors on hub.sock, records to
 # storage.sock. Not run by `make test`: it serves until SIGTERM.
-$(BUILD)/hub_main: src/hub/hub_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/hub_main: src/hub/hub_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 hub_main: $(BUILD)/hub_main
 
 # The storage process (see src/storage/storage_main.c). Not run by
 # `make test`: it serves until SIGTERM.
-$(BUILD)/storage_main: src/storage/storage_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/storage_main: src/storage/storage_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 storage_main: $(BUILD)/storage_main
 
@@ -108,9 +108,9 @@ storage_main: $(BUILD)/storage_main
 # light and soil from BIN_DIR, watches their heartbeats on sup.sock, restarts
 # them. Not run by `make test`: it runs until SIGTERM. Needs the four
 # programs built too (make supervisor builds them).
-$(BUILD)/supervisor_main: src/supervisor/supervisor_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/supervisor_main: src/supervisor/supervisor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
             $(BUILD)/light_sensor $(BUILD)/soil_sensor
@@ -118,17 +118,17 @@ supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
 # Load generator standing in for the hub on storage.sock (see
 # src/storage/storage_feed_main.c). Not run by `make test`: it needs
 # storage_main.
-$(BUILD)/storage_feed: src/storage/storage_feed_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/storage_feed: src/storage/storage_feed_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 storage_feed: $(BUILD)/storage_feed
 
 # Offline log verifier (see src/verify/log_verify_main.c), used after every
 # fault test. Not run by `make test`: it needs a real log directory.
-$(BUILD)/log_verify: src/verify/log_verify_main.c $(LIB_SRC) $(HEADERS)
+$(BUILD)/log_verify: src/verify/log_verify_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
 
 log_verify: $(BUILD)/log_verify
 

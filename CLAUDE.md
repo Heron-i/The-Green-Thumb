@@ -12,6 +12,7 @@ Run `make` from WSL:
 - Sanitiziers: `make asan` Valgrind: `make memcheck`
 - A change is DONE only when all three pass. Always run them; show output.
 - `make light_probe`: on-Pi BH1750 bring-up tool; needs real I2C, so `make test` doesn't run it without established connection.
+- Library `.c` files compile once into `build/obj/` (sanitizer builds: `build/asan/obj/`); tests and programs link those objects. `make -j` is safe for parallel builds.
 
 ## Tests
 
