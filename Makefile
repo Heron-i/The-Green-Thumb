@@ -19,7 +19,7 @@ TEST_BINS := $(patsubst tests/%.c,$(BUILD)/%,$(TEST_SRC))
 VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
-all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
+all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/supervisor_main
 
 $(BUILD)/%: tests/%.c $(LIB_SRC) $(HEADERS)
 	@mkdir -p $(BUILD)
@@ -81,6 +81,17 @@ $(BUILD)/storage_main: src/storage_main.c $(LIB_SRC) $(HEADERS)
 
 storage_main: $(BUILD)/storage_main
 
+# The supervisor (see src/supervisor_main.c): starts storage, hub, light and
+# soil from BIN_DIR, watches their heartbeats on sup.sock, restarts them.
+# Not run by `make test`: it runs until SIGTERM. Needs the four programs
+# built too (make supervisor builds them).
+$(BUILD)/supervisor_main: src/supervisor_main.c $(LIB_SRC) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LIB_SRC) $< -o $@
+
+supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
+            $(BUILD)/light_sensor $(BUILD)/soil_sensor
+
 # Load generator standing in for the hub on storage.sock (see
 # src/storage_feed_main.c). Not run by `make test`: it needs storage_main.
 $(BUILD)/storage_feed: src/storage_feed_main.c $(LIB_SRC) $(HEADERS)
@@ -121,4 +132,4 @@ clean:
 	rm -rf build
 
 .PHONY: all test asan ubsan memcheck clean light_probe soil_probe soil_sensor hub_listen hub_main storage_main storage_feed log_verify
-.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify
+.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify supervisor

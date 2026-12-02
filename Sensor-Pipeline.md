@@ -708,7 +708,7 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
 - **On-Pi IPC ladder rung 5** (postponed 2026-11-30): the soil process joins the light process on one hub, with unplug/replug and `log_verify --sent`. It needs the soil sensor in a real plant. `light_probe` and rungs 3, 4 and 6 passed on 2026-11-30 (see the table above).
 - **PF-22 and PF-23** (found on the Pi 2026-11-30, Pipeline-Findings.md): the one-listener lock can be dodged by deleting the run directory, and readings delayed in the client ring or a frozen hub get the hub's late receive time.
 - **Records from before a restart across midnight** land in the next day's segment (PF-21, Pipeline-Findings.md). PF-06 only fixed storage running through midnight.
-- **Heartbeats to `sup.sock`:** every `*_main.c` marks where it goes; it waits on Mechanism E (the supervisor, Lucas).
+- **Heartbeats to `sup.sock`:** every `*_main.c` marks where it goes; it waits on Mechanism E (the supervisor, Lily; see *Mechanism E: supervisor*).
 - **Storage:** disk full, the read-only file system, the heartbeat and the on-Pi power pulls are still open. See *Mechanism D: storage* at the end of this file, and its *Not done yet*.
 
 ### Log
@@ -842,10 +842,9 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
 - **`.corrupt` files are kept, never replaced** (2026-10-27, PF-20). A second copy of the same segment gets `<name>.2.corrupt` and so on. Retention still never deletes them, so the 128-name listing limit is a documented known limit rather than a fix. `segment_create_error` is logged once per failure spell.
 - **An empty log waits for the clock** (2026-10-27, PF-20). `storage_main` waits up to 120 s for `clock_synced` before open names the first segment (`clock_wait`, `clock_wait_done`), so an unsynced Pi doesn't start `log-19700101.bin`. Deferring segment creation inside the library was rejected: it is exact, but needs a "no active segment" state across open, flush and rollover. A log that already holds a segment never waits.
 - **The clock's unsynced period is logged by the flush thread** (2026-10-27, PF-13). It already gets `clock_synced` and the monotonic `now_ms` on every pass, so it logs `clock_unsynced` once per spell and `clock_synced unsynced_ms=N` when the spell ends.
-- **Storage's heartbeat is sent by the rx thread** (proposed 2026-10-27, PF-10; **pending Lucas**, who owns the heartbeat). The flush thread can sit in a stalled `fsync()` for seconds, so a heartbeat sent from it would stop exactly when the supervisor most needs to tell "slow" from "hung". The rx thread never touches the disk. DESIGN.md's diagram now matches its `fsync_slow` row. What building it needs, once `sup.sock` exists:
+- **Storage's heartbeat is sent by the rx thread** (proposed 2026-10-27, PF-10; **confirmed 2026-12-01 by Lily**, who now owns the heartbeat). The flush thread can sit in a stalled `fsync()` for seconds, so a heartbeat sent from it would stop exactly when the supervisor most needs to tell "slow" from "hung". The rx thread never touches the disk. DESIGN.md's diagram now matches its `fsync_slow` row. What building it needs (Mechanism E, step E7):
   - `gt_storage_serve`'s `poll()` takes a 1000 ms timeout instead of `-1`, so the beat goes out even when the hub is quiet.
-  - The beat carries "flush in progress since t" and the committed-record count, so `gt_storage_stats` gains the time the current flush started.
-  - Nothing is built until then.
+  - The beat carries the committed-record count (`progress`) and how long the flush thread has gone without finishing a pass (`stall_ms`), so `gt_storage_stats` gains the time of the flush thread's last finished pass. See *Decisions (Mechanism E)*.
 - **N and T are run-time options, and an append wakes the flusher** (2026-10-27, PF-11). `storage_main -n N -t T_SECONDS` sets them through `gt_storage_set_batch` → `gt_pending_set_limits` (the `#define`s stay as the defaults). Between its 1 s passes, the flush thread waits in `gt_storage_wait_due` on a condition variable (on `CLOCK_MONOTONIC` on Linux), so the append that makes a flush due starts the commit at once.
   - **The signal fires only when a flush *becomes* due,** and each wait uses it up. Firing "while due" was rejected: after a failed flush the records stay pending, so the flusher would spin retrying a broken card instead of waiting for its 1 s pass (SWT-03).
   - **`storage_main` calls `gt_storage_wake` after the rx loop returns,** because a signal handler can't safely call `pthread_cond_signal`.
@@ -907,7 +906,7 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
 ## Not done yet (Mechanism D)
 - **Disk full and read-only file system:** `ENOSPC`, the 64 KB `statvfs` reserve, and `EROFS` (`storage_disk_full`, `storage_readonly`). Each needs a "disk full" status out of the file seam first.
 - ~~**The hub side of hop 2:** reading `seq_resume` and picking the next `seq` by the max rule (Decisions, PF-03), and the 1024-record queue.~~ **Done (2026-10-28, H4–H9):** `src/hub_sender.c`; see *Hub steps*.
-- **The heartbeat to `sup.sock`:** Mechanism E. Proposed to come from the rx thread (*Decisions*, PF-10, pending Lucas).
+- **The heartbeat to `sup.sock`:** Mechanism E (Lily). Comes from the rx thread (*Decisions*, PF-10, confirmed 2026-12-01); built in step E7.
 - **The clock wait, on the Pi:** on an empty log `storage_main` now waits up to 120 s for the clock (PF-20), but WSL's clock is always synced, so the wait has not been seen running. Check it on the Pi with the network unplugged.
 - **On-Pi runs:** the fault rounds and power pulls above.
 
@@ -924,3 +923,60 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
   - macOS has no `SOCK_SEQPACKET` for local sockets, no `SOCK_CLOEXEC` / `MSG_NOSIGNAL`, and its leak checker hangs on tests that `fork()`; the socket tests (LBD, SSV) run only on Linux.
 
   Next: run `storage_faults.sh` in WSL and the power pulls on the Pi, then the hub's hop-2 sender (or Mechanism E). (The `storage_faults.sh` runs were recorded 2026-10-26; the hop-2 sender landed 2026-10-28, H4–H9.)
+
+# Mechanism E: supervisor
+
+## Goal
+One supervisor process starts storage → hub → light → soil, notices when any of them crashes or hangs, and restarts only that one, with backoff, so a fault is contained to one process and the soak runs with no manual step (DESIGN.md *Mechanism E*, its Supervisor rows in the *Failure-mode table*, and SoakTargets.md D3). **Owner: Lily** (design, build and the defense, since 2026-12-01). Lucas's process-termination tests run against it once it's built (SoakTargets.md C4). Built test first, one step per turn (E1–E10 below).
+
+DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeats, a 5 s heartbeat timeout, restart backoff 1 → 2 → 4 … 30 s, reset after 60 s healthy, persistently degraded after 10 failed starts (then one retry every 5 min), SIGTERM → 5 s → SIGKILL, never a replacement before the old PID is reaped, and storage's 30 s allowance for a slow flush. The decisions below settle what DESIGN.md left open.
+
+## Decisions (Mechanism E)
+- **`sup.sock` is AF_UNIX `SOCK_DGRAM`** (decided 2026-12-01). Each heartbeat is one `sendto()` from an unbound socket, with `MSG_DONTWAIT | MSG_NOSIGNAL`. There is no connection, so a child has nothing to reconnect: after a supervisor restart, the next beat reaches the new `sup.sock`. A stopped or slow supervisor can only fill its receive buffer, and then `sendto()` returns `EAGAIN` and the beat is dropped, so a child never blocks on the supervisor. **Rejected:** `SOCK_SEQPACKET` like `hub.sock`. It works, but every child would need connect, reconnect and backoff state, and the supervisor an accept loop and a connection table, all to carry one fire-and-forget message a second. (DESIGN.md's *Heartbeat channel lost* row is updated to match.)
+- **The heartbeat is 16 B, encoded byte by byte, little-endian,** in the same style and header order as the sensor → hub message (magic, **version, type**), with its own magic, so a heartbeat can never pass as a reading or a record:
+
+  | Off | Size | Field | Value |
+  |---|---|---|---|
+  | 0 | 1 | magic | `GT_HB_MAGIC` = `0xA8` (message `0xA6`, record `0xA7`) |
+  | 1 | 1 | version | `GT_HB_VERSION` = 1 |
+  | 2 | 1 | type | `GT_HB_BEAT` = 1 (the only type for now) |
+  | 3 | 1 | child_id | 1 storage, 2 hub, 3 light, 4 soil (process roles, separate from `gt_sensor_id`) |
+  | 4 | 4 | pid | the sender's `getpid()` |
+  | 8 | 4 | progress | a work count, for the logs: light / soil readings taken, hub messages accepted, storage records committed |
+  | 12 | 4 | stall_ms | ms since the child's background worker last finished a pass; 0 for a child with one thread |
+
+- **The supervisor accepts a beat only from the child's current PID.** A beat with a bad magic, version, type, length or `child_id`, or with an old PID (a killed child's last beat still in the buffer), is dropped and logged as `heartbeat_bad` WARN with a `reason=`. Trusting `pid` from the payload is fine: every sender is a local process the supervisor started.
+- **Hang rule: beats, then `stall_ms`** (decided 2026-12-01). Light, soil and the hub each do all their work on one thread and send the beat from that same loop, so a stuck loop stops the beats and the 5 s timeout catches it (`heartbeat_timeout`). Storage is the only process with two threads. Its rx thread sends the beat (PF-10), and `stall_ms` says how long the flush thread has gone without finishing a pass (normally ≤ 1 s). Over 30 s means a stalled `fsync()` or a deadlocked flush thread, and the supervisor treats it as a hang (`heartbeat_stalled`). **Rejected:** "the progress counter stopped advancing", DESIGN.md's first wording. Soil's counter moves once a minute, and storage's committed count legitimately stands still whenever the hub is quiet, so that rule either kills healthy children or needs a different window per child. `progress` stays in the beat because it's useful in `heartbeat_timeout`, `heartbeat_stalled` and `child_exit` lines.
+- **PF-10 confirmed (2026-12-01, Lily):** storage's beat comes from the rx thread. `gt_storage_serve`'s `poll()` gets a 1000 ms timeout, and `gt_storage_stats` gains the time of the flush thread's last finished pass, for `stall_ms`. Storage's 120 s clock wait (PF-20) also beats once a second, so a storage waiting for the clock isn't mistaken for a hung one.
+- **The heartbeat client makes its own socket calls** (decided 2026-12-01, step E6), in `src/heartbeat_client.c`, instead of going through `ipc_sock.c`'s seam. PF-16 put client sockets behind that seam so SEQPACKET connect, reconnect and ring logic could be tested against a fake; a beat has none of that (no connection, no buffer, no backoff), so, as PF-16 already allows for servers, it is tested over a real socket in `/tmp` (HBC).
+- **Children learn the address from `GT_SUP_SOCK`.** The supervisor sets this environment variable for each child. With it unset (a process started by hand on the Pi, as in every run so far), the child sends no beats and behaves exactly as today.
+- **A child's beat failures are logged once per spell:** `heartbeat_send_error errno=N` (WARN) on the first failed `sendto()`, then `heartbeat_reconnect` (INFO) on the next one that succeeds. Beat failures never stop or slow the child's real work.
+- **Every child's loop wakes at least once a second,** so it can beat on time. That means the hub's and storage's `poll()` timeouts become ≤ 1000 ms, and the soil process sleeps in ≤ 1 s steps between its 60 s samples. These are E7's changes.
+- **The supervisor is one thread with one `poll()` loop** (DESIGN.md's diagram). It watches three descriptors: `sup.sock`, a SIGCHLD self-pipe and a stop self-pipe (SIGTERM / SIGINT). The loop runs at least every 100 ms, so timers fire on time, and each pass pings the systemd watchdog. **Self-pipe, not `signalfd`:** `hub_main.c` already uses the self-pipe pattern, and it behaves the same in WSL and on the Pi. On a SIGCHLD byte, the loop reaps with `waitpid(-1, WNOHANG)` until no child is left to reap (DESIGN.md: signals merge).
+- **Start order:** fork storage, then the hub, then light, then soil. Each one starts when the one before it sends its first beat, or 5 s after its fork, whichever comes first. Every process already tolerates a missing peer, so the order only makes start-up quieter.
+- **Restarts touch only the failed child.** Any exit or kill counts as one failure. The next start waits `min(1000 × 2^(failures − 1), 30000)` ms, logged as `child_backoff delay_ms=`. 60 s of accepted beats resets failures to 0. At 10 failures, `child_degraded` is logged once and the wait becomes 5 min. An exit status of 127 (exec failed) or an exit within 1 s of fork also logs `child_start_failed`. A SIGKILL the supervisor didn't send logs `child_exit signal=9 cause=external` (the OOM killer).
+- **Hung children get SIGKILL straight away** (DESIGN.md *Hub* row: "SIGKILL first if hung"). A child still not reaped 5 s after SIGKILL logs `child_unkillable` every 5 s, and no replacement starts until it is reaped.
+- **Shutdown runs in reverse order:** soil, light, hub, storage. Each gets SIGTERM, and the supervisor waits for it to exit (SIGKILL after 5 s, `child_kill_forced`) before stopping the next. So the hub drains its queue into a storage that is still running, and storage stops last and flushes everything. The worst case is 20 s, so systemd's stop timeout must allow 30 s (E9).
+- **The supervisor creates the run directory,** given as an argument (normally `/run/plantpi`, mode 0755), and logs `rundir_created` if it had to. It takes `gt_listen_lock("<rundir>/sup.sock")`, so a second supervisor exits with `already running`, then binds `sup.sock` itself (servers call the socket API directly, PF-16). `gt_listen_bind` is for `SOCK_SEQPACKET` only and stays unchanged.
+- **Testable without processes:** `now_ms` is passed in. Starting, killing and reaping go through a small `gt_sup_proc_ops` seam (spawn, kill, reap), so start order, backoff and hang handling are tested against a fake. Beats are handed in as decoded structs (`gt_sup_beat`), so those tests need no socket. Only the real process ops are tested with real `fork()`s (SRP), and only `supervisor_main.c` touches `sup.sock`. `include/supervisor.h` keeps its shape (create / add_child / step / destroy) and gains the ops argument and `gt_sup_beat`.
+- **The child sets `PR_SET_PDEATHSIG` (SIGTERM) between `fork` and `exec`,** as DESIGN.md's *Supervisor itself crashes* row asks, so no child outlives a supervisor killed outside systemd.
+- **Deferred to E9:** storage's low `oom_score_adj` (a negative value needs root, so it goes in the systemd unit, not the code).
+- **Test ID prefixes:** `HBE` heartbeat encode, `HBD` heartbeat decode, `SBO` supervisor backoff, `SDL` supervisor deadline (timeout and stall), `SST` supervisor start order, `SRS` supervisor restarts, `SDN` supervisor shutdown, `SRP` supervisor reap (real fork), `HBC` heartbeat client, `SLG` supervisor log wording. Step E7 added `HRX-07`, `SSV-08` and `FTK-13` to existing files.
+- **A shutdown exit is logged at INFO with `cause=shutdown`** (decided 2026-12-02, step E8), so a clean end of a soak logs no WARN `child_exit` and the soak target "0 `child_exit` in an undisturbed soak" counts only real failures. An EXIT during shutdown is the only one whose restart wait is 0.
+
+## Steps (Mechanism E)
+| Step | What | Tests |
+|---|---|---|
+| E0 | These decisions (docs only) | — |
+| E1 | `include/heartbeat.h`: `gt_hb` + encode / decode | `test_hb_encode.c` (HBE), `test_hb_decode.c` (HBD) |
+| E2 | Backoff and degraded policy | `test_sup_backoff.c` (SBO) |
+| E3 | Heartbeat deadline: timeout, stall, PID check | `test_sup_deadline.c` (SDL) |
+| E4 | Supervisor object, `gt_sup_proc_ops` seam + `tests/fake_proc.h`, `gt_sup_add_child`, start order | `test_sup_start.c` (SST) |
+| E4b | Through the fake ops: exits, kills on TIMEOUT / STALLED, restarts with backoff, the 60 s failure reset, `child_unkillable` (split from E4, 2026-12-01) | `test_sup_restart.c` (SRS) |
+| E4c | Through the fake ops: shutdown in reverse order (SIGTERM, SIGKILL after 5 s), no restarts or failures while stopping; also DEGRADED after 10 spawn errors (SRS-12) | `test_sup_shutdown.c` (SDN) |
+| E5 | Real process ops: fork / exec, PDEATHSIG, kill, reap | `test_sup_reap.c` (SRP) |
+| E6 | Heartbeat client: 1 Hz `sendto`, never blocks, `GT_SUP_SOCK` unset = off | `test_hb_client.c` (HBC) |
+| E7 | Beats wired into `hub_main`, `light_sensor_main`, `soil_sensor_main`, `storage_main` (rx thread + clock wait); poll / sleep ≤ 1 s | existing tests stay green |
+| E8 | `src/supervisor_main.c` + `make supervisor`; event → log line wording in `src/supervisor_log.c`. WSL end-to-end run (kill -9 hub, kill -STOP storage, SIGTERM shutdown) passed 2026-12-02 | `test_sup_log.c` (SLG) |
+| E9 | systemd unit (`Restart=always`, `WatchdogSec`, `TimeoutStopSec=30`, `oom_score_adj`) | — |
+| E10 | On the Pi: a supervised run of all four children, one `kill -9` and one `SIGSTOP`; then C4 | — |

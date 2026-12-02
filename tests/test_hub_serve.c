@@ -16,7 +16,7 @@
  * touched only by the loop's thread while it runs and read only after it
  * has been joined. Waits are bounded by poll() timeouts, so a broken loop
  * is a FAIL line, not a hang. Run under make test / asan / memcheck.
- * Implements HRX-01 through HRX-06.
+ * Implements HRX-01 through HRX-07.
  *
  * What these tests cannot prove: the 3 s / 180 s timeouts on a real clock
  * (HTO proves the logic; waiting them out here would slow every run), or
@@ -75,6 +75,11 @@ static size_t logged(const char *event)
     return matches;
 }
 
+/* The per-pass hook HRX-07 installs (start_hub copies these into the ctx
+ * before the loop's thread starts; every other test leaves them NULL). */
+static gt_hub_pass_fn next_on_pass = NULL;
+static void          *next_pass_ctx = NULL;
+
 /* One test's hub: directory, socket path, lock, listener, stop pipe, the
  * hub and its sender, the loop's thread and what it returned. */
 typedef struct {
@@ -125,6 +130,8 @@ static int start_hub(hub_proc *running, int storage_up)
     running->ctx.hub = gt_hub_create(mono_ms());
     running->ctx.log = record_log;
     running->ctx.log_ctx = &book;
+    running->ctx.on_pass = next_on_pass;
+    running->ctx.pass_ctx = next_pass_ctx;
     strcpy(running->dir, "/tmp/gt-hrx-XXXXXX");
     int already_running = 0;
     if (running->ctx.sender == NULL || running->ctx.hub == NULL
@@ -377,6 +384,49 @@ static void test_hrx06_bad_args(void)
     gt_hub_destroy(ctx.hub);
 }
 
+/* What HRX-07's hook saw. Written only by the loop's thread while it
+ * runs, read only after it has been joined. */
+typedef struct {
+    int      pass_count;
+    uint64_t first_now_ms;
+    uint64_t last_now_ms;
+} pass_record;
+
+/* HRX-07's on_pass: count the call and keep the times it was given. */
+static void record_pass(void *pass_ctx, uint64_t now_ms)
+{
+    pass_record *passes = pass_ctx;
+    if (passes->pass_count == 0) {
+        passes->first_now_ms = now_ms;
+    }
+    passes->last_now_ms = now_ms;
+    passes->pass_count++;
+}
+
+/* ---- HRX-07: on_pass runs even with no sensor sending ----
+ * The heartbeat hook must keep running while the hub is idle, or a quiet
+ * hub would be killed as hung. With no sensor connected for 500 ms, the
+ * hook is called on every poll timeout (every GT_HUB_POLL_MS), so at
+ * least 3 times, with monotonic times that move forward. */
+static void test_hrx07_on_pass_while_idle(void)
+{
+    hub_proc running;
+    pass_record passes = { 0 };
+    next_on_pass = record_pass;
+    next_pass_ctx = &passes;
+    CHECK(start_hub(&running, 1));
+    next_on_pass = NULL;
+    next_pass_ctx = NULL;
+
+    const struct timespec half_second = { .tv_sec = 0, .tv_nsec = 500000000L };
+    nanosleep(&half_second, NULL);
+    stop_hub(&running);
+
+    CHECK(passes.pass_count >= 3);
+    CHECK(passes.last_now_ms > passes.first_now_ms);
+    finish(&running);
+}
+
 static const test_case_t tests[] = {
     {"HRX-01", "a sensor message reaches storage as a record", test_hrx01_message_to_record},
     {"HRX-02", "a bad frame closes that sensor's connection", test_hrx02_bad_frame_closes},
@@ -384,6 +434,7 @@ static const test_case_t tests[] = {
     {"HRX-04", "stop takes every waiting message first", test_hrx04_stop_takes_waiting},
     {"HRX-05", "storage down: hub still receives, queues", test_hrx05_storage_down_still_receives},
     {"HRX-06", "bad arguments are rejected", test_hrx06_bad_args},
+    {"HRX-07", "on_pass runs even with no sensor sending", test_hrx07_on_pass_while_idle},
 };
 
 int main(void)

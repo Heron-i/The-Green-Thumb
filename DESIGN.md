@@ -164,8 +164,8 @@ Log format for every component: `timestamp level component event key=value`. `ti
 | Supervisor | Hung child does not die after SIGKILL (stuck in uninterruptible I/O, e.g. a stalled SD) | Not reaped within 5 s of SIGKILL | Never start a replacement until the old PID is reaped, so two storage processes can never write the log at once; keep waiting and logging | `child_unkillable` |
 | Supervisor | Child ignores SIGTERM on shutdown or restart | Still alive after a 5 s grace period | SIGKILL | `child_kill_forced` |
 | Supervisor | Supervisor itself crashes or hangs | systemd sees the process exit, or a missed `WatchdogSec` ping (the supervisor pings `sd_notify` from its `poll()` loop) | systemd runs the supervisor (started at boot, `Restart=always`). The default `KillMode=control-group` sends every child SIGTERM (so storage flushes), then SIGKILL, before the restart, so no orphan can hold the sockets or the log; each child also sets `PR_SET_PDEATHSIG` as a backup | `sup_start` (plus systemd's journal entry) |
-| Supervisor | Heartbeat channel lost (`sup.sock` recreated after a supervisor restart) | Child `send()` returns EPIPE / ECONNREFUSED | Children reconnect with 100 ms → 2 s backoff; the supervisor allows one heartbeat timeout (5 s) of grace after its own start | `heartbeat_reconnect` |
-| Supervisor | Process sends heartbeats but does no work (heartbeat path alive, worker deadlocked) | The heartbeat's progress counter (readings sent / records committed) stops advancing | Treat it as a hang: SIGKILL and restart | `heartbeat_stalled` |
+| Supervisor | Heartbeat channel lost (`sup.sock` recreated after a supervisor restart) | Child `sendto()` returns ECONNREFUSED / ENOENT | Nothing to reconnect: `sup.sock` is `SOCK_DGRAM`, so each beat is its own `sendto()` and the first one after the new socket appears gets through. The child logs the failed spell once; the supervisor allows one heartbeat timeout (5 s) of grace after its own start | `heartbeat_send_error`, `heartbeat_reconnect` |
+| Supervisor | Process sends heartbeats but does no work (heartbeat path alive, worker deadlocked) | Only storage has a second thread: its heartbeat's `stall_ms` (time since the flush thread last finished a pass) goes over 30 s. Single-threaded children beat from their work loop, so a stuck loop stops the beats instead (`heartbeat_timeout`) | Treat it as a hang: SIGKILL and restart | `heartbeat_stalled` |
 | Supervisor | OOM killer kills a child | `waitpid()` shows a SIGKILL the supervisor did not send | Restart as for a crash; give storage a low `oom_score_adj` | `child_exit` (`signal=9 cause=external`) |
 | Power | Power cut mid-write | No clean-shutdown marker at boot | Recovery scan before accepting data. A record is committed once fsync returns; a power cut loses at most one unsynced batch (≤ 60 s), plus any backlog held in memory during a storage outage, and never leaves a corrupt record readable | `unclean_shutdown`, `recovery_event` |
 | Power | Undervoltage or brownout (a weak supply causes I2C errors and SD corruption) | `vcgencmd get_throttled` bits 0 / 16, polled every 60 s | Log it and correlate it with I2C errors; suggest a better supply in the CLI | `undervoltage` |
@@ -399,7 +399,7 @@ The main memory cost is process isolation itself. There are five processes, each
 
 ## Evaluation plan
 
-Each measurement below has a method and a target. Unless a row says otherwise, measurements use the real hardware at the real sampling rates (light 1 Hz, soil 1 per 60 s). Owners: **Lily** covers the sensor → IPC → hub → storage pipeline (Mechanism D), and **Lucas** covers fault isolation and the supervisor (Mechanism E), sensor processes, sampling and analysis. Rows marked **Joint** are measured together.
+Each measurement below has a method and a target. Unless a row says otherwise, measurements use the real hardware at the real sampling rates (light 1 Hz, soil 1 per 60 s). Owners: **Lily** covers the sensor → IPC → hub → storage pipeline (Mechanism D) and the supervisor (Mechanism E), and **Lucas** covers Mechanism D verification, fault-isolation testing, sensor processes, sampling and analysis. Rows marked **Joint** are measured together.
 
 **Test tooling**
 - **Load generator:** writes synthetic records into `storage.sock` at a set rate.
@@ -548,18 +548,21 @@ Ownership means first authorship and answerability at the defense, not exclusive
 - **Storage:** the storage process, its rx and flush threads, batching (N = 64 / T = 60 s), the segment format and 30-day retention.
 - **Persistence and recovery:** the fsync discipline, the durability guarantee, the startup recovery scan, and the handling of write/fsync failures, disk full and storage outages.
 - **Mechanism D (custom storage layer):** the mechanism's design, its justification and its crash-consistency claims.
-- **Pipeline evaluation:** IPC latency, sensor-to-storage latency, write throughput, CPU, memory, data loss/corruption and storage recovery.
+- **Pipeline evaluation:** IPC latency, sensor-to-storage latency, write throughput, CPU and memory.
+- **IPC (control path):** `sup.sock`, the heartbeat protocol, and SIGCHLD handling.
+- **Supervisor:** the process that forks and restarts every child, watches heartbeats, and applies restart backoff.
+- **Mechanism E (multi-process isolation):** the mechanism's design, its justification and its fault-isolation claims.
 
 ### Lucas
 
 - **Soil sensor (driver and process):** the `soil_sensor` process, the STEMMA seesaw I2C code, and its read-failure handling.
-- **IPC (control path):** `sup.sock`, the heartbeat protocol, and SIGCHLD handling.
-- **Supervisor:** the process that forks and restarts every child, watches heartbeats, and applies restart backoff.
+- **Mechanism D verification:** showing D's guarantees hold: injected write/fsync errors, SIGTERM restarts, storage `kill -9`s, recovery time, storage outages longer than the queue, and data loss/corruption.
+- **Fault-isolation evaluation:** the *Fault isolation and restart (Mechanism E)* tests: containment, crash and hang detection, restart time, and restart storms.
+- **Hardware and storage failure checks:** power pulls, and disk-full / read-only handling.
 - **Sampling (timing):** sampling schedules and timing for both sensors (1 Hz light, 1 per 60 s soil).
 - **Hub integration:** how the hub fits into the system: sensor clients connecting to it, its supervision and restart, and handing aggregated data to analysis.
 - **Sensor cooperation:** combining light and soil readings into a joint view of plant conditions.
 - **Plant-care intelligence:** the analysis engine and the guidance it produces (thresholds, alerts, recommendations).
-- **Mechanism E (multi-process isolation):** the mechanism's design, its justification and its fault-isolation claims.
 - **Sensor, sampling and analysis evaluation:** sampling jitter, I2C failure rates, sensor accuracy and alert correctness.
 
 ### Joint (Lily and Lucas)

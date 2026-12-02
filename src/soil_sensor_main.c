@@ -12,7 +12,9 @@
  *
  * Log lines go to stderr in gt_log_format's format, component
  * "soil_sensor" (the shared sink, PF-18). The heartbeat to sup.sock
- * arrives with Mechanism E.
+ * (Mechanism E, step E7) is offered on every 100 ms pass of the loop (the
+ * client sends at most once a second); it is off unless the supervisor
+ * set GT_SUP_SOCK.
  *
  * Usage: soil_sensor [-d /dev/i2c-1] [-p period_ms] /run/plantpi/hub.sock
  *   -p defaults to 60000 (DESIGN.md); a short period like 1000 is for
@@ -27,6 +29,7 @@
 #include <unistd.h>
 
 #include "gt_log.h"
+#include "heartbeat.h"
 #include "i2c_bus.h"
 #include "ipc.h"
 #include "soil_loop.h"
@@ -67,6 +70,25 @@ static void log_line(void *log_ctx, gt_log_level level, const char *event, const
                            .component = "soil_sensor", .event = event, .fields = fields };
     if (gt_log_format(line, sizeof line, &entry) == GT_OK) {
         fprintf(stderr, "%s\n", line);
+    }
+}
+
+/* Beat if one is due (step E7; the client sends at most once a second),
+ * and log what it reported: a failed spell once, with its errno, and the
+ * first good beat after it. progress is the readings the hub has taken;
+ * the soil process has one thread, so stall_ms is 0. */
+static void beat_if_due(gt_hb_client *heartbeat, const gt_ipc_client *hub_client, uint64_t now_ms)
+{
+    gt_ipc_stats stats = { 0 };
+    gt_ipc_client_stats(hub_client, &stats);
+    unsigned events = gt_hb_client_tick(heartbeat, now_ms, stats.sent, 0);
+    if (events & GT_HB_EV_SEND_ERROR) {
+        char fields[32];
+        snprintf(fields, sizeof fields, "errno=%d", heartbeat->last_errno);
+        log_line(NULL, GT_LOG_WARN, "heartbeat_send_error", fields);
+    }
+    if (events & GT_HB_EV_RECONNECT) {
+        log_line(NULL, GT_LOG_INFO, "heartbeat_reconnect", NULL);
     }
 }
 
@@ -186,9 +208,17 @@ int main(int argc, char **argv)
              opts.i2c_dev, opts.hub_sock, opts.period_ms);
     log_line(NULL, GT_LOG_INFO, "soil_start", fields);
 
+    /* The heartbeat: off (and silent) unless the supervisor set
+     * GT_SUP_SOCK. A failed open only costs the beats, never the readings. */
+    gt_hb_client heartbeat;
+    if (gt_hb_client_open(&heartbeat, GT_CHILD_SOIL, getenv(GT_HB_SOCK_ENV)) != GT_OK) {
+        log_line(NULL, GT_LOG_WARN, "heartbeat_open_error", NULL);
+    }
+
     /* Invariant: every tick deadline before next_tick_ms has been run or skipped. */
     while (!stop_requested) {
         gt_soil_loop_tick(loop, mono_ms());
+        beat_if_due(&heartbeat, client_view, mono_ms());
         next_tick_ms += TICK_MS;
         uint64_t now_ms = mono_ms();
         if (next_tick_ms < now_ms) {
@@ -200,6 +230,7 @@ int main(int argc, char **argv)
     gt_ipc_stats stats = { 0 };
     gt_ipc_client_stats(client_view, &stats);
     log_soil_stop(&stats);
+    gt_hb_client_close(&heartbeat);
     gt_soil_loop_destroy(loop);
     return 0;
 }

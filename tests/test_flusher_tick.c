@@ -11,7 +11,7 @@
  * length (clock_synced unsynced_ms=..., PF-13). A rollover that keeps
  * failing logs segment_create_error once per spell (PF-20). Times are
  * passed in, so nothing sleeps; uses tests/fake_file.h. Run under make
- * test / asan / memcheck. Implements FTK-01 through FTK-12.
+ * test / asan / memcheck. Implements FTK-01 through FTK-13.
  *
  * What these tests cannot prove: the real one-second loop and stopping it
  * (gt_flusher_run, checked in the WSL smoke run of storage_main). */
@@ -357,6 +357,35 @@ static void test_ftk12_create_error_once_per_spell(void)
     gt_storage_close(storage);
 }
 
+/* The flush thread's last finished pass, as storage's stats report it. */
+static uint64_t last_flush_pass_ms(const gt_storage *storage)
+{
+    gt_storage_stats stats;
+    CHECK_EQ(gt_storage_read_stats(storage, &stats), GT_OK);
+    return stats.last_flush_pass_ms;
+}
+
+/* ---- FTK-13: every finished pass records its time ----
+ * Storage's heartbeat measures stall_ms from the flush thread's last
+ * finished pass (step E7). Before any pass it reads 0. A pass with nothing
+ * due records its now_ms (1000), and so does a pass that commits (60000),
+ * after the commit, so a pass stuck in fsync() never records a time. */
+static void test_ftk13_pass_time_recorded(void)
+{
+    gt_flusher flusher;
+    gt_storage *storage = open_with_flusher(&flusher);
+    CHECK_EQ(last_flush_pass_ms(storage), 0u);
+
+    append_at(storage, 1, 0);
+    gt_flusher_tick(&flusher, TODAY_US, 1000, 1);
+    CHECK_EQ(last_flush_pass_ms(storage), 1000u);
+
+    gt_flusher_tick(&flusher, TODAY_US, 60000, 1);
+    CHECK(committed(storage) == 1);
+    CHECK_EQ(last_flush_pass_ms(storage), 60000u);
+    gt_storage_close(storage);
+}
+
 static const test_case_t tests[] = {
     {"FTK-01", "a pass with nothing due does nothing", test_ftk01_nothing_due},
     {"FTK-02", "a due pass commits and logs it", test_ftk02_due_pass_commits},
@@ -370,6 +399,7 @@ static const test_case_t tests[] = {
     {"FTK-10", "the end of an unsynced spell is logged", test_ftk10_synced_logs_period},
     {"FTK-11", "a clock synced from the start is quiet", test_ftk11_synced_from_start_quiet},
     {"FTK-12", "a failing rollover is logged once", test_ftk12_create_error_once_per_spell},
+    {"FTK-13", "every finished pass records its time", test_ftk13_pass_time_recorded},
 };
 
 int main(void)

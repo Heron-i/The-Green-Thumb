@@ -140,6 +140,9 @@ void gt_flusher_tick(gt_flusher *flusher, uint64_t now_us, uint64_t now_ms, int 
         gt_storage_log_events(flusher->log, flusher->log_ctx, flush_events);
     }
     gt_storage_log_commit(flusher->log, flusher->log_ctx, flusher->storage, commits_before);
+    /* Last, so only a pass that got all the way through (fsync included)
+     * counts: storage's heartbeat measures stall_ms from this (step E7). */
+    gt_storage_note_flush_pass(flusher->storage, now_ms);
 }
 
 /* The sleep is cut into FLUSHER_STEP_MS pieces so a stop is noticed

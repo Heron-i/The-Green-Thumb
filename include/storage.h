@@ -101,6 +101,11 @@ typedef struct {
     size_t   last_commit_records;  /* records in the latest commit */
     uint64_t last_commit_us;       /* latest commit: write (and any cut) + fsync, in us */
     uint64_t last_fsync_us;        /* latest commit: the fsync alone, in us */
+    /* Step E7: when the flush thread last finished a pass (monotonic ms,
+     * from gt_storage_note_flush_pass); 0 before the first. Storage's
+     * heartbeat reports now - this as stall_ms, so a flush thread stuck
+     * in fsync() shows up as a growing stall. */
+    uint64_t last_flush_pass_ms;
 } gt_storage_stats;
 
 /* A clock function: a pointer to a function that takes nothing and
@@ -159,6 +164,12 @@ gt_status   gt_storage_open_ops(const gt_storage_open_args *args, gt_storage **s
 
 /* Copy the counters into *stats_out. GT_ERR_INVAL for NULL args. */
 gt_status   gt_storage_read_stats(const gt_storage *storage, gt_storage_stats *stats_out);
+
+/* Record that the flush thread finished a pass at now_ms (monotonic);
+ * read back as gt_storage_stats.last_flush_pass_ms (step E7). Called by
+ * gt_flusher_tick at the end of every pass. Taken under the storage lock,
+ * so the rx thread's heartbeat reads it safely. NULL does nothing. */
+void        gt_storage_note_flush_pass(gt_storage *storage, uint64_t now_ms);
 
 /* *empty_out = 1 if the directory behind ops/ctx holds no segment yet (a
  * fresh install, or only .corrupt files), else 0. Open would then name a

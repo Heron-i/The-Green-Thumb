@@ -169,6 +169,16 @@ static int drain_on_stop(gt_storage *storage, int conn_fd, gt_storage_log_fn log
 gt_status gt_storage_serve(gt_storage *storage, int listen_fd, int stop_fd,
                            gt_storage_log_fn log, void *log_ctx)
 {
+    return gt_storage_serve_with_pass(storage, listen_fd, stop_fd, log, log_ctx, NULL, NULL);
+}
+
+/* The loop itself (storage_server.h). poll() waits at most
+ * GT_STORAGE_POLL_MS, so every pass ends within a second and on_pass (the
+ * heartbeat) runs even when the hub sends nothing. */
+gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int stop_fd,
+                                     gt_storage_log_fn log, void *log_ctx,
+                                     gt_storage_pass_fn on_pass, void *pass_ctx)
+{
     if (storage == NULL || log == NULL || listen_fd < 0 || stop_fd < 0) {
         return GT_ERR_INVAL;
     }
@@ -182,7 +192,7 @@ gt_status gt_storage_serve(gt_storage *storage, int listen_fd, int stop_fd,
             { .fd = stop_fd,   .events = POLLIN, .revents = 0 },
             { .fd = conn_fd,   .events = POLLIN, .revents = 0 },
         };
-        if (poll(waits, 3, -1) < 0) {
+        if (poll(waits, 3, GT_STORAGE_POLL_MS) < 0) {
             if (errno == EINTR) {
                 continue;
             }
@@ -202,6 +212,9 @@ gt_status gt_storage_serve(gt_storage *storage, int listen_fd, int stop_fd,
         if (waits[1].revents & POLLIN) {
             conn_fd = drain_on_stop(storage, conn_fd, log, log_ctx);
             break;
+        }
+        if (on_pass != NULL) {
+            on_pass(pass_ctx, monotonic_ms());   /* e.g. storage_main's heartbeat */
         }
     }
     if (conn_fd >= 0) {
