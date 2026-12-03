@@ -50,12 +50,13 @@ static void build_args(sample_args *args, const char *const *words)
     args->argv[args->argc] = NULL;
 }
 
-/* Parse `words` against SAMPLE_SENSOR into *opts_out; returns the result. */
-static int parse_words(const char *const *words, gt_probe_opts *opts_out)
+/* Parse `words` against SAMPLE_SENSOR into *opts_out; returns the result.
+ * `args` is the caller's: opts_out->dev may point into it (getopt's optarg
+ * is a pointer into argv, not a copy), so it must outlive opts_out. */
+static int parse_words(sample_args *args, const char *const *words, gt_probe_opts *opts_out)
 {
-    sample_args args;
-    build_args(&args, words);
-    return gt_probe_parse_opts(args.argc, args.argv, &SAMPLE_SENSOR, opts_out);
+    build_args(args, words);
+    return gt_probe_parse_opts(args->argc, args->argv, &SAMPLE_SENSOR, opts_out);
 }
 
 /* ---- PPA-01: no options gives the defaults ----
@@ -63,9 +64,10 @@ static int parse_words(const char *const *words, gt_probe_opts *opts_out)
 static void test_ppa01_no_options_defaults(void)
 {
     const char *const words[] = { "probe", NULL };
+    sample_args args;
     gt_probe_opts opts;
 
-    CHECK_EQ(parse_words(words, &opts), 0);
+    CHECK_EQ(parse_words(&args, words, &opts), 0);
     CHECK(opts.dev != NULL && strcmp(opts.dev, "/dev/i2c-1") == 0);
     CHECK_EQ(opts.samples, SAMPLE_SENSOR.default_samples);
     CHECK_EQ(opts.period_ms, GT_PROBE_DEFAULT_PERIOD_MS);
@@ -75,9 +77,10 @@ static void test_ppa01_no_options_defaults(void)
 static void test_ppa02_options_read(void)
 {
     const char *const words[] = { "probe", "-d", "/dev/i2c-7", "-n", "5", "-p", "250", NULL };
+    sample_args args;
     gt_probe_opts opts;
 
-    CHECK_EQ(parse_words(words, &opts), 0);
+    CHECK_EQ(parse_words(&args, words, &opts), 0);
     CHECK(opts.dev != NULL && strcmp(opts.dev, "/dev/i2c-7") == 0);
     CHECK_EQ(opts.samples, 5);
     CHECK_EQ(opts.period_ms, 250);
@@ -89,10 +92,11 @@ static void test_ppa03_too_few_samples(void)
 {
     const char *const one_sample[] = { "probe", "-n", "1", NULL };
     const char *const two_samples[] = { "probe", "-n", "2", NULL };
+    sample_args args;
     gt_probe_opts opts;
 
-    CHECK_EQ(parse_words(one_sample, &opts), -1);
-    CHECK_EQ(parse_words(two_samples, &opts), 0);
+    CHECK_EQ(parse_words(&args, one_sample, &opts), -1);
+    CHECK_EQ(parse_words(&args, two_samples, &opts), 0);
 }
 
 /* ---- PPA-04: a period below the sensor minimum fails ----
@@ -101,10 +105,11 @@ static void test_ppa04_period_below_minimum(void)
 {
     const char *const too_short[] = { "probe", "-p", "99", NULL };
     const char *const at_minimum[] = { "probe", "-p", "100", NULL };
+    sample_args args;
     gt_probe_opts opts;
 
-    CHECK_EQ(parse_words(too_short, &opts), -1);
-    CHECK_EQ(parse_words(at_minimum, &opts), 0);
+    CHECK_EQ(parse_words(&args, too_short, &opts), -1);
+    CHECK_EQ(parse_words(&args, at_minimum, &opts), 0);
     CHECK_EQ(opts.period_ms, 100);
 }
 
@@ -112,9 +117,10 @@ static void test_ppa04_period_below_minimum(void)
 static void test_ppa05_unknown_option(void)
 {
     const char *const words[] = { "probe", "-x", NULL };
+    sample_args args;
     gt_probe_opts opts;
 
-    CHECK_EQ(parse_words(words, &opts), -1);
+    CHECK_EQ(parse_words(&args, words, &opts), -1);
 }
 
 static const test_case_t tests[] = {
