@@ -37,8 +37,6 @@
  * slow flush from a stuck one (heartbeat_stalled after 30 s).
  *
  * Usage: storage_main [-n N] [-t T_SECONDS] /var/lib/plantpi /run/plantpi/storage.sock */
-#define _DEFAULT_SOURCE   /* adjtimex() in <sys/timex.h> is a Linux extension */
-
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -49,9 +47,6 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/timex.h>
-#endif
 
 #include "gt_clock.h"
 #include "gt_log.h"
@@ -59,21 +54,12 @@
 #include "listen_sock.h"
 #include "parse_num.h"
 #include "storage.h"
+#include "storage_clock_wait.h"
 #include "storage_pending.h"
 #include "storage_run_log.h"
 #include "storage_server.h"
 
 #define LISTEN_BACKLOG 4
-
-/* 2026-10-01 00:00 UTC: no correct clock can read earlier than the start
- * of this project, so an earlier reading means the Pi booted with no
- * network time and no RTC (DESIGN.md: "a timestamp earlier than the build
- * date"). */
-#define EARLIEST_VALID_S 1790812800
-
-/* How long an empty log waits for the clock before the first segment is
- * named (wait_for_clock_if_empty, PF-20). */
-#define CLOCK_WAIT_MAX_S 120
 
 /* The largest -t: a day. Longer would only hold records in memory past
  * DESIGN.md's commit-latency target for no gain. */
@@ -95,101 +81,6 @@ static void log_line(void *log_ctx, gt_log_level level, const char *event, const
     if (gt_log_format(line, sizeof line, &entry) == GT_OK) {
         fprintf(stderr, "%s\n", line);
     }
-}
-
-/* Everything storage's heartbeat needs: the client, and the storage whose
- * stats give the beat's progress and stall_ms (storage is NULL until it
- * has been opened). */
-typedef struct {
-    gt_hb_client client;
-    gt_storage  *storage;
-} storage_heartbeat;
-
-/* Log what gt_hb_client_tick reported (heartbeat.h): a failed spell once,
- * with its errno, and the first good beat after it. */
-static void log_heartbeat_events(unsigned events, const gt_hb_client *client)
-{
-    if (events & GT_HB_EV_SEND_ERROR) {
-        char fields[32];
-        snprintf(fields, sizeof fields, "errno=%d", client->last_errno);
-        log_line(NULL, GT_LOG_WARN, "heartbeat_send_error", fields);
-    }
-    if (events & GT_HB_EV_RECONNECT) {
-        log_line(NULL, GT_LOG_INFO, "heartbeat_reconnect", NULL);
-    }
-}
-
-/* Beat if one is due. progress is the records committed so far; stall_ms
- * is how long the flush thread has gone without finishing a pass (0
- * before storage is open or before its first pass). Also the rx loop's
- * per-pass hook (gt_storage_serve_with_pass), so it runs on the rx thread. */
-static void beat_on_pass(void *pass_ctx, uint64_t now_ms)
-{
-    storage_heartbeat *heartbeat = pass_ctx;
-    uint32_t progress = 0;
-    uint32_t stall_ms = 0;
-    gt_storage_stats stats;
-    if (heartbeat->storage != NULL && gt_storage_read_stats(heartbeat->storage, &stats) == GT_OK) {
-        progress = (uint32_t)stats.committed_records;   /* low 32 bits: logs only */
-        if (stats.last_flush_pass_ms != 0 && now_ms > stats.last_flush_pass_ms) {
-            uint64_t stalled_for_ms = now_ms - stats.last_flush_pass_ms;
-            stall_ms = stalled_for_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)stalled_for_ms;
-        }
-    }
-    unsigned events = gt_hb_client_tick(&heartbeat->client, now_ms, progress, stall_ms);
-    log_heartbeat_events(events, &heartbeat->client);
-}
-
-/* 1 if the wall clock can be trusted for rollover and retention: the
- * kernel says NTP has synced it (adjtimex returns TIME_ERROR while it
- * hasn't), and it is not earlier than this project. adjtimex is Linux
- * only; elsewhere only the date check is made. */
-static int clock_synced(void)
-{
-    if (gt_wall_us() / 1000000u < EARLIEST_VALID_S) {
-        return 0;
-    }
-#ifdef __linux__
-    struct timex clock_state;
-    memset(&clock_state, 0, sizeof clock_state);   /* modes = 0: only read */
-    int state = adjtimex(&clock_state);
-    if (state == -1 || state == TIME_ERROR) {
-        return 0;
-    }
-#endif
-    return 1;
-}
-
-/* On an empty log, wait up to CLOCK_WAIT_MAX_S for the clock before open
- * names the first segment, so a Pi that booted without network time
- * doesn't start log-19700101.bin (PF-20). A log that already holds a
- * segment needs no wait: open reuses the newest, and rollover is skipped
- * while the clock is unsynced. The hub's 1024-record queue (about 17 min
- * at 1 Hz) holds readings meanwhile. If the clock is still unsynced at the
- * end, open goes ahead with the time it has (logged at WARN). Signals are
- * not installed yet, so a SIGTERM here simply ends the process. It beats
- * once a second while it waits, so a supervisor doesn't take a 120 s
- * clock wait for a hang. */
-static void wait_for_clock_if_empty(const char *log_dir, storage_heartbeat *heartbeat)
-{
-    int empty = 0;
-    if (gt_storage_log_empty(log_dir, &empty) != GT_OK || !empty || clock_synced()) {
-        return;
-    }
-    char fields[48];
-    snprintf(fields, sizeof fields, "max_s=%d", CLOCK_WAIT_MAX_S);
-    log_line(NULL, GT_LOG_WARN, "clock_wait", fields);
-    const struct timespec one_second = { 1, 0 };
-    int waited_s = 0;
-    /* invariant: the clock was unsynced at every one of the waited_s checks */
-    while (waited_s < CLOCK_WAIT_MAX_S && !clock_synced()) {
-        nanosleep(&one_second, NULL);
-        waited_s++;
-        beat_on_pass(heartbeat, gt_monotonic_us() / 1000u);
-    }
-    int synced = clock_synced();
-    snprintf(fields, sizeof fields, "waited_s=%d synced=%d", waited_s, synced);
-    log_line(NULL, synced ? GT_LOG_INFO : GT_LOG_WARN, "clock_wait_done", fields);
 }
 
 /* Read the optional "-n N" and "-t T_SECONDS" pairs at the front of argv,
@@ -241,7 +132,7 @@ static void on_stop_signal(int signum)
  * gt_flusher as `arg`. */
 static void *flusher_thread(void *arg)
 {
-    gt_flusher_run(arg, &stop_requested, clock_synced);
+    gt_flusher_run(arg, &stop_requested, gt_storage_clock_synced);
     return NULL;
 }
 
@@ -295,13 +186,13 @@ static void report_lock_error(const char *sock_path, int already_running)
  * range-checked by the caller, so set_batch can't fail (PF-11). Returns
  * NULL on failure, already reported. */
 static gt_storage *open_storage(const char *log_dir, unsigned long batch_records,
-                                unsigned long batch_age_s, storage_heartbeat *heartbeat)
+                                unsigned long batch_age_s, gt_storage_heartbeat *heartbeat)
 {
     if (mkdir(log_dir, 0755) != 0 && errno != EEXIST) {
         fprintf(stderr, "storage_main: %s: %s\n", log_dir, strerror(errno));
         return NULL;
     }
-    wait_for_clock_if_empty(log_dir, heartbeat);
+    gt_storage_wait_for_clock(log_dir, heartbeat);
     gt_storage *storage = NULL;
     gt_storage_open_info info;
     gt_status status = gt_storage_open(log_dir, gt_wall_us(), &storage, &info);
@@ -334,11 +225,11 @@ static int run_storage(const char *log_dir, const char *sock_path,
      * GT_SUP_SOCK. The first beat goes out now, before recovery and any
      * clock wait, so a new storage is never mistaken for a hung one. A
      * failed open only costs the beats, never storage. */
-    storage_heartbeat heartbeat = { .storage = NULL };
+    gt_storage_heartbeat heartbeat = { .storage = NULL, .log = log_line };
     if (gt_hb_client_open(&heartbeat.client, GT_CHILD_STORAGE, getenv(GT_HB_SOCK_ENV)) != GT_OK) {
         log_line(NULL, GT_LOG_WARN, "heartbeat_open_error", NULL);
     }
-    beat_on_pass(&heartbeat, gt_monotonic_us() / 1000u);
+    gt_storage_beat_on_pass(&heartbeat, gt_monotonic_ms());
 
     /* 2. Open storage; recovery runs here. */
     gt_storage *storage = open_storage(log_dir, batch_records, batch_age_s, &heartbeat);
@@ -373,7 +264,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
     }
     if (flusher_running
         && gt_storage_serve_with_pass(storage, listen_fd, stop_pipe[0], log_line, NULL,
-                                      beat_on_pass, &heartbeat) != GT_OK) {
+                                      gt_storage_beat_on_pass, &heartbeat) != GT_OK) {
         log_line(NULL, GT_LOG_ERROR, "rx_loop_error", NULL);
     }
 
