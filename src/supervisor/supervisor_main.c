@@ -47,9 +47,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <time.h>
 #include <unistd.h>
 
+#include "gt_clock.h"
 #include "gt_log.h"
 #include "heartbeat.h"
 #include "listen_sock.h"
@@ -73,27 +73,11 @@
 static int child_exit_write_fd = -1;
 static int stop_write_fd = -1;
 
-/* Wall-clock time in us since the epoch, for log lines. */
-static uint64_t wall_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-}
-
-/* Monotonic time in ms, for every supervisor timer. */
-static uint64_t mono_ms(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
-}
-
 /* One gt_log_format line on stderr, component "supervisor". */
 static void log_line(gt_log_level level, const char *event, const char *fields)
 {
     char line[GT_LOG_LINE_MAX];
-    gt_log_entry entry = { .timestamp_us = wall_us(), .level = level, .component = "supervisor",
+    gt_log_entry entry = { .timestamp_us = gt_wall_us(), .level = level, .component = "supervisor",
                            .event = event, .fields = fields };
     if (gt_log_format(line, sizeof line, &entry) == GT_OK) {
         fprintf(stderr, "%s\n", line);
@@ -422,7 +406,7 @@ static void supervise(const supervisor_options *options, const child_paths *path
             }
             gt_sup_begin_shutdown(&supervisor);
         }
-        uint64_t now_ms = mono_ms();
+        uint64_t now_ms = gt_monotonic_ms();
         take_beats(sup_fd, &supervisor, now_ms);
         size_t event_count = gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX);
         log_events(events, event_count);
