@@ -1,0 +1,51 @@
+#ifndef SUPERVISOR_OPTIONS_H
+#define SUPERVISOR_OPTIONS_H
+
+/* supervisor_options: what supervisor_main reads from its command line,
+ * and every path it builds from that for its children (Mechanism E).
+ * Kept out of supervisor_main.c so it can be unit tested: no sockets, no
+ * processes, just strings.
+ *
+ * Usage being parsed: [-i /dev/i2c-1] [-x light|soil]... BIN_DIR LOG_DIR RUN_DIR */
+
+/* Room for one built path ("/run/plantpi/storage.sock" ...), including its
+ * ending '\0'. Socket paths must also fit in 108 bytes; bind() and the
+ * children check that themselves. */
+#define GT_SUP_PATH_MAX 256
+
+/* The command-line choices. The strings point into argv (getopt's optarg
+ * is a pointer into argv, not a copy), so argv must outlive this. */
+typedef struct {
+    const char *i2c_dev;      /* -i, default /dev/i2c-1 */
+    int         skip_light;   /* -x light: 1 = don't start light_sensor */
+    int         skip_soil;    /* -x soil:  1 = don't start soil_sensor */
+    const char *bin_dir;      /* where the child programs are */
+    const char *log_dir;      /* storage's log directory */
+    const char *run_dir;      /* where the sockets go */
+} gt_sup_options;
+
+/* Every path and program name the children need, built once from the
+ * three directories so the socket paths can't disagree. Each is a fixed
+ * char array (not a pointer), so the struct owns its text. */
+typedef struct {
+    char sup_sock[GT_SUP_PATH_MAX];          /* <run>/sup.sock */
+    char storage_sock[GT_SUP_PATH_MAX];      /* <run>/storage.sock */
+    char hub_sock[GT_SUP_PATH_MAX];          /* <run>/hub.sock */
+    char storage_program[GT_SUP_PATH_MAX];   /* <bin>/storage_main */
+    char hub_program[GT_SUP_PATH_MAX];       /* <bin>/hub_main */
+    char light_program[GT_SUP_PATH_MAX];     /* <bin>/light_sensor */
+    char soil_program[GT_SUP_PATH_MAX];      /* <bin>/soil_sensor */
+} gt_sup_paths;
+
+/* Read the command line into *options. Resets getopt's position (optind)
+ * first, so it can be called more than once (the tests do). getopt may
+ * reorder argv. Returns 1 if the options make sense, 0 if not (unknown
+ * option, -x with anything but light or soil, or not exactly three
+ * directories). */
+int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options);
+
+/* Fill every path in *paths from options' three directories. Returns 1 if
+ * all of them fit in GT_SUP_PATH_MAX, 0 if any directory name is too long. */
+int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths);
+
+#endif

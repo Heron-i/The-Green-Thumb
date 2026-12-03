@@ -1,0 +1,63 @@
+/* supervisor_options: the supervisor's command line and the paths built
+ * from it (see supervisor_options.h).
+ *
+ * Purpose: everything supervisor_main needs to know before it touches a
+ * socket or starts a child, kept apart so it can be tested without either.
+ * Every path is built here once, so the socket paths the children are
+ * given can't disagree with each other. */
+#include "supervisor_options.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+/* optind is getopt's global "next argv index"; 1 restarts it at argv[1].
+ * optarg is getopt's global pointer to the current option's value. */
+int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
+{
+    memset(options, 0, sizeof *options);
+    options->i2c_dev = "/dev/i2c-1";
+    optind = 1;
+
+    int option;
+    /* Invariant: every option before optind has been applied. */
+    while ((option = getopt(argc, argv, "i:x:")) != -1) {
+        if (option == 'i') {
+            options->i2c_dev = optarg;
+        } else if (option == 'x' && strcmp(optarg, "light") == 0) {
+            options->skip_light = 1;
+        } else if (option == 'x' && strcmp(optarg, "soil") == 0) {
+            options->skip_soil = 1;
+        } else {
+            return 0;
+        }
+    }
+    if (argc - optind != 3) {
+        return 0;
+    }
+    options->bin_dir = argv[optind];
+    options->log_dir = argv[optind + 1];
+    options->run_dir = argv[optind + 2];
+    return 1;
+}
+
+/* Build "<dir>/<name>" into `out`. snprintf returns the length the whole
+ * text would have had, so a result of GT_SUP_PATH_MAX or more means it was
+ * cut short. Returns 1 if it fit. */
+static int join_path(char out[GT_SUP_PATH_MAX], const char *dir, const char *name)
+{
+    int length = snprintf(out, GT_SUP_PATH_MAX, "%s/%s", dir, name);
+    return length > 0 && length < GT_SUP_PATH_MAX;
+}
+
+/* `&&` stops at the first path that doesn't fit. */
+int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths)
+{
+    return join_path(paths->sup_sock, options->run_dir, "sup.sock")
+        && join_path(paths->storage_sock, options->run_dir, "storage.sock")
+        && join_path(paths->hub_sock, options->run_dir, "hub.sock")
+        && join_path(paths->storage_program, options->bin_dir, "storage_main")
+        && join_path(paths->hub_program, options->bin_dir, "hub_main")
+        && join_path(paths->light_program, options->bin_dir, "light_sensor")
+        && join_path(paths->soil_program, options->bin_dir, "soil_sensor");
+}
