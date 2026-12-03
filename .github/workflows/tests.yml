@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   test:
@@ -21,7 +22,17 @@ jobs:
           persist-credentials: false
 
       - name: Run tests
-        run: make test
+        run: make test EXTRA_CFLAGS=--coverage
+
+      - name: Generate coverage report
+        run: pipx run gcovr --root . --filter src/ --filter include/ --lcov build/coverage.info
+
+      - name: Upload coverage to Qlty
+        if: github.event.pull_request.head.repo.fork != true
+        uses: qltysh/qlty-action/coverage@v2
+        with:
+          oidc: true
+          files: build/coverage.info
 
   asan:
     name: ASan + UBSan
