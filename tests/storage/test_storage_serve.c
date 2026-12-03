@@ -14,7 +14,7 @@
  * tests/fake_file.h: only the socket is real. Each test uses its own
  * mkdtemp directory under /tmp and removes it after. Waits are bounded by
  * poll() timeouts, so a broken loop is a FAIL line, not a hang. Run under
- * make test / asan / memcheck. Implements SSV-01 through SSV-08.
+ * make test / asan / memcheck. Implements SSV-01 through SSV-09.
  *
  * Note: macOS does not support SOCK_SEQPACKET for AF_UNIX, so these run on
  * Linux (WSL and the Pi) only, like test_listen_bind.c. */
@@ -105,9 +105,10 @@ static void *serve_thread(void *arg)
         running->result = gt_storage_serve(running->storage, running->listen_fd,
                                            running->stop_pipe[0], record_log, &book);
     } else {
+        gt_storage_serve_hooks hooks = { record_log, &book, running->on_pass,
+                                         running->pass_ctx };
         running->result = gt_storage_serve_with_pass(running->storage, running->listen_fd,
-                                                     running->stop_pipe[0], record_log, &book,
-                                                     running->on_pass, running->pass_ctx);
+                                                     running->stop_pipe[0], &hooks);
     }
     return NULL;
 }
@@ -414,6 +415,25 @@ static void test_ssv08_on_pass_with_no_hub(void)
     remove_server(&running);
 }
 
+/* ---- SSV-09: NULL hooks are rejected ----
+ * gt_storage_serve_with_pass takes its callbacks as one hooks struct. A
+ * NULL hooks pointer, or hooks without a log, is refused before the loop
+ * starts, like SSV-07's NULL log. The fds are never used, so 3 and 4 are
+ * placeholders. */
+static void test_ssv09_null_hooks(void)
+{
+    gt_storage *storage = NULL;
+    const gt_file_ops *ops = fake_fs_ops(&fs);
+    gt_storage_open_args args = { .ops = ops, .ctx = &fs, .now_us = TODAY_US,
+                                  .pending_capacity = TEST_CAPACITY };
+    CHECK_EQ(gt_storage_open_ops(&args, &storage, NULL), GT_OK);
+
+    gt_storage_serve_hooks no_log = { NULL, &book, NULL, NULL };
+    CHECK_EQ(gt_storage_serve_with_pass(storage, 3, 4, NULL), GT_ERR_INVAL);
+    CHECK_EQ(gt_storage_serve_with_pass(storage, 3, 4, &no_log), GT_ERR_INVAL);
+    gt_storage_close(storage);
+}
+
 static const test_case_t tests[] = {
     {"SSV-01", "a new hub is sent seq_resume", test_ssv01_resume_on_connect},
     {"SSV-02", "frames are stored, even at stop", test_ssv02_frames_stored_at_stop},
@@ -423,6 +443,7 @@ static const test_case_t tests[] = {
     {"SSV-06", "stop with no hub returns", test_ssv06_stop_with_no_hub},
     {"SSV-07", "bad arguments are rejected", test_ssv07_bad_args},
     {"SSV-08", "on_pass runs with no hub connected", test_ssv08_on_pass_with_no_hub},
+    {"SSV-09", "NULL hooks are rejected", test_ssv09_null_hooks},
 };
 
 int main(void)

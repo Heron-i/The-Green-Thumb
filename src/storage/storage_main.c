@@ -227,9 +227,9 @@ static int run_storage(const char *log_dir, const char *sock_path,
     if (!flusher_running) {
         log_line(NULL, GT_LOG_ERROR, "flusher_start_error", NULL);
     }
+    gt_storage_serve_hooks hooks = { log_line, NULL, gt_storage_beat_on_pass, &heartbeat };
     if (flusher_running
-        && gt_storage_serve_with_pass(storage, listen_fd, stop_pipe[0], log_line, NULL,
-                                      gt_storage_beat_on_pass, &heartbeat) != GT_OK) {
+        && gt_storage_serve_with_pass(storage, listen_fd, stop_pipe[0], &hooks) != GT_OK) {
         log_line(NULL, GT_LOG_ERROR, "rx_loop_error", NULL);
     }
 

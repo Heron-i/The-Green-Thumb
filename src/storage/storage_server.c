@@ -161,16 +161,18 @@ static int drain_on_stop(gt_storage *storage, int conn_fd, gt_storage_log_fn log
 gt_status gt_storage_serve(gt_storage *storage, int listen_fd, int stop_fd,
                            gt_storage_log_fn log, void *log_ctx)
 {
-    return gt_storage_serve_with_pass(storage, listen_fd, stop_fd, log, log_ctx, NULL, NULL);
+    gt_storage_serve_hooks hooks = { log, log_ctx, NULL, NULL };
+    return gt_storage_serve_with_pass(storage, listen_fd, stop_fd, &hooks);
 }
 
-/* Act on one poll() round: waits[0] is the listener, waits[1] the stop
+/* Act on one poll() round: waits[0] is the listener (its .fd is the
+ * listening socket, so it isn't passed separately), waits[1] the stop
  * pipe, waits[2] the hub's connection. conn_fd is an int * (a pointer to
  * the caller's variable) because a dropped or newly accepted hub changes
  * which connection the loop uses. Returns 1 if the stop pipe fired (the
  * hub's waiting frames are already drained), else 0. */
-static int handle_ready(gt_storage *storage, int listen_fd, const struct pollfd waits[3],
-                        int *conn_fd, gt_storage_log_fn log, void *log_ctx)
+static int handle_ready(gt_storage *storage, const struct pollfd waits[3], int *conn_fd,
+                        gt_storage_log_fn log, void *log_ctx)
 {
     /* Frames before connects, as in hub_listen: a new entry's revents
      * is never read in the round it was added. */
@@ -179,7 +181,7 @@ static int handle_ready(gt_storage *storage, int listen_fd, const struct pollfd 
         *conn_fd = drop_hub(*conn_fd, log, log_ctx);
     }
     if (waits[0].revents & POLLIN) {
-        *conn_fd = accept_hub(storage, listen_fd, *conn_fd, log, log_ctx);
+        *conn_fd = accept_hub(storage, waits[0].fd, *conn_fd, log, log_ctx);
     }
     if (waits[1].revents & POLLIN) {
         *conn_fd = drain_on_stop(storage, *conn_fd, log, log_ctx);
@@ -192,10 +194,10 @@ static int handle_ready(gt_storage *storage, int listen_fd, const struct pollfd 
  * GT_STORAGE_POLL_MS, so every pass ends within a second and on_pass (the
  * heartbeat) runs even when the hub sends nothing. */
 gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int stop_fd,
-                                     gt_storage_log_fn log, void *log_ctx,
-                                     gt_storage_pass_fn on_pass, void *pass_ctx)
+                                     const gt_storage_serve_hooks *hooks)
 {
-    if (storage == NULL || log == NULL || listen_fd < 0 || stop_fd < 0) {
+    if (storage == NULL || hooks == NULL || hooks->log == NULL || listen_fd < 0
+        || stop_fd < 0) {
         return GT_ERR_INVAL;
     }
     int conn_fd = -1;
@@ -215,11 +217,12 @@ gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int sto
             status = GT_ERR_IO;
             break;
         }
-        if (handle_ready(storage, listen_fd, waits, &conn_fd, log, log_ctx)) {
+        if (handle_ready(storage, waits, &conn_fd, hooks->log, hooks->log_ctx)) {
             break;   /* stop pipe fired */
         }
-        if (on_pass != NULL) {
-            on_pass(pass_ctx, gt_monotonic_ms());   /* e.g. storage_main's heartbeat */
+        if (hooks->on_pass != NULL) {
+            /* e.g. storage_main's heartbeat */
+            hooks->on_pass(hooks->pass_ctx, gt_monotonic_ms());
         }
     }
     if (conn_fd >= 0) {

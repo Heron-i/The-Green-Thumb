@@ -79,12 +79,22 @@ gt_status gt_storage_serve(gt_storage *storage, int listen_fd, int stop_fd,
  * a flush thread stuck in fsync() can't stop it. */
 typedef void (*gt_storage_pass_fn)(void *pass_ctx, uint64_t now_ms);
 
-/* gt_storage_serve, plus on_pass(pass_ctx, now_ms) at the end of every
- * pass. on_pass may be NULL (then it is exactly gt_storage_serve, which
- * calls this). Same returns as gt_storage_serve. */
+/* The callbacks the rx loop calls, each with the context pointer it is
+ * given back. A struct groups related values under one name, so the four
+ * travel to gt_storage_serve_with_pass as one pointer. */
+typedef struct {
+    gt_storage_log_fn  log;       /* required */
+    void              *log_ctx;
+    gt_storage_pass_fn on_pass;   /* NULL: no per-pass hook */
+    void              *pass_ctx;
+} gt_storage_serve_hooks;
+
+/* gt_storage_serve, plus hooks->on_pass(hooks->pass_ctx, now_ms) at the
+ * end of every pass. on_pass may be NULL (then it is exactly
+ * gt_storage_serve, which calls this). Same returns as gt_storage_serve,
+ * plus GT_ERR_INVAL for NULL hooks or NULL hooks->log. */
 gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int stop_fd,
-                                     gt_storage_log_fn log, void *log_ctx,
-                                     gt_storage_pass_fn on_pass, void *pass_ctx);
+                                     const gt_storage_serve_hooks *hooks);
 
 /* The flush thread's state. */
 typedef struct {
