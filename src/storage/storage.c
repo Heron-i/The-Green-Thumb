@@ -8,8 +8,11 @@
  * through storage_internal.h:
  *   - storage_state.c:   the "flush is due" wait, settings and stats;
  *   - storage_segment.c: segment names and the sorted segment listing;
- *   - storage_open.c:    open (marker, recovery, active segment) and close;
- *   - storage_flush.c:   flush, rollover + retention, and shutdown. */
+ *   - storage_alloc.c:   allocate, free and close;
+ *   - storage_open.c:    open (marker, recovery, choosing the segment);
+ *   - storage_active.c:  opening or creating the active segment;
+ *   - storage_flush.c:   flush and shutdown;
+ *   - storage_rollover.c: daily rollover and retention. */
 #include "storage_internal.h"
 
 #include "storage_seq.h"

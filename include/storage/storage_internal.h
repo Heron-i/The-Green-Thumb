@@ -3,10 +3,12 @@
 
 /* Storage's private parts, shared by the files that make up the storage
  * object: storage.c (append, rx), storage_state.c (waits, settings,
- * stats), storage_open.c (open, close), storage_flush.c (flush, rollover,
- * shutdown) and storage_segment.c (segment names). Only those files include this header; everything else
- * sees gt_storage only as the opaque type in storage.h, so it can't
- * reach into the struct. */
+ * stats), storage_alloc.c (allocate, free, close), storage_open.c
+ * (open), storage_active.c (the active segment), storage_flush.c (flush,
+ * shutdown), storage_rollover.c (rollover, retention) and
+ * storage_segment.c (segment names). Only those files include this
+ * header; everything else sees gt_storage only as the opaque type in
+ * storage.h, so it can't reach into the struct. */
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -78,10 +80,26 @@ struct gt_storage {
  * 50 or 0 (storage.c). Append and flush both use it. */
 unsigned  gt_storage_backlog_level(size_t pending, size_t capacity);
 
+/* Make the storage object, before open touches any file (storage_alloc.c).
+ * pending_capacity 0 means GT_PENDING_MAX_RECORDS. From here on storage
+ * owns ctx: on GT_ERR_NOMEM it has already been destroyed. */
+gt_status gt_storage_alloc(const gt_file_ops *ops, void *ctx, size_t pending_capacity,
+                           gt_storage **storage_out);
+
+/* Close the active segment, free everything and destroy ctx: the one
+ * clean-up path for both close and a failed open (storage_alloc.c). */
+void      gt_storage_free(gt_storage *storage);
+
 /* Create segment `name` durably, header + fsync + fsync_dir
- * (storage_open.c). Open uses it for a new active segment and rollover
- * for the next day's. */
+ * (storage_active.c). Open uses it for a new active segment and rollover
+ * for the next day's. On failure no handle is left open. */
 gt_status gt_storage_create_segment(const gt_file_ops *ops, void *ctx, const char *name,
                                     uint64_t now_us, int *handle_out);
+
+/* Steps 4 and 5 of open: make `name` the active segment, creating it if
+ * `create` is 1 (storage_active.c). Sets handle, active_name and
+ * committed_offset. GT_ERR_IO on failure, with storage unchanged. */
+gt_status gt_storage_open_active(gt_storage *storage, const char *name, int create,
+                                 uint64_t now_us);
 
 #endif
