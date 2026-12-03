@@ -42,6 +42,63 @@ void gt_sup_send_sigkill(gt_supervisor *supervisor, gt_sup_child *child, uint64_
     child->next_unkillable_report_ms = now_ms + GT_SUP_UNKILLABLE_REPORT_MS;
 }
 
+/* A running child's watch says it is hung (TIMEOUT or STALLED): SIGKILL it
+ * once and add the event that says why. A TIMEOUT event carries the last
+ * progress count; a STALLED one carries how long it has been stalled. The
+ * caller has checked there is one free slot. */
+static void kill_hung_child(gt_supervisor *supervisor, gt_sup_child *child, uint8_t child_id,
+                            gt_sup_verdict verdict, uint64_t now_ms, gt_sup_event events[],
+                            size_t *event_count)
+{
+    gt_sup_send_sigkill(supervisor, child, now_ms);
+
+    gt_sup_event_kind hang_kind =
+        verdict == GT_SUP_TIMEOUT ? GT_SUP_EV_TIMEOUT : GT_SUP_EV_STALLED;
+    gt_sup_event *hang_event = gt_sup_next_event(events, event_count, hang_kind, child_id);
+    hang_event->pid = child->watch.pid;
+    hang_event->value = verdict == GT_SUP_TIMEOUT ? child->watch.progress
+                                                  : child->watch.stall_ms;
+}
+
+/* A healthy child that has beaten and stayed up for
+ * GT_SUP_HEALTHY_RESET_MS has ended its run of failures: the count goes
+ * back to 0, so its next crash restarts with the shortest backoff. */
+static void reset_failures_if_healthy(gt_sup_child *child, uint64_t now_ms)
+{
+    uint64_t run_length_ms = gt_sup_elapsed_ms(now_ms, child->last_fork_ms);
+    if (child->failures > 0 && child->watch.has_beaten
+        && run_length_ms >= GT_SUP_HEALTHY_RESET_MS) {
+        child->failures = 0;
+    }
+}
+
+/* One running child's health check: already killed, hung, or healthy (see
+ * gt_sup_check_health below). When the events array is full, a child that
+ * needs an event is left alone until the next pass. */
+static void check_child(gt_supervisor *supervisor, gt_sup_child *child, uint8_t child_id,
+                        uint64_t now_ms, gt_sup_event events[], size_t event_capacity,
+                        size_t *event_count)
+{
+    int has_free_slot = *event_count < event_capacity;
+
+    if (child->kill_sent) {
+        if (has_free_slot) {
+            gt_sup_report_unkillable(child, child_id, now_ms, events, event_count);
+        }
+        return;
+    }
+
+    gt_sup_verdict verdict = gt_sup_watch_check(&child->watch, now_ms);
+    if (verdict == GT_SUP_TIMEOUT || verdict == GT_SUP_STALLED) {
+        if (has_free_slot) {
+            kill_hung_child(supervisor, child, child_id, verdict, now_ms, events, event_count);
+        }
+        return;
+    }
+
+    reset_failures_if_healthy(child, now_ms);
+}
+
 /* Phase 2 (supervisor_internal.h): look at every running child once.
  *   - Already SIGKILLed and not yet reaped: report UNKILLABLE every
  *     GT_SUP_UNKILLABLE_REPORT_MS, and never kill it twice.
@@ -59,34 +116,6 @@ void gt_sup_check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_even
         if (child->argv == NULL || child->watch.pid == 0) {
             continue;   /* not registered, or not running */
         }
-
-        if (child->kill_sent) {
-            if (*event_count < event_capacity) {
-                gt_sup_report_unkillable(child, child_id, now_ms, events, event_count);
-            }
-            continue;
-        }
-
-        gt_sup_verdict verdict = gt_sup_watch_check(&child->watch, now_ms);
-        if (verdict == GT_SUP_TIMEOUT || verdict == GT_SUP_STALLED) {
-            if (*event_count == event_capacity) {
-                continue;
-            }
-            gt_sup_send_sigkill(supervisor, child, now_ms);
-
-            gt_sup_event_kind hang_kind =
-                verdict == GT_SUP_TIMEOUT ? GT_SUP_EV_TIMEOUT : GT_SUP_EV_STALLED;
-            gt_sup_event *hang_event = gt_sup_next_event(events, event_count, hang_kind, child_id);
-            hang_event->pid = child->watch.pid;
-            hang_event->value = verdict == GT_SUP_TIMEOUT ? child->watch.progress
-                                                          : child->watch.stall_ms;
-            continue;
-        }
-
-        uint64_t run_length_ms = gt_sup_elapsed_ms(now_ms, child->last_fork_ms);
-        if (child->failures > 0 && child->watch.has_beaten
-            && run_length_ms >= GT_SUP_HEALTHY_RESET_MS) {
-            child->failures = 0;
-        }
+        check_child(supervisor, child, child_id, now_ms, events, event_capacity, event_count);
     }
 }
