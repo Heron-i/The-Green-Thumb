@@ -9,9 +9,9 @@
  * that release is safe however far start-up got. Each test makes its own
  * directory with mkdtemp under /tmp (Windows-mounted drives in WSL2 can't
  * hold sockets). Run under make test / asan / memcheck.
- * Implements SST-01 through SST-06.
+ * Implements SUS-01 through SUS-06.
  *
- * SST-04 prints "can't lock" to stderr; that output is expected.
+ * SUS-04 prints "can't lock" to stderr; that output is expected.
  *
  * What these tests cannot prove: "already running" against a second
  * supervisor (an fcntl lock belongs to the whole process, so it takes a
@@ -30,7 +30,7 @@
 
 /* One test's directory and the sup.sock path inside it. */
 typedef struct {
-    char dir[32];    /* "/tmp/gt-sst-XXXXXX", the X's filled in by mkdtemp */
+    char dir[32];    /* "/tmp/gt-sus-XXXXXX", the X's filled in by mkdtemp */
     char sock_path[64];
     char lock_path[72];   /* sock_path plus ".lock" */
 } startup_fixture;
@@ -38,7 +38,7 @@ typedef struct {
 /* Make a fresh directory and the paths in it. Returns 1 on success. */
 static int fixture_open(startup_fixture *fixture)
 {
-    strcpy(fixture->dir, "/tmp/gt-sst-XXXXXX");
+    strcpy(fixture->dir, "/tmp/gt-sus-XXXXXX");
     if (mkdtemp(fixture->dir) == NULL) {
         return 0;
     }
@@ -75,8 +75,8 @@ static int nonblocking_cloexec(int fd)
         && descriptor_flags >= 0 && (descriptor_flags & FD_CLOEXEC) != 0;
 }
 
-/* ---- SST-01: every wake pipe end is non-blocking, cloexec ---- */
-static void test_sst01_wake_pipe_flags(void)
+/* ---- SUS-01: every wake pipe end is non-blocking, cloexec ---- */
+static void test_sus01_wake_pipe_flags(void)
 {
     gt_sup_start_up_fds fds;
     fds_reset(&fds);
@@ -87,13 +87,13 @@ static void test_sst01_wake_pipe_flags(void)
         CHECK(nonblocking_cloexec(fds.child_exit_pipe[end_index]));
         CHECK(nonblocking_cloexec(fds.stop_pipe[end_index]));
     }
-    gt_sup_release_start_up("/tmp/gt-sst-unused.sock", &fds);   /* sup_fd -1: path untouched */
+    gt_sup_release_start_up("/tmp/gt-sus-unused.sock", &fds);   /* sup_fd -1: path untouched */
 }
 
-/* ---- SST-02: drain empties a pipe holding many bytes ----
+/* ---- SUS-02: drain empties a pipe holding many bytes ----
  * 100 bytes is more than one 64-byte read, so drain must loop. Afterwards
  * a read finds nothing and, non-blocking, returns -1 instead of waiting. */
-static void test_sst02_drain_empties(void)
+static void test_sus02_drain_empties(void)
 {
     gt_sup_start_up_fds fds;
     fds_reset(&fds);
@@ -106,14 +106,14 @@ static void test_sst02_drain_empties(void)
     gt_sup_drain_wake_pipe(fds.child_exit_pipe[0]);
     char leftover;
     CHECK_EQ(read(fds.child_exit_pipe[0], &leftover, 1), -1);
-    gt_sup_release_start_up("/tmp/gt-sst-unused.sock", &fds);
+    gt_sup_release_start_up("/tmp/gt-sus-unused.sock", &fds);
 }
 
-/* ---- SST-03: sup.sock replaces a leftover, sets GT_SUP_SOCK ----
+/* ---- SUS-03: sup.sock replaces a leftover, sets GT_SUP_SOCK ----
  * A plain file at sup.sock stands in for a dead supervisor's leftover.
  * `struct stat` is what stat() fills in about a path; S_ISSOCK asks
  * whether its st_mode says "socket". */
-static void test_sst03_sock_replaces_leftover(void)
+static void test_sus03_sock_replaces_leftover(void)
 {
     startup_fixture fixture;
     CHECK(fixture_open(&fixture));
@@ -138,21 +138,21 @@ static void test_sst03_sock_replaces_leftover(void)
     fixture_close(&fixture);
 }
 
-/* ---- SST-04: a failed lock returns 0 and opens nothing ----
+/* ---- SUS-04: a failed lock returns 0 and opens nothing ----
  * The directory doesn't exist, so the lock file can't be created. */
-static void test_sst04_lock_fails_cleanly(void)
+static void test_sus04_lock_fails_cleanly(void)
 {
     gt_sup_start_up_fds fds;
     fds_reset(&fds);
 
-    CHECK_EQ(gt_sup_take_lock("/tmp/gt-sst-no-such-dir/sup.sock", &fds), 0);
+    CHECK_EQ(gt_sup_take_lock("/tmp/gt-sus-no-such-dir/sup.sock", &fds), 0);
     CHECK_EQ(fds.lock_fd, -1);
 }
 
-/* ---- SST-05: release with nothing open touches nothing ----
+/* ---- SUS-05: release with nothing open touches nothing ----
  * A file at sup.sock stands in for another supervisor's socket: with
  * sup_fd still -1 this process never bound it, so it must stay. */
-static void test_sst05_release_nothing_open(void)
+static void test_sus05_release_nothing_open(void)
 {
     startup_fixture fixture;
     CHECK(fixture_open(&fixture));
@@ -169,11 +169,11 @@ static void test_sst05_release_nothing_open(void)
     fixture_close(&fixture);
 }
 
-/* ---- SST-06: release after full start-up closes all ----
+/* ---- SUS-06: release after full start-up closes all ----
  * The descriptor numbers are copied before release; fcntl F_GETFD on a
  * closed one returns -1. Nothing is opened in between, so none of the
  * numbers can have been handed out again. */
-static void test_sst06_release_closes_all(void)
+static void test_sus06_release_closes_all(void)
 {
     startup_fixture fixture;
     CHECK(fixture_open(&fixture));
@@ -195,12 +195,12 @@ static void test_sst06_release_closes_all(void)
 }
 
 static const test_case_t tests[] = {
-    { "SST-01", "every wake pipe end is non-blocking, cloexec", test_sst01_wake_pipe_flags },
-    { "SST-02", "drain empties a pipe holding many bytes", test_sst02_drain_empties },
-    { "SST-03", "sup.sock replaces leftover, sets GT_SUP_SOCK", test_sst03_sock_replaces_leftover },
-    { "SST-04", "a failed lock returns 0 and opens nothing", test_sst04_lock_fails_cleanly },
-    { "SST-05", "release with nothing open touches nothing", test_sst05_release_nothing_open },
-    { "SST-06", "release after full start-up closes all", test_sst06_release_closes_all },
+    { "SUS-01", "every wake pipe end is non-blocking, cloexec", test_sus01_wake_pipe_flags },
+    { "SUS-02", "drain empties a pipe holding many bytes", test_sus02_drain_empties },
+    { "SUS-03", "sup.sock replaces leftover, sets GT_SUP_SOCK", test_sus03_sock_replaces_leftover },
+    { "SUS-04", "a failed lock returns 0 and opens nothing", test_sus04_lock_fails_cleanly },
+    { "SUS-05", "release with nothing open touches nothing", test_sus05_release_nothing_open },
+    { "SUS-06", "release after full start-up closes all", test_sus06_release_closes_all },
 };
 
 int main(void) { return RUN_TESTS(tests); }

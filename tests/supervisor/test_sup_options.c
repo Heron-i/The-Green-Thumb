@@ -7,7 +7,7 @@
  * child path is built from the right directory, with a too-long directory
  * name refused rather than cut short. Pure strings: no sockets, no
  * processes. Run under make test / asan / memcheck.
- * Implements SOP-01 through SOP-07.
+ * Implements SUO-01 through SUO-07.
  *
  * Rejected cases may print getopt's own message to stderr; that output is
  * expected.
@@ -57,8 +57,8 @@ static int text_is(const char *text, const char *expected)
     return text != NULL && strcmp(text, expected) == 0;
 }
 
-/* ---- SOP-01: three directories alone give the defaults ---- */
-static void test_sop01_defaults(void)
+/* ---- SUO-01: three directories alone give the defaults ---- */
+static void test_suo01_defaults(void)
 {
     const char *const words[] = { "supervisor_main", "build", "/var/lib/plantpi",
                                   "/run/plantpi", NULL };
@@ -74,8 +74,8 @@ static void test_sop01_defaults(void)
     CHECK(text_is(options.run_dir, "/run/plantpi"));
 }
 
-/* ---- SOP-02: -i replaces the default I2C device ---- */
-static void test_sop02_i2c_device(void)
+/* ---- SUO-02: -i replaces the default I2C device ---- */
+static void test_suo02_i2c_device(void)
 {
     const char *const words[] = { "supervisor_main", "-i", "/dev/i2c-7", "build",
                                   "/var/lib/plantpi", "/run/plantpi", NULL };
@@ -87,9 +87,9 @@ static void test_sop02_i2c_device(void)
     CHECK(text_is(options.bin_dir, "build"));
 }
 
-/* ---- SOP-03: -x light / -x soil each skip only their child ----
+/* ---- SUO-03: -x light / -x soil each skip only their child ----
  * Parsed three times: each alone, then both together. */
-static void test_sop03_skip_children(void)
+static void test_suo03_skip_children(void)
 {
     const char *const light_words[] = { "supervisor_main", "-x", "light", "build",
                                         "/var/lib/plantpi", "/run/plantpi", NULL };
@@ -113,8 +113,8 @@ static void test_sop03_skip_children(void)
     CHECK_EQ(options.skip_soil, 1);
 }
 
-/* ---- SOP-04: a bad -x value or unknown option is rejected ---- */
-static void test_sop04_bad_option(void)
+/* ---- SUO-04: a bad -x value or unknown option is rejected ---- */
+static void test_suo04_bad_option(void)
 {
     const char *const bad_skip_words[] = { "supervisor_main", "-x", "hub", "build",
                                            "/var/lib/plantpi", "/run/plantpi", NULL };
@@ -127,8 +127,8 @@ static void test_sop04_bad_option(void)
     CHECK_EQ(parse_words(&args, unknown_words, &options), 0);
 }
 
-/* ---- SOP-05: not exactly three directories is rejected ---- */
-static void test_sop05_directory_count(void)
+/* ---- SUO-05: not exactly three directories is rejected ---- */
+static void test_suo05_directory_count(void)
 {
     const char *const two_words[] = { "supervisor_main", "build", "/var/lib/plantpi", NULL };
     const char *const four_words[] = { "supervisor_main", "build", "/var/lib/plantpi",
@@ -140,9 +140,9 @@ static void test_sop05_directory_count(void)
     CHECK_EQ(parse_words(&args, four_words, &options), 0);
 }
 
-/* ---- SOP-06: each path is built from the right directory ----
+/* ---- SUO-06: each path is built from the right directory ----
  * Sockets go in RUN_DIR, programs in BIN_DIR; LOG_DIR is used by none. */
-static void test_sop06_paths_built(void)
+static void test_suo06_paths_built(void)
 {
     const gt_sup_options options = { .i2c_dev = "/dev/i2c-1", .bin_dir = "build",
                                      .log_dir = "/var/lib/plantpi", .run_dir = "/run/plantpi" };
@@ -158,10 +158,10 @@ static void test_sop06_paths_built(void)
     CHECK(text_is(paths.soil_program, "build/soil_sensor"));
 }
 
-/* ---- SOP-07: a too-long directory name is refused ----
+/* ---- SUO-07: a too-long directory name is refused ----
  * A directory of GT_SUP_PATH_MAX 'a's can't fit with any name after it,
  * whether it is BIN_DIR or RUN_DIR. */
-static void test_sop07_directory_too_long(void)
+static void test_suo07_directory_too_long(void)
 {
     static char long_dir[GT_SUP_PATH_MAX + 1];   /* static: not on the stack */
     memset(long_dir, 'a', GT_SUP_PATH_MAX);
@@ -177,13 +177,13 @@ static void test_sop07_directory_too_long(void)
 }
 
 static const test_case_t tests[] = {
-    { "SOP-01", "three directories alone give the defaults", test_sop01_defaults },
-    { "SOP-02", "-i replaces the default I2C device", test_sop02_i2c_device },
-    { "SOP-03", "-x light / -x soil each skip only their own", test_sop03_skip_children },
-    { "SOP-04", "a bad -x value or unknown option is rejected", test_sop04_bad_option },
-    { "SOP-05", "not exactly three directories is rejected", test_sop05_directory_count },
-    { "SOP-06", "each path is built from the right directory", test_sop06_paths_built },
-    { "SOP-07", "a too-long directory name is refused", test_sop07_directory_too_long },
+    { "SUO-01", "three directories alone give the defaults", test_suo01_defaults },
+    { "SUO-02", "-i replaces the default I2C device", test_suo02_i2c_device },
+    { "SUO-03", "-x light / -x soil each skip only their own", test_suo03_skip_children },
+    { "SUO-04", "a bad -x value or unknown option is rejected", test_suo04_bad_option },
+    { "SUO-05", "not exactly three directories is rejected", test_suo05_directory_count },
+    { "SUO-06", "each path is built from the right directory", test_suo06_paths_built },
+    { "SUO-07", "a too-long directory name is refused", test_suo07_directory_too_long },
 };
 
 int main(void) { return RUN_TESTS(tests); }
