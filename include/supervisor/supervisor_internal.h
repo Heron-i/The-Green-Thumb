@@ -2,9 +2,9 @@
 #define SUPERVISOR_INTERNAL_H
 
 /* The supervisor's private helpers, shared by the files that make up
- * gt_sup_step: supervisor.c (start and restart) and supervisor_exit.c
- * (reaping exits). The health and shutdown files join them as they are
- * split out. Only those files include
+ * gt_sup_step: supervisor.c (start and restart), supervisor_exit.c
+ * (reaping exits) and supervisor_health.c (hang kills). The shutdown
+ * file joins them when it is split out. Only those files include
  * this header. Everything else uses the public API in supervisor.h. */
 #include <stddef.h>
 #include <stdint.h>
@@ -48,5 +48,19 @@ uint32_t gt_sup_count_failure(gt_sup_child *child, uint8_t child_id, uint64_t no
  * (supervisor_exit.c). */
 void gt_sup_reap_exits(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
                        size_t event_capacity, size_t *event_count);
+
+/* Report UNKILLABLE for a SIGKILLed, unreaped child if its next report is
+ * due; needs one free slot in events[] (supervisor_health.c). */
+void gt_sup_report_unkillable(gt_sup_child *child, uint8_t child_id, uint64_t now_ms,
+                              gt_sup_event events[], size_t *event_count);
+
+/* SIGKILL a running child and record kill_sent, kill_sent_ms and its
+ * first UNKILLABLE deadline. Reports no event (supervisor_health.c). */
+void gt_sup_send_sigkill(gt_supervisor *supervisor, gt_sup_child *child, uint64_t now_ms);
+
+/* Phase 2 of gt_sup_step: SIGKILL hung children, report unkillable ones,
+ * and reset the failure count of healthy ones (supervisor_health.c). */
+void gt_sup_check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
+                         size_t event_capacity, size_t *event_count);
 
 #endif /* SUPERVISOR_INTERNAL_H */
