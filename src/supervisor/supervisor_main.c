@@ -55,6 +55,7 @@
 #include "listen_sock.h"
 #include "sd_notify.h"
 #include "supervisor.h"
+#include "supervisor_options.h"
 
 /* The longest poll() waits: timers (heartbeat deadlines, backoff, the
  * shutdown grace) are checked at least this often. */
@@ -63,11 +64,6 @@
 /* How often systemd's watchdog is pinged. The unit's WatchdogSec=10
  * allows ten times this before systemd steps in. */
 #define WATCHDOG_PING_MS 1000
-
-/* Room for one built path or argument ("/run/plantpi/storage.sock" ...).
- * Socket paths must also fit in 108 bytes; bind() and the children check
- * that themselves. */
-#define PATH_TEXT_MAX 256
 
 /* The write ends of the two self-pipes, for the signal handlers. */
 static int child_exit_write_fd = -1;
@@ -163,7 +159,7 @@ static void drain_wake_pipe(int read_fd)
 static int ensure_run_dir(const char *run_dir)
 {
     if (mkdir(run_dir, 0755) == 0) {
-        char fields[PATH_TEXT_MAX + 8];
+        char fields[GT_SUP_PATH_MAX + 8];
         snprintf(fields, sizeof fields, "dir=%s", run_dir);
         log_line(GT_LOG_INFO, "rundir_created", fields);
         return 1;
@@ -278,78 +274,10 @@ static void tell_systemd(systemd_link *link, const gt_supervisor *supervisor, ui
     }
 }
 
-/* The command-line choices. */
-typedef struct {
-    const char *i2c_dev;      /* -i, default /dev/i2c-1 */
-    int         skip_light;   /* -x light */
-    int         skip_soil;    /* -x soil */
-    const char *bin_dir;
-    const char *log_dir;
-    const char *run_dir;
-} supervisor_options;
-
-/* Read the options. Returns 1 if they make sense. */
-static int parse_options(int argc, char **argv, supervisor_options *options)
-{
-    memset(options, 0, sizeof *options);
-    options->i2c_dev = "/dev/i2c-1";
-    int option;
-    /* Invariant: every option before optind has been applied. */
-    while ((option = getopt(argc, argv, "i:x:")) != -1) {
-        if (option == 'i') {
-            options->i2c_dev = optarg;
-        } else if (option == 'x' && strcmp(optarg, "light") == 0) {
-            options->skip_light = 1;
-        } else if (option == 'x' && strcmp(optarg, "soil") == 0) {
-            options->skip_soil = 1;
-        } else {
-            return 0;
-        }
-    }
-    if (argc - optind != 3) {
-        return 0;
-    }
-    options->bin_dir = argv[optind];
-    options->log_dir = argv[optind + 1];
-    options->run_dir = argv[optind + 2];
-    return 1;
-}
-
-/* Every path and program name the children need, built once from the
- * three directories so the socket paths can't disagree. */
-typedef struct {
-    char sup_sock[PATH_TEXT_MAX];
-    char storage_sock[PATH_TEXT_MAX];
-    char hub_sock[PATH_TEXT_MAX];
-    char storage_program[PATH_TEXT_MAX];
-    char hub_program[PATH_TEXT_MAX];
-    char light_program[PATH_TEXT_MAX];
-    char soil_program[PATH_TEXT_MAX];
-} child_paths;
-
-/* Build "<dir>/<name>" into `out`. Returns 1 if it fit. */
-static int join_path(char out[PATH_TEXT_MAX], const char *dir, const char *name)
-{
-    int length = snprintf(out, PATH_TEXT_MAX, "%s/%s", dir, name);
-    return length > 0 && length < PATH_TEXT_MAX;
-}
-
-/* Fill every path. Returns 1 if all of them fit. */
-static int build_paths(const supervisor_options *options, child_paths *paths)
-{
-    return join_path(paths->sup_sock, options->run_dir, "sup.sock")
-        && join_path(paths->storage_sock, options->run_dir, "storage.sock")
-        && join_path(paths->hub_sock, options->run_dir, "hub.sock")
-        && join_path(paths->storage_program, options->bin_dir, "storage_main")
-        && join_path(paths->hub_program, options->bin_dir, "hub_main")
-        && join_path(paths->light_program, options->bin_dir, "light_sensor")
-        && join_path(paths->soil_program, options->bin_dir, "soil_sensor");
-}
-
 /* Everything after start-up steps 1-4: register the children, run the
  * loop until shutdown is done. The argv arrays live here, for as long as
  * the supervisor that points at them. */
-static void supervise(const supervisor_options *options, const child_paths *paths,
+static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
                       int sup_fd, int child_exit_read_fd, int stop_read_fd)
 {
     /* exec() takes `char *const argv[]`, so the strings are passed as
@@ -427,9 +355,9 @@ typedef struct {
 
 /* Start-up step 0: build every path, or say a directory name is too
  * long. Returns 1 on success, 0 on failure. */
-static int paths_built(const supervisor_options *options, child_paths *paths)
+static int paths_built(const gt_sup_options *options, gt_sup_paths *paths)
 {
-    int built = build_paths(options, paths);
+    int built = gt_sup_build_paths(options, paths);
     if (!built) {
         fprintf(stderr, "supervisor_main: a directory name is too long\n");
     }
@@ -479,7 +407,7 @@ static int open_wake_pipes(start_up_fds *fds)
  * descriptors still at -1 are skipped, and gt_listen_release removes
  * sup.sock only if this process bound it (sup_fd >= 0), so a failed lock
  * never touches another supervisor's socket. */
-static void release_start_up(const child_paths *paths, start_up_fds *fds)
+static void release_start_up(const gt_sup_paths *paths, start_up_fds *fds)
 {
     int *pipe_fds[] = { fds->child_exit_pipe, fds->stop_pipe };
     /* Invariant: every pipe end in pipe_fds[0..pipe_index-1] is closed. */
@@ -497,9 +425,9 @@ static void release_start_up(const child_paths *paths, start_up_fds *fds)
  * steps run in order and stop at the first that fails (`&&` skips the
  * rest). Returns the exit code: 0 after a clean shutdown, 1 if start-up
  * failed. */
-static int run_supervisor(const supervisor_options *options)
+static int run_supervisor(const gt_sup_options *options)
 {
-    child_paths paths;
+    gt_sup_paths paths;
     start_up_fds fds = { .lock_fd = -1, .sup_fd = -1,
                          .child_exit_pipe = { -1, -1 }, .stop_pipe = { -1, -1 } };
     int started = paths_built(options, &paths)
@@ -525,8 +453,8 @@ static int run_supervisor(const supervisor_options *options)
 
 int main(int argc, char **argv)
 {
-    supervisor_options options;
-    if (!parse_options(argc, argv, &options)) {
+    gt_sup_options options;
+    if (!gt_sup_parse_options(argc, argv, &options)) {
         fprintf(stderr,
                 "usage: %s [-i /dev/i2c-1] [-x light|soil]... BIN_DIR LOG_DIR RUN_DIR\n"
                 "  e.g. %s build /var/lib/plantpi /run/plantpi\n", argv[0], argv[0]);
