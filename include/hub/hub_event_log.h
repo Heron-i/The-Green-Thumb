@@ -1,6 +1,7 @@
 #ifndef HUB_EVENT_LOG_H
 #define HUB_EVENT_LOG_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "hub.h"
@@ -14,8 +15,8 @@
  * config->log. It makes no system call and reads no clock, so it is tested
  * on the dev machine with a fake log callback (tests/hub/test_hub_event_log.c).
  *
- * Every function takes the loop's gt_hub_serve_ctx and uses only its log
- * and log_ctx fields. */
+ * Every function takes the loop's gt_hub_serve_ctx and uses its log and
+ * log_ctx fields; gt_hub_log_sender_report also reads the sender's stats. */
 
 /* The name a sensor_id is logged as: "light", "soil", or "unknown". */
 const char *gt_hub_sensor_name(uint8_t sensor_id);
@@ -32,6 +33,15 @@ void gt_hub_log_hub_events(const gt_hub_serve_ctx *config, const gt_hub_result *
  * fields (NULL). The caller reads the stats with gt_hub_sender_stats. */
 void gt_hub_log_sender_events(const gt_hub_serve_ctx *config, unsigned events,
                               const gt_hub_send_stats *stats);
+
+/* gt_hub_log_sender_events with the stats read from config->sender now:
+ * what the rx loop calls after every push and pump. */
+void gt_hub_log_sender_report(const gt_hub_serve_ctx *config, unsigned events);
+
+/* Log marked_count sensor_duplicate_client lines for sensor_id: one per
+ * older connection gt_hub_conns_mark_older_duplicates marked to close. */
+void gt_hub_log_duplicate_clients(const gt_hub_serve_ctx *config, uint8_t sensor_id,
+                                  size_t marked_count);
 
 /* Log one sensor_timeout line for each sensor whose bit (1u << sensor_id)
  * is set in `timed_out`, the mask gt_hub_check_timeouts returns. */

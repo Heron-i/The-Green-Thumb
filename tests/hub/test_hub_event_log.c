@@ -4,12 +4,15 @@
  * line DESIGN.md's Hub rows call for: the right name, level and key=value
  * facts, one line per set bit, lowest bit first. No sockets and no clock:
  * the log callback is a fake that writes every line into a book, which
- * the test then reads back.
- * Implements HEL-01 through HEL-11. */
+ * the test then reads back. gt_hub_log_sender_report reads a real sender's
+ * stats, so HEL-12 and HEL-13 open one over tests/fake_sock.h; it is never
+ * pumped, so pushed records stay queued.
+ * Implements HEL-01 through HEL-14. */
 #include <stdbool.h>
 #include <string.h>
 
 #include "check.h"
+#include "fake_sock.h"
 #include "hub_event_log.h"
 
 #define MAX_LINES 8
@@ -30,6 +33,7 @@ typedef struct {
 } line_book;
 
 static line_book book;
+static fake_sock fake;
 
 /* The fake log callback: copy one line into the book (log_ctx). */
 static void record_line(void *log_ctx, gt_log_level level, const char *event, const char *fields)
@@ -200,6 +204,59 @@ static void test_hel11_hangup_is_info(void)
     check_line(0, GT_LOG_INFO, "sensor_disconnected", "sensor=light len=0");
 }
 
+/* A DATA record as gt_hub_accept would make it, for pushing to a sender. */
+static gt_record light_record(uint32_t value)
+{
+    gt_record record;
+    memset(&record, 0, sizeof record);
+    record.type = GT_REC_DATA;
+    record.sensor_id = GT_SENSOR_LIGHT;
+    record.value = value;
+    return record;
+}
+
+/* ---- HEL-12: the sender report reads the sender's own stats ---- */
+static void test_hel12_sender_report_reads_stats(void)
+{
+    gt_hub_serve_ctx config = fresh_config();
+    config.sender = gt_hub_sender_open_ops(fake_sock_ops(&fake), &fake);
+    CHECK(config.sender != NULL);
+    const gt_record record = light_record(100);
+    unsigned last_push_events = 0;
+    /* Invariant: push_index records have been pushed; the queue holds
+     * GT_HUB_QUEUE_SLOTS, so only the last push is refused. */
+    for (size_t push_index = 0; push_index <= GT_HUB_QUEUE_SLOTS; push_index++) {
+        gt_hub_sender_push(config.sender, &record, &last_push_events);
+    }
+    gt_hub_log_sender_report(&config, last_push_events);
+    CHECK_EQ(book.count, 1);
+    check_line(0, GT_LOG_ERROR, "hub_queue_full", "refused=1");
+    gt_hub_sender_close(config.sender);
+}
+
+/* ---- HEL-13: a sender report with no events logs nothing ---- */
+static void test_hel13_sender_report_no_events(void)
+{
+    gt_hub_serve_ctx config = fresh_config();
+    config.sender = gt_hub_sender_open_ops(fake_sock_ops(&fake), &fake);
+    CHECK(config.sender != NULL);
+    gt_hub_log_sender_report(&config, 0);
+    CHECK_EQ(book.count, 0);
+    gt_hub_sender_close(config.sender);
+}
+
+/* ---- HEL-14: one duplicate-client line per marked connection ---- */
+static void test_hel14_duplicate_clients(void)
+{
+    gt_hub_serve_ctx config = fresh_config();
+    gt_hub_log_duplicate_clients(&config, GT_SENSOR_SOIL, 0);
+    CHECK_EQ(book.count, 0);
+    gt_hub_log_duplicate_clients(&config, GT_SENSOR_SOIL, 2);
+    CHECK_EQ(book.count, 2);
+    check_line(0, GT_LOG_WARN, "sensor_duplicate_client", "sensor=soil");
+    check_line(1, GT_LOG_WARN, "sensor_duplicate_client", "sensor=soil");
+}
+
 static const test_case_t tests[] = {
     { "HEL-01", "sensor ids map to their log names",       test_hel01_sensor_names },
     { "HEL-02", "a seq gap logs expected and got",         test_hel02_seq_gap_fields },
@@ -212,6 +269,9 @@ static const test_case_t tests[] = {
     { "HEL-09", "an empty timeout mask logs nothing",      test_hel09_no_timeouts },
     { "HEL-10", "a malformed frame is ipc_bad_message",    test_hel10_bad_frame_is_warn },
     { "HEL-11", "a hang-up is sensor_disconnected at INFO", test_hel11_hangup_is_info },
+    { "HEL-12", "the sender report reads the sender's stats", test_hel12_sender_report_reads_stats },
+    { "HEL-13", "a sender report with no events logs nothing", test_hel13_sender_report_no_events },
+    { "HEL-14", "one duplicate-client line per marked one", test_hel14_duplicate_clients },
 };
 
 int main(void)

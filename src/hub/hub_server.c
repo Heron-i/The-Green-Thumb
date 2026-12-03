@@ -35,14 +35,6 @@ enum {
     POLL_SLOT_FIRST_SENSOR = 2
 };
 
-/* Log the sender's events with its current stats. */
-static void log_sender_events(const serve_state *state, unsigned events)
-{
-    gt_hub_send_stats stats;
-    gt_hub_sender_stats(state->config->sender, &stats);
-    gt_hub_log_sender_events(state->config, events, &stats);
-}
-
 /* Accept one waiting sensor. With the table full it is closed and logged;
  * the sensor retries with backoff. */
 static void accept_sensor(serve_state *state, int listen_fd)
@@ -66,7 +58,7 @@ static void housekeeping(serve_state *state)
     gt_hub_log_timeouts(state->config, timed_out);
     unsigned sender_events = 0;
     gt_hub_sender_pump(state->config->sender, now_ms, &sender_events);
-    log_sender_events(state, sender_events);
+    gt_hub_log_sender_report(state->config, sender_events);
 }
 
 /* True when a sensor is waiting to be accepted (poll with 0 = check only). */
