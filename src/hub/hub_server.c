@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -163,6 +164,18 @@ static void log_sender_events(const serve_state *state, unsigned events)
     }
 }
 
+/* True when recv() returned no message only because none was waiting
+ * (EAGAIN / EWOULDBLOCK) or a signal cut it short (EINTR): the connection
+ * is fine, and there is just nothing to read right now. `ssize_t` is a
+ * signed size: recv() returns a byte count, or -1 on error. */
+static bool recv_found_nothing(ssize_t received)
+{
+    if (received >= 0) {
+        return false;
+    }
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+}
+
 /* Read and handle one message from conns[conn_index], without waiting.
  * The buffer is one byte bigger than a message, so an oversized one shows
  * up as 17 instead of being cut to 16 (SEQPACKET cuts what doesn't fit).
@@ -178,7 +191,7 @@ static conn_result read_one_message(serve_state *state, size_t conn_index)
     sensor_conn *conn = &state->conns[conn_index];
     uint8_t buf[GT_MSG_SIZE + 1];
     ssize_t received = recv(conn->fd, buf, sizeof buf, MSG_DONTWAIT);
-    if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+    if (recv_found_nothing(received)) {
         return CONN_EMPTY;
     }
     gt_msg message;
@@ -187,9 +200,15 @@ static conn_result read_one_message(serve_state *state, size_t conn_index)
         char fields[48];
         snprintf(fields, sizeof fields, "sensor=%s len=%ld", sensor_name(conn->sensor_id),
                  (long)received);
-        int hung_up = decoded == GT_ERR_IO;
-        state->ctx->log(state->ctx->log_ctx, hung_up ? GT_LOG_INFO : GT_LOG_WARN,
-                        hung_up ? "sensor_disconnected" : "ipc_bad_message", fields);
+        /* GT_ERR_IO means the sensor hung up (a normal goodbye, INFO);
+         * anything else is a malformed frame (WARN). */
+        gt_log_level level = GT_LOG_WARN;
+        const char *event_name = "ipc_bad_message";
+        if (decoded == GT_ERR_IO) {
+            level = GT_LOG_INFO;
+            event_name = "sensor_disconnected";
+        }
+        state->ctx->log(state->ctx->log_ctx, level, event_name, fields);
         return CONN_CLOSE;
     }
 
@@ -315,13 +334,27 @@ static void read_ready_sensors(serve_state *state, const struct pollfd *sensor_w
 {
     /* Invariant: conns[0..conn_index-1] were each served once if ready. */
     for (size_t conn_index = 0; conn_index < state->conn_count; conn_index++) {
-        int ready = sensor_watch[conn_index].revents & (POLLIN | POLLHUP | POLLERR);
-        if (ready && !state->conns[conn_index].doomed &&
-            read_one_message(state, conn_index) == CONN_CLOSE) {
+        bool has_activity = (sensor_watch[conn_index].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+        if (!has_activity || state->conns[conn_index].doomed) {
+            continue;   /* nothing to read, or already closing */
+        }
+        if (read_one_message(state, conn_index) == CONN_CLOSE) {
             state->conns[conn_index].doomed = 1;
         }
     }
     sweep_doomed(state);
+}
+
+/* True when the loop was given everything it needs: a config, plus the hub,
+ * sender and log callback inside it (on_pass is optional, so it is not
+ * checked). `bool` comes from <stdbool.h>: a type that holds only true or
+ * false, clearer than an int used as 0/1. */
+static bool serve_config_is_complete(const gt_hub_serve_ctx *config)
+{
+    if (config == NULL) {
+        return false;
+    }
+    return config->hub != NULL && config->sender != NULL && config->log != NULL;
 }
 
 /* The loop (see hub_server.h). poll()'s watch list is rebuilt every pass:
@@ -333,8 +366,7 @@ static void read_ready_sensors(serve_state *state, const struct pollfd *sensor_w
  * is never delayed by a busy sensor. */
 gt_status gt_hub_serve(const gt_hub_serve_ctx *ctx, int listen_fd, int stop_fd)
 {
-    if (ctx == NULL || ctx->hub == NULL || ctx->sender == NULL || ctx->log == NULL ||
-        listen_fd < 0 || stop_fd < 0) {
+    if (!serve_config_is_complete(ctx) || listen_fd < 0 || stop_fd < 0) {
         return GT_ERR_INVAL;
     }
     serve_state state;
