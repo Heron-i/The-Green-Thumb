@@ -83,13 +83,13 @@ static void update_ready_for_next_child(gt_sup_child *child, uint64_t now_ms)
     }
 }
 
-/* Take the next free slot in events[], zeroed (so fields this kind
+/* Take the next free slot in list->events, zeroed (so fields this kind
  * doesn't use read as 0, not whatever was left in the caller's array),
  * with kind and child_id filled in. The caller has checked there is room. */
-gt_sup_event *gt_sup_next_event(gt_sup_event events[], size_t *event_count,
-                                gt_sup_event_kind kind, uint8_t child_id)
+gt_sup_event *gt_sup_next_event(gt_sup_event_list *list, gt_sup_event_kind kind,
+                                uint8_t child_id)
 {
-    gt_sup_event *event = &events[(*event_count)++];
+    gt_sup_event *event = &list->events[list->count++];
     memset(event, 0, sizeof *event);
     event->kind = kind;
     event->child_id = child_id;
@@ -100,17 +100,17 @@ gt_sup_event *gt_sup_next_event(gt_sup_event events[], size_t *event_count,
  * start (step E2's backoff). Reports DEGRADED on exactly the failure that
  * makes GT_SUP_DEGRADED_AFTER (== rather than >=, so it is reported once
  * per run of failures). Shared by crashes and spawn errors, so both reach
- * the degraded state the same way. Needs one free slot in events[].
+ * the degraded state the same way. Needs one free slot in the list.
  * Returns the wait until the next start. */
 uint32_t gt_sup_count_failure(gt_sup_child *child, uint8_t child_id, uint64_t now_ms,
-                              gt_sup_event events[], size_t *event_count)
+                              gt_sup_event_list *list)
 {
     child->failures++;
     uint32_t next_start_wait_ms = gt_sup_backoff_ms(child->failures);
     child->next_start_ms = now_ms + next_start_wait_ms;
     if (child->failures == GT_SUP_DEGRADED_AFTER) {
         gt_sup_event *degraded_event =
-            gt_sup_next_event(events, event_count, GT_SUP_EV_DEGRADED, child_id);
+            gt_sup_next_event(list, GT_SUP_EV_DEGRADED, child_id);
         degraded_event->value = child->failures;
     }
     return next_start_wait_ms;
@@ -121,15 +121,14 @@ uint32_t gt_sup_count_failure(gt_sup_child *child, uint8_t child_id, uint64_t no
  * now) and reports START. A spawn error reports SPAWN_ERROR with the wait
  * until the retry, and counts as a failure like a crash. */
 static void start_child(gt_supervisor *supervisor, uint8_t child_id, uint64_t now_ms,
-                        gt_sup_event events[], size_t *event_count)
+                        gt_sup_event_list *list)
 {
     gt_sup_child *child = &supervisor->children[child_id];
     uint32_t new_pid = 0;
 
     if (supervisor->ops->spawn(supervisor->ctx, child->argv, &new_pid) != GT_OK) {
-        gt_sup_event *spawn_error =
-            gt_sup_next_event(events, event_count, GT_SUP_EV_SPAWN_ERROR, child_id);
-        spawn_error->value = gt_sup_count_failure(child, child_id, now_ms, events, event_count);
+        gt_sup_event *spawn_error = gt_sup_next_event(list, GT_SUP_EV_SPAWN_ERROR, child_id);
+        spawn_error->value = gt_sup_count_failure(child, child_id, now_ms, list);
         return;
     }
 
@@ -139,7 +138,7 @@ static void start_child(gt_supervisor *supervisor, uint8_t child_id, uint64_t no
         child->ever_started = 1;
         child->first_fork_ms = now_ms;
     }
-    gt_sup_event *start_event = gt_sup_next_event(events, event_count, GT_SUP_EV_START, child_id);
+    gt_sup_event *start_event = gt_sup_next_event(list, GT_SUP_EV_START, child_id);
     start_event->pid = new_pid;
 }
 
@@ -187,13 +186,13 @@ size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
     if (supervisor == NULL || supervisor->ops == NULL || events == NULL || event_capacity == 0) {
         return 0;
     }
-    size_t event_count = 0;
-    gt_sup_reap_exits(supervisor, now_ms, events, event_capacity, &event_count);
+    gt_sup_event_list list = { .events = events, .capacity = event_capacity, .count = 0 };
+    gt_sup_reap_exits(supervisor, now_ms, &list);
     if (supervisor->shutting_down) {
-        gt_sup_stop_next_child(supervisor, now_ms, events, event_capacity, &event_count);
-        return event_count;   /* no health kills and no (re)starts */
+        gt_sup_stop_next_child(supervisor, now_ms, &list);
+        return list.count;   /* no health kills and no (re)starts */
     }
-    gt_sup_check_health(supervisor, now_ms, events, event_capacity, &event_count);
+    gt_sup_check_health(supervisor, now_ms, &list);
 
     int earlier_children_ready = 1;
     /* Invariant: earlier_children_ready is 1 exactly when every registered
@@ -209,14 +208,14 @@ size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
         int waiting_to_start = !child->ever_started && stopped && earlier_children_ready;
         int waiting_to_restart = child->ever_started && stopped;
         if ((waiting_to_start || waiting_to_restart) && now_ms >= child->next_start_ms) {
-            if (event_capacity - event_count < EVENTS_PER_START_MAX) {
+            if (list.capacity - list.count < EVENTS_PER_START_MAX) {
                 break;   /* no room to report this start: next pass */
             }
-            start_child(supervisor, child_id, now_ms, events, &event_count);
+            start_child(supervisor, child_id, now_ms, &list);
         }
         if (!child->ready_for_next_child) {
             earlier_children_ready = 0;
         }
     }
-    return event_count;
+    return list.count;
 }

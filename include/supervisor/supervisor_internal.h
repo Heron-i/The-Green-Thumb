@@ -31,28 +31,37 @@ static inline uint64_t gt_sup_elapsed_ms(uint64_t now_ms, uint64_t since_ms)
     return now_ms > since_ms ? now_ms - since_ms : 0;
 }
 
-/* Take the next free slot in events[], zeroed, with kind and child_id
+/* The events array one gt_sup_step pass fills: the caller's array, how
+ * many slots it has, and how many are used so far. A struct groups these
+ * three under one name; helpers take a pointer to it, so they can add an
+ * event and bump count without three separate parameters. */
+typedef struct {
+    gt_sup_event *events;
+    size_t        capacity;
+    size_t        count;
+} gt_sup_event_list;
+
+/* Take the next free slot in list->events, zeroed, with kind and child_id
  * filled in. The caller has checked there is room (supervisor.c). */
-gt_sup_event *gt_sup_next_event(gt_sup_event events[], size_t *event_count,
-                                gt_sup_event_kind kind, uint8_t child_id);
+gt_sup_event *gt_sup_next_event(gt_sup_event_list *list, gt_sup_event_kind kind,
+                                uint8_t child_id);
 
 /* Count one more failure in a row for a child and schedule its next
  * start after the backoff. Reports DEGRADED on the failure that reaches
- * GT_SUP_DEGRADED_AFTER, so it needs one free slot in events[]. Returns
+ * GT_SUP_DEGRADED_AFTER, so it needs one free slot in the list. Returns
  * the wait until the next start (supervisor.c). */
 uint32_t gt_sup_count_failure(gt_sup_child *child, uint8_t child_id, uint64_t now_ms,
-                              gt_sup_event events[], size_t *event_count);
+                              gt_sup_event_list *list);
 
 /* Phase 1 of gt_sup_step: reap every exited child while EVENTS_PER_EXIT_MAX
  * slots are free, report each exit, and schedule restarts
  * (supervisor_exit.c). */
-void gt_sup_reap_exits(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
-                       size_t event_capacity, size_t *event_count);
+void gt_sup_reap_exits(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event_list *list);
 
 /* Report UNKILLABLE for a SIGKILLed, unreaped child if its next report is
- * due; needs one free slot in events[] (supervisor_health.c). */
+ * due; needs one free slot in the list (supervisor_health.c). */
 void gt_sup_report_unkillable(gt_sup_child *child, uint8_t child_id, uint64_t now_ms,
-                              gt_sup_event events[], size_t *event_count);
+                              gt_sup_event_list *list);
 
 /* SIGKILL a running child and record kill_sent, kill_sent_ms and its
  * first UNKILLABLE deadline. Reports no event (supervisor_health.c). */
@@ -60,13 +69,12 @@ void gt_sup_send_sigkill(gt_supervisor *supervisor, gt_sup_child *child, uint64_
 
 /* Phase 2 of gt_sup_step: SIGKILL hung children, report unkillable ones,
  * and reset the failure count of healthy ones (supervisor_health.c). */
-void gt_sup_check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
-                         size_t event_capacity, size_t *event_count);
+void gt_sup_check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event_list *list);
 
 /* The shutdown phase of gt_sup_step, run instead of health checks and
  * starts: move the last running child in start order one stage along
  * (SIGTERM, then SIGKILL, then UNKILLABLE reports) (supervisor_shutdown.c). */
-void gt_sup_stop_next_child(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
-                            size_t event_capacity, size_t *event_count);
+void gt_sup_stop_next_child(gt_supervisor *supervisor, uint64_t now_ms,
+                            gt_sup_event_list *list);
 
 #endif /* SUPERVISOR_INTERNAL_H */
