@@ -256,6 +256,24 @@ static int paths_built(const gt_sup_options *options, gt_sup_paths *paths)
     return built;
 }
 
+/* Start-up steps 0-1: the names, then the run directory they live in.
+ * Stops at the first that fails. Returns 1 if both succeeded. */
+static int prepare_run_dir(const gt_sup_options *options, gt_sup_paths *paths)
+{
+    return paths_built(options, paths)                 /* 0. every path */
+        && ensure_run_dir(options->run_dir);           /* 1. the run directory */
+}
+
+/* Start-up steps 2-4: every file descriptor start-up holds, saved in
+ * `fds` as each opens so gt_sup_release_start_up can close what did.
+ * Stops at the first that fails. Returns 1 if all three succeeded. */
+static int open_start_up_fds(const gt_sup_paths *paths, gt_sup_start_up_fds *fds)
+{
+    return gt_sup_take_lock(paths->sup_sock, fds)      /* 2. the lock */
+        && gt_sup_open_sup_sock(paths->sup_sock, fds)  /* 3. sup.sock */
+        && gt_sup_open_wake_pipes(fds);                /* 4. the wake pipes */
+}
+
 /* The whole life of the process after the arguments are read. Start-up
  * steps run in order and stop at the first that fails (`&&` skips the
  * rest). Returns the exit code: 0 after a clean shutdown, 1 if start-up
@@ -265,11 +283,7 @@ static int run_supervisor(const gt_sup_options *options)
     gt_sup_paths paths;
     gt_sup_start_up_fds fds = { .lock_fd = -1, .sup_fd = -1,
                                 .child_exit_pipe = { -1, -1 }, .stop_pipe = { -1, -1 } };
-    int started = paths_built(options, &paths)
-               && ensure_run_dir(options->run_dir)            /* 1. the run directory */
-               && gt_sup_take_lock(paths.sup_sock, &fds)      /* 2. the lock */
-               && gt_sup_open_sup_sock(paths.sup_sock, &fds)  /* 3. sup.sock */
-               && gt_sup_open_wake_pipes(&fds);               /* 4. the wake pipes */
+    int started = prepare_run_dir(options, &paths) && open_start_up_fds(&paths, &fds);
     if (started) {
         /* The handlers that write to the wake pipes. */
         child_exit_write_fd = fds.child_exit_pipe[1];
