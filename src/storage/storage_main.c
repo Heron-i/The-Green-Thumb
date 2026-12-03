@@ -53,6 +53,7 @@
 #include <sys/timex.h>
 #endif
 
+#include "gt_clock.h"
 #include "gt_log.h"
 #include "heartbeat.h"
 #include "listen_sock.h"
@@ -81,32 +82,13 @@ static atomic_int stop_requested;
 /* The write end of the stop pipe, for the signal handler. */
 static int stop_write_fd = -1;
 
-/* Wall-clock time in us since the epoch, for log lines and the segment
- * name. */
-static uint64_t wall_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-}
-
-/* Monotonic time in us, for timing commits (gt_storage_set_clock, PF-08).
- * CLOCK_MONOTONIC never jumps when the wall clock is set, so a duration is
- * never negative or inflated by an NTP step. */
-static uint64_t monotonic_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-}
-
 /* The log callback: one gt_log_format line on stderr. */
 static void log_line(void *log_ctx, gt_log_level level, const char *event, const char *fields)
 {
     (void)log_ctx;
     char line[GT_LOG_LINE_MAX];
     /* Designated initializers: each field is set by name. */
-    gt_log_entry entry = { .timestamp_us = wall_us(), .level = level, .component = "storage",
+    gt_log_entry entry = { .timestamp_us = gt_wall_us(), .level = level, .component = "storage",
                            .event = event, .fields = fields };
     if (gt_log_format(line, sizeof line, &entry) == GT_OK) {
         fprintf(stderr, "%s\n", line);
@@ -162,7 +144,7 @@ static void beat_on_pass(void *pass_ctx, uint64_t now_ms)
  * only; elsewhere only the date check is made. */
 static int clock_synced(void)
 {
-    if (wall_us() / 1000000u < EARLIEST_VALID_S) {
+    if (gt_wall_us() / 1000000u < EARLIEST_VALID_S) {
         return 0;
     }
 #ifdef __linux__
@@ -201,7 +183,7 @@ static void wait_for_clock_if_empty(const char *log_dir, storage_heartbeat *hear
     while (waited_s < CLOCK_WAIT_MAX_S && !clock_synced()) {
         nanosleep(&one_second, NULL);
         waited_s++;
-        beat_on_pass(heartbeat, monotonic_us() / 1000u);
+        beat_on_pass(heartbeat, gt_monotonic_us() / 1000u);
     }
     int synced = clock_synced();
     snprintf(fields, sizeof fields, "waited_s=%d synced=%d", waited_s, synced);
@@ -389,7 +371,7 @@ static gt_storage *open_storage(const char *log_dir, unsigned long batch_records
     wait_for_clock_if_empty(log_dir, heartbeat);
     gt_storage *storage = NULL;
     gt_storage_open_info info;
-    gt_status status = gt_storage_open(log_dir, wall_us(), &storage, &info);
+    gt_status status = gt_storage_open(log_dir, gt_wall_us(), &storage, &info);
     if (status != GT_OK) {
         char fields[48];
         snprintf(fields, sizeof fields, "status=%d", (int)status);
@@ -397,7 +379,7 @@ static gt_storage *open_storage(const char *log_dir, unsigned long batch_records
         return NULL;
     }
     log_open_info(&info, batch_records, batch_age_s);
-    gt_storage_set_clock(storage, monotonic_us);
+    gt_storage_set_clock(storage, gt_monotonic_us);
     gt_storage_set_batch(storage, (size_t)batch_records, (unsigned)batch_age_s);
     return storage;
 }
@@ -423,7 +405,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
     if (gt_hb_client_open(&heartbeat.client, GT_CHILD_STORAGE, getenv(GT_HB_SOCK_ENV)) != GT_OK) {
         log_line(NULL, GT_LOG_WARN, "heartbeat_open_error", NULL);
     }
-    beat_on_pass(&heartbeat, monotonic_us() / 1000u);
+    beat_on_pass(&heartbeat, gt_monotonic_us() / 1000u);
 
     /* 2. Open storage; recovery runs here. */
     gt_storage *storage = open_storage(log_dir, batch_records, batch_age_s, &heartbeat);

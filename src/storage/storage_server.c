@@ -12,6 +12,7 @@
  * MSG_DONTWAIT, so a read poll() reported can never block, and the reply
  * is sent with MSG_NOSIGNAL, so a hub that is already gone is an error
  * (EPIPE) rather than a SIGPIPE signal that would kill storage. */
+#include "gt_clock.h"
 #include "storage_server.h"
 
 #include <errno.h>
@@ -22,15 +23,6 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
-
-/* Monotonic time in ms (never jumps when the wall clock is set), the clock
- * every append and flush_due uses. */
-static uint64_t monotonic_ms(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
-}
 
 /* gt_storage_event_describe names one flag at a time, so each set bit is
  * described on its own. The loop stops when bit has shifted past the top
@@ -92,7 +84,7 @@ static frame_result read_frame(gt_storage *storage, int conn_fd, gt_storage_log_
         return FRAME_NONE;
     }
     unsigned events = 0;
-    gt_rx_action action = gt_storage_rx(storage, buf, (long)len, monotonic_ms(), &events);
+    gt_rx_action action = gt_storage_rx(storage, buf, (long)len, gt_monotonic_ms(), &events);
     gt_storage_log_rx_events(log, log_ctx, storage, events);
     return action == GT_RX_KEEP ? FRAME_KEEP : FRAME_CLOSE;
 }
@@ -214,7 +206,7 @@ gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int sto
             break;
         }
         if (on_pass != NULL) {
-            on_pass(pass_ctx, monotonic_ms());   /* e.g. storage_main's heartbeat */
+            on_pass(pass_ctx, gt_monotonic_ms());   /* e.g. storage_main's heartbeat */
         }
     }
     if (conn_fd >= 0) {

@@ -6,6 +6,7 @@
  * into log lines. Every decision is made by storage; this file only
  * decides when to ask and how often to log the same problem. The rx loop
  * on storage.sock is the other half of the process, in storage_server.c. */
+#include "gt_clock.h"
 #include "storage_server.h"
 
 #include <stdio.h>
@@ -13,23 +14,6 @@
 
 #define FLUSHER_PERIOD_MS 1000
 #define FLUSHER_STEP_MS   100   /* how often the sleeping flush thread checks stop */
-
-/* Monotonic time in ms (never jumps when the wall clock is set), the clock
- * every append and flush_due uses. */
-static uint64_t monotonic_ms(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
-}
-
-/* Wall-clock time in us since the epoch: picks the day's segment. */
-static uint64_t wall_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-}
 
 void gt_flusher_init(gt_flusher *flusher, gt_storage *storage, unsigned retention_days,
                      gt_storage_log_fn log, void *log_ctx)
@@ -159,7 +143,7 @@ void gt_flusher_run(gt_flusher *flusher, const atomic_int *stop, int (*clock_syn
     }
     while (!atomic_load(stop)) {
         int synced = clock_synced_fn != NULL ? clock_synced_fn() : 1;
-        gt_flusher_tick(flusher, wall_us(), monotonic_ms(), synced);
+        gt_flusher_tick(flusher, gt_wall_us(), gt_monotonic_ms(), synced);
         /* invariant: slept_ms of this period have passed, with no stop
          * seen and no flush becoming due */
         for (int slept_ms = 0; slept_ms < FLUSHER_PERIOD_MS && !atomic_load(stop);

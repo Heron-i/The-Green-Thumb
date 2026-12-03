@@ -39,6 +39,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "gt_clock.h"
 #include "log_record.h"
 #include "storage_proto.h"
 
@@ -139,15 +140,6 @@ static int open_session(const char *path, int quiet, int has_own,
     return fd;
 }
 
-/* Wall-clock time in us since the epoch, stamped into each record as the
- * hub would. */
-static uint64_t wall_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-}
-
 /* What one pass of the send loop came to. An enum gives names to a small
  * set of int values, so the caller compares against FEED_STOP rather than
  * a bare number. */
@@ -181,7 +173,7 @@ static feed_result send_next(feed_state *state, const char *sock_path, int recon
     }
     const gt_record record = {
         .type = GT_REC_DATA, .sensor_id = GT_SENSOR_LIGHT,
-        .seq = state->own_next, .timestamp_us = wall_us(),
+        .seq = state->own_next, .timestamp_us = gt_wall_us(),
         .value = (uint32_t)state->sent,
     };
     uint8_t wire[GT_REC_SIZE];
