@@ -14,31 +14,34 @@
  * Not here: offline/online tracking after repeated failures. That belongs to
  * the light_sensor process, which sees the run of consecutive errors. */
 #include "light_sensor.h"
+#include "i2c_device.h"
 
 #include <stdlib.h>
 
+/* The bus must stay the first member: gt_i2c_device_open/_reinit
+ * (i2c_device.h) reach it through the start of the struct. */
 struct gt_light_sensor {
     gt_i2c_bus bus;
 };
 
 /* Send a one-byte BH1750 opcode. */
-static gt_status send_cmd(gt_light_sensor *s, uint8_t op)
+static gt_status send_cmd(const gt_i2c_bus *bus, uint8_t op)
 {
-    return s->bus.ops->write(s->bus.ctx, &op, 1);
+    return bus->ops->write(bus->ctx, &op, 1);
 }
 
 /* The init sequence: power on, reset the data register, start continuous
  * high-res mode, then wait one worst-case conversion so the next read
  * returns real data. Stops at the first NACKed command (GT_ERR_IO) without
- * waiting. Shared by open and reinit; closes nothing. */
-static gt_status init_chip(gt_light_sensor *s)
+ * waiting. Passed to gt_i2c_device_open and _reinit; closes nothing. */
+static gt_status init_chip(const gt_i2c_bus *bus)
 {
-    if (send_cmd(s, GT_BH1750_POWER_ON) != GT_OK ||
-        send_cmd(s, GT_BH1750_RESET) != GT_OK ||
-        send_cmd(s, GT_BH1750_CONT_HRES) != GT_OK) {
+    if (send_cmd(bus, GT_BH1750_POWER_ON) != GT_OK ||
+        send_cmd(bus, GT_BH1750_RESET) != GT_OK ||
+        send_cmd(bus, GT_BH1750_CONT_HRES) != GT_OK) {
         return GT_ERR_IO;
     }
-    s->bus.ops->sleep_ms(s->bus.ctx, GT_BH1750_MEAS_MAX_MS);
+    bus->ops->sleep_ms(bus->ctx, GT_BH1750_MEAS_MAX_MS);
     return GT_OK;
 }
 
@@ -57,36 +60,17 @@ gt_light_sensor *gt_light_open(const char *i2c_dev)
  * read returns real data. The power-on write is the first point where a
  * missing device shows up (no ACK -> GT_ERR_IO).
  * Takes ownership of `bus`: on any failure the bus is closed and NULL is
- * returned, so the caller never has to clean up. */
+ * returned, so the caller never has to clean up (gt_i2c_device_open). */
 gt_light_sensor *gt_light_open_bus(gt_i2c_bus bus)
 {
-    if (bus.ops == NULL) {
-        return NULL;
-    }
-
-    gt_light_sensor *s = malloc(sizeof *s);
-    if (s == NULL) {
-        bus.ops->close(bus.ctx);
-        return NULL;
-    }
-    s->bus = bus;
-
-    if (init_chip(s) != GT_OK) {
-        bus.ops->close(bus.ctx);
-        free(s);
-        return NULL;
-    }
-    return s;
+    return gt_i2c_device_open(bus, sizeof(gt_light_sensor), init_chip);
 }
 
 /* Re-run init_chip on an open sensor (see light_sensor.h). The bus stays
  * open on failure: the sensor is still the caller's to probe or close. */
 gt_status gt_light_reinit(gt_light_sensor *s)
 {
-    if (s == NULL) {
-        return GT_ERR_INVAL;
-    }
-    return init_chip(s);
+    return gt_i2c_device_reinit(s, init_chip);
 }
 
 /* Read the latest measurement as a raw 16-bit count into `raw_out`.
@@ -119,7 +103,7 @@ void gt_light_close(gt_light_sensor *s)
     if (s == NULL) {
         return;
     }
-    (void)send_cmd(s, GT_BH1750_POWER_DOWN);
+    (void)send_cmd(&s->bus, GT_BH1750_POWER_DOWN);
     s->bus.ops->close(s->bus.ctx);
     free(s);
 }
