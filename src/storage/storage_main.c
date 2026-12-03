@@ -60,6 +60,7 @@
 #include "parse_num.h"
 #include "storage.h"
 #include "storage_pending.h"
+#include "storage_run_log.h"
 #include "storage_server.h"
 
 #define LISTEN_BACKLOG 4
@@ -244,58 +245,6 @@ static void *flusher_thread(void *arg)
     return NULL;
 }
 
-/* Log what recovery did to one segment: segment_corrupt if it was renamed
- * to .corrupt, otherwise recovery_event with what was cut (WARN if
- * anything was). */
-static void log_recovery(const char *name, const gt_recover_report *report)
-{
-    char fields[160];
-    if (report->outcome == GT_RECOVER_RENAMED) {
-        snprintf(fields, sizeof fields, "segment=%s bytes=%llu", name,
-                 (unsigned long long)report->bytes_removed);
-        log_line(NULL, GT_LOG_ERROR, "segment_corrupt", fields);
-    } else {
-        snprintf(fields, sizeof fields, "segment=%s bytes_removed=%llu records_removed=%lu",
-                 name, (unsigned long long)report->bytes_removed,
-                 (unsigned long)report->records_removed);
-        log_line(NULL, report->records_removed > 0 ? GT_LOG_WARN : GT_LOG_INFO,
-                 "recovery_event", fields);
-    }
-}
-
-/* Log what open found: whether the last run ended cleanly, and what
- * recovery did to the newest segment (DESIGN.md: unclean_shutdown,
- * recovery_event, segment_corrupt). storage_start also carries N and T,
- * so a run of the (N, T) experiment says which point it was (PF-11). */
-static void log_open_info(const gt_storage_open_info *info, unsigned long batch_records,
-                          unsigned long batch_age_s)
-{
-    char fields[160];
-    if (info->unclean_shutdown) {
-        log_line(NULL, GT_LOG_WARN, "unclean_shutdown", NULL);
-    }
-    if (info->recovered) {
-        log_recovery(info->recovered_name, &info->recovery);
-    }
-    /* Older segments the walk back for the last seq changed (PF-14). */
-    for (size_t older_index = 0; older_index < info->older_count; older_index++) {
-        log_recovery(info->older[older_index].name, &info->older[older_index].report);
-    }
-    if (info->older_unlisted > 0) {
-        snprintf(fields, sizeof fields, "segments=%lu", (unsigned long)info->older_unlisted);
-        log_line(NULL, GT_LOG_WARN, "recovery_unlisted", fields);
-    }
-    if (info->has_last) {
-        snprintf(fields, sizeof fields, "segment=%s created=%d last_seq=%lu batch_n=%lu batch_t_s=%lu",
-                 info->active_name, info->created, (unsigned long)info->last_seq,
-                 batch_records, batch_age_s);
-    } else {
-        snprintf(fields, sizeof fields, "segment=%s created=%d last_seq=none batch_n=%lu batch_t_s=%lu",
-                 info->active_name, info->created, batch_records, batch_age_s);
-    }
-    log_line(NULL, GT_LOG_INFO, "storage_start", fields);
-}
-
 /* Install the stop handler for SIGTERM and SIGINT, and ignore SIGPIPE (a
  * second guard, besides MSG_NOSIGNAL, against a dead hub killing
  * storage). `struct sigaction` describes what to do on a signal; no
@@ -362,7 +311,7 @@ static gt_storage *open_storage(const char *log_dir, unsigned long batch_records
         log_line(NULL, GT_LOG_ERROR, "storage_open_error", fields);
         return NULL;
     }
-    log_open_info(&info, batch_records, batch_age_s);
+    gt_storage_log_open_info(log_line, NULL, &info, batch_records, batch_age_s);
     gt_storage_set_clock(storage, gt_monotonic_us);
     gt_storage_set_batch(storage, (size_t)batch_records, (unsigned)batch_age_s);
     return storage;
@@ -442,21 +391,9 @@ static int run_storage(const char *log_dir, const char *sock_path,
     gt_status shutdown_status = gt_storage_shutdown(storage, &events);
     gt_storage_log_events(log_line, NULL, events);
     gt_storage_log_commit(log_line, NULL, storage, commits_before);   /* the final flush */
-    gt_storage_read_stats(storage, &stats);
-    /* The segment and last committed seq say where the log ended (PF-14),
-     * matching storage_start's fields. The flush thread has been joined,
-     * so reading the active segment's name is safe. */
-    char last_seq[16] = "none";
-    if (stats.has_last_committed) {
-        snprintf(last_seq, sizeof last_seq, "%lu", (unsigned long)stats.last_committed_seq);
-    }
-    char segment[GT_FILE_NAME_MAX] = "none";
-    gt_storage_active_segment(storage, segment);
-    char fields[160];
-    snprintf(fields, sizeof fields, "clean=%d segment=%s last_seq=%s committed=%llu refused=%llu",
-             shutdown_status == GT_OK, segment, last_seq,
-             (unsigned long long)stats.committed_records, (unsigned long long)stats.refused);
-    log_line(NULL, shutdown_status == GT_OK ? GT_LOG_INFO : GT_LOG_ERROR, "storage_stop", fields);
+    /* The flush thread has been joined, so reading the active segment's
+     * name is safe. */
+    gt_storage_log_stop(log_line, NULL, storage, shutdown_status);
 
     gt_storage_close(storage);
     gt_hb_client_close(&heartbeat.client);
