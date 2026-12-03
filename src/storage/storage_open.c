@@ -222,6 +222,32 @@ static gt_status open_active(gt_storage *storage, const char *name, int create, 
     return GT_OK;
 }
 
+/* Recovery runs before anything else (DESIGN.md "recovery runs before
+ * storage.sock accepts any data"):
+ *   0. Check for the clean-shutdown marker (DESIGN.md recovery step 1).
+ *      Missing while segments exist means unclean_shutdown; a brand-new
+ *      directory has nothing to recover, so that is not reported. A marker
+ *      that is there is deleted and fsync_dir'd at once, so it can't
+ *      survive into a run that might itself end in a crash. The marker
+ *      only decides what is logged: recovery always runs.
+ *   1. List the directory and keep only segment names, oldest first.
+ *   2. Recover the newest segment with gt_storage_recover_ops. Only the
+ *      file being appended to can have a damaged tail.
+ *   3. Find the newest seq on disk: if the newest segment has no records
+ *      (header-only, or renamed .corrupt), look back through the older
+ *      ones until one does. Older segments this walk changes are reported
+ *      in info.older (PF-14); the newest one's GAP timestamp is PF-07.
+ *   4. Append to the newest remaining segment if its name is today's or
+ *      later; otherwise create today's. "Or later" keeps the log in date
+ *      order when the clock is behind (a Pi that booted without network
+ *      time thinks it is 1970).
+ *   5. A new segment gets its header written, then fsync, then fsync_dir,
+ *      so it can't vanish in a power cut. A half-made file left by a
+ *      failure here is renamed .corrupt by the next open's recovery.
+ * Ownership follows gt_ipc_client_open_ops: once args->ops is non-NULL,
+ * ops->destroy(ctx) is called exactly once, from gt_storage_close or
+ * before returning on any failure. pending_capacity 0 is the 1 MB default;
+ * tests pass a small number. */
 gt_status gt_storage_open_ops(const gt_storage_open_args *args, gt_storage **storage_out,
                               gt_storage_open_info *info_out)
 {
@@ -280,8 +306,10 @@ gt_status gt_storage_open_ops(const gt_storage_open_args *args, gt_storage **sto
     return GT_OK;
 }
 
-/* The real directory: the Linux file ops, then the same open as tests use.
- * If storage_out is NULL, gt_storage_open_ops still destroys the ctx. */
+/* The real directory: the Linux file ops, then the same open as tests use
+ * (tests call gt_storage_open_ops with tests/fake_file.h instead). This is
+ * what storage_main calls. If storage_out is NULL, gt_storage_open_ops
+ * still destroys the ctx. */
 gt_status gt_storage_open(const char *dir, uint64_t now_us, gt_storage **storage_out,
                           gt_storage_open_info *info_out)
 {

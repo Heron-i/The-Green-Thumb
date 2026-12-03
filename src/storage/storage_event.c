@@ -10,7 +10,10 @@
 
 #include <stddef.h>
 
-/* One row per flag. */
+/* One row per flag. `reason` tells apart two events that share a name: a
+ * failed write (DEGRADED) and a full buffer (QUEUE_FULL) are both
+ * storage_degraded, logged with reason=write_failed or reason=queue_full;
+ * it is NULL for every other event. */
 static const gt_log_event_row EVENT_TABLE[] = {
     { GT_STORAGE_EV_SEQ_REJECTED,         { "seq_rejected",         GT_LOG_WARN,  NULL } },
     { GT_STORAGE_EV_RECOVERY_GAP,         { "recovery_gap",         GT_LOG_WARN,  NULL } },

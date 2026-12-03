@@ -58,7 +58,20 @@ static gt_status write_batch(gt_storage *storage, size_t byte_count, unsigned *e
     return GT_OK;
 }
 
-/* handle, committed_offset and degraded are read outside the lock: only
+/* Commit sequence (DESIGN.md "Commit sequence"):
+ *   1. lock, copy the pending records into the flush buffer, unlock;
+ *   2. write them at the end of the active segment, then fsync;
+ *   3. lock, drop them from the pending buffer and advance the committed
+ *      offset and seq, unlock.
+ * Records appended while the write is running stay pending for the next
+ * flush. A failed write or fsync keeps every record pending and marks
+ * storage degraded; the next flush first truncates the segment back to the
+ * committed offset, cutting off any partly written (torn) bytes, then
+ * writes the records again and fsyncs, so the file never holds a partial
+ * record or the same record twice. With nothing pending, nothing is
+ * written or fsynced.
+ *
+ * handle, committed_offset and degraded are read outside the lock: only
  * the one flushing thread ever changes them (see storage.h), and it
  * changes degraded under the lock so read_stats sees a consistent value.
  * Everything append touches is changed under the lock. */
@@ -217,7 +230,40 @@ static gt_status switch_segment(gt_storage *storage, const char *today, uint64_t
     return GT_OK;
 }
 
-/* handle, active_name and committed_offset belong to the flushing thread
+/* Rollover and retention (DESIGN.md "With what retention"):
+ *   1. If clock_synced is 0, do nothing and report RETENTION_SKIPPED
+ *      (DESIGN.md: skip rollover and retention while the clock is
+ *      unsynced; keep appending to the current segment). Storage can't
+ *      tell for itself: storage_main passes what adjtimex says.
+ *   2. If the UTC day of now_us is later than the active segment's, first
+ *      flush every pending record into the old segment (gt_storage_flush,
+ *      its events included), so a day's records stay in that day's file
+ *      (PF-06). Records that arrive between midnight and this call still
+ *      count as the old day's: at most one flusher period (1 s). Then
+ *      create today's segment (header, fsync, fsync_dir, as in open) and
+ *      make it active: ROLLOVER. If the pre-flush failed, the records stay
+ *      pending and go into the new segment at the next flush. If the day is
+ *      the same or earlier (the clock went back), keep the active segment.
+ *      If storage is degraded (including after a failed pre-flush), the old
+ *      segment may end in torn bytes, and recovery only ever repairs the
+ *      newest segment, so the old one is first cut back to its committed
+ *      offset and fsynced. If that cut fails, there is no rollover this
+ *      time (WRITE_ERROR, GT_ERR_IO); the next call tries again.
+ *   3. Only right after a rollover, delete old segments. A segment is
+ *      deleted only if BOTH its date is before the window (today and the
+ *      retention_days - 1 days before it) AND it is not one of the newest
+ *      retention_days segments. The second rule means a clock that jumps
+ *      years ahead can't wipe out the history. The active segment,
+ *      .corrupt files and other non-segment files are never deleted. A
+ *      failed delete adds RETENTION_ERROR and the rest go on.
+ *
+ * Known limitation: a Pi that boots with no network time and an empty log
+ * would start writing log-19700101.bin. storage_main waits up to 120 s for
+ * the clock on an empty log (gt_storage_log_empty, PF-20), so this only
+ * happens with no network for that long. Such a file is outside the window
+ * at once, but the newest-N rule keeps it until N newer segments exist.
+ *
+ * handle, active_name and committed_offset belong to the flushing thread
  * (see flush), so the switch to the new segment needs no lock: append
  * never reads them. */
 gt_status gt_storage_rollover(gt_storage *storage, uint64_t now_us, int clock_synced,
@@ -240,7 +286,12 @@ gt_status gt_storage_rollover(gt_storage *storage, uint64_t now_us, int clock_sy
     return status;
 }
 
-/* The marker is an empty file, so only its directory entry has to be
+/* DESIGN.md "On SIGTERM, the flush thread commits whatever is buffered,
+ * then writes a clean-shutdown marker". The marker is written only if the
+ * flush succeeded, so it never claims a shutdown lost nothing when it did.
+ * If only the marker fails, the records are committed but the next open
+ * reports an unclean shutdown that wasn't one.
+ * The marker is an empty file, so only its directory entry has to be
  * made durable: fsync_dir, no fsync of the file itself. */
 gt_status gt_storage_shutdown(gt_storage *storage, unsigned *events_out)
 {

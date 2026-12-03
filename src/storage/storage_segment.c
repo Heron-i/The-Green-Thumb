@@ -88,7 +88,10 @@ gt_status gt_segment_name(uint64_t now_us, char name_out[GT_FILE_NAME_MAX])
     return GT_OK;
 }
 
-/* Digits are checked as '0'..'9' directly rather than with isdigit(),
+/* Storage uses this to skip every other file in the directory: .corrupt
+ * segments, the clean-shutdown marker and the lock file. Only the shape is
+ * checked, not that the digits are a real date.
+ * Digits are checked as '0'..'9' directly rather than with isdigit(),
  * which depends on the locale and is undefined for negative char values. */
 int gt_is_segment_name(const char *name)
 {
@@ -107,7 +110,14 @@ int gt_is_segment_name(const char *name)
 }
 
 /* Declared in storage.h: storage, retention and the verifier all read the
- * segments in this one order. */
+ * segments in this one order. The names are fixed width, so sorting them
+ * alphabetically also sorts them by date.
+ *
+ * Known limit (PF-20): the listing holds GT_FILE_LIST_MAX (128) names of
+ * every kind. .corrupt files are evidence and are never deleted, so a
+ * directory that has collected more than 128 names (about 90 corruptions
+ * beside 30 segments) fails here with GT_ERR_IO, and storage_main stops
+ * with storage_open_error. Clearing old .corrupt files by hand fixes it. */
 gt_status gt_storage_list_segments(const gt_file_ops *ops, void *ctx,
                                    char segments[GT_FILE_LIST_MAX][GT_FILE_NAME_MAX],
                                    size_t *count_out, int *marker_out)
@@ -147,7 +157,9 @@ gt_status gt_storage_list_segments(const gt_file_ops *ops, void *ctx,
 }
 
 /* Uses the same listing open uses, so "empty" means exactly "open would
- * name a new segment from the clock". */
+ * name a new segment from the clock" (a fresh install, or only .corrupt
+ * files). storage_main checks this so that on an unsynced Pi it waits for
+ * the clock first, rather than starting log-19700101.bin (PF-20). */
 gt_status gt_storage_log_empty_ops(const gt_file_ops *ops, void *ctx, int *empty_out)
 {
     if (ops == NULL || empty_out == NULL) {

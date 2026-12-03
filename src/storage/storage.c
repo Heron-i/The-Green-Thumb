@@ -95,8 +95,26 @@ static gt_status append_locked(gt_storage *storage, const uint8_t record[GT_REC_
     return GT_OK;
 }
 
-/* Decoding needs no lock (it only reads `record`), so it runs first and a
- * bad record never takes the lock at all. */
+/* The record is checked with gt_record_decode, then its seq with
+ * gt_seq_check against the last accepted seq (the newest on disk, right
+ * after open), then copied into the pending buffer unchanged.
+ * Decoding needs no lock (it only reads `record`), so it runs first and a
+ * bad record never takes the lock at all.
+ *
+ * Refusals: a SEQ_REJECTED refusal keeps the connection; a bad-bytes one
+ * (no event) means log ipc_bad_message and close it. A GAP and its record
+ * are stored both or neither. A "full episode" starts at the first
+ * GT_ERR_FULL (QUEUE_FULL) and ends when a record is accepted again.
+ * Nothing is stored on any refusal and the last accepted seq is unchanged,
+ * which makes refused readings explicit: the next accepted record skips
+ * their seqs, so a GAP starting at the first refused seq goes in before it
+ * (DESIGN.md "Gaps created by storage use the seq of the first refused
+ * reading"). Every storage-made GAP is stamped with the last accepted
+ * record's time, the moment the gap could first have started; after open
+ * that is the newest record on disk (PF-07).
+ *
+ * BACKLOG fires going up across a threshold (pending * 100 >= capacity *
+ * threshold); a flush that drains below one re-arms it silently. */
 gt_status gt_storage_append(gt_storage *storage, const uint8_t record[GT_REC_SIZE],
                             uint64_t now_ms, unsigned *events_out)
 {
@@ -137,7 +155,16 @@ int gt_storage_flush_due(gt_storage *storage, uint64_t now_ms)
     return due;
 }
 
-/* pthread_cond_timedwait takes an absolute deadline on WAIT_CLOCK, not a
+/* Why a wait (PF-11): without it the flusher only looks once a second, so
+ * N = 1 could not mean one fsync per record. gt_storage_append raises the
+ * "flush became due" signal when gt_storage_flush_due goes from 0 to 1. It
+ * is raised on that change only, not while a flush stays due: after a
+ * failed flush the records are still pending, and a waiter that returned
+ * at once every time would spin retrying a broken card instead of waiting
+ * for the next 1 s tick. A signal raised before the call and not yet used
+ * still counts.
+ *
+ * pthread_cond_timedwait takes an absolute deadline on WAIT_CLOCK, not a
  * duration, so a wait that wakes early for no reason (allowed by POSIX)
  * and goes back to sleep still ends on time. It lets go of the lock while
  * asleep and takes it back before returning. */
@@ -168,6 +195,9 @@ int gt_storage_wait_due(gt_storage *storage, unsigned max_wait_ms)
     return raised;
 }
 
+/* storage_main calls this on stop, after the rx loop returns. It can't be
+ * called from the signal handler, because pthread_cond_signal is not one
+ * of the few calls a handler may safely make. */
 void gt_storage_wake(gt_storage *storage)
 {
     if (storage == NULL) {
@@ -183,7 +213,10 @@ void gt_storage_wake(gt_storage *storage)
  * a refused record (old seq, full buffer) is storage's decision, not a
  * sign the hub is broken, so closing would only force a needless
  * reconnect. A record's bad bytes are the one append refusal that means
- * the stream can't be trusted. */
+ * the stream can't be trusted.
+ * The recv() buffer is GT_REC_SIZE + 1 because SOCK_SEQPACKET silently
+ * cuts off a message longer than the buffer; the extra byte makes an
+ * oversized frame show up as 25 rather than pass as 24. */
 gt_rx_action gt_storage_rx(gt_storage *storage, const uint8_t *buf, long len,
                            uint64_t now_ms, unsigned *events_out)
 {
@@ -222,7 +255,9 @@ gt_status gt_storage_resume(const gt_storage *storage, gt_resume *resume_out)
     return GT_OK;
 }
 
-/* No lock: active_name belongs to the flushing thread (see storage.h). */
+/* No lock: active_name belongs to the flushing thread, and rollover changes
+ * it there without the lock. storage_main reads it after joining that
+ * thread, for its storage_stop line (PF-14). */
 gt_status gt_storage_active_segment(const gt_storage *storage, char name_out[GT_FILE_NAME_MAX])
 {
     if (storage == NULL || name_out == NULL) {
@@ -232,7 +267,11 @@ gt_status gt_storage_active_segment(const gt_storage *storage, char name_out[GT_
     return GT_OK;
 }
 
-/* No lock: this is called before the flush thread starts (see storage.h),
+/* Commit timing (PF-08). The clock is read three times per flush that
+ * writes: just before the write (or the cut back of a degraded segment),
+ * just before the fsync, and just after it. last_commit_us is the first to
+ * the third, last_fsync_us the second to the third.
+ * No lock: this is called before the flush thread starts (see storage.h),
  * and only the flushing thread reads clock_us. */
 void gt_storage_set_clock(gt_storage *storage, gt_clock_us_fn clock_us)
 {
@@ -242,7 +281,10 @@ void gt_storage_set_clock(gt_storage *storage, gt_clock_us_fn clock_us)
     storage->clock_us = clock_us;
 }
 
-/* The limits live in the pending buffer, which checks them; storage only
+/* PF-11: storage_main sets N and T from its -n / -t options, so DESIGN.md's
+ * (N, T) experiment runs on one build. Defaults are GT_BATCH_MAX_RECORDS and
+ * GT_BATCH_MAX_AGE_S.
+ * The limits live in the pending buffer, which checks them; storage only
  * converts T to ms and holds the lock, since gt_storage_flush_due reads
  * them under it. */
 gt_status gt_storage_set_batch(gt_storage *storage, size_t batch_records, unsigned max_age_s)
@@ -287,9 +329,11 @@ gt_status gt_storage_read_stats(const gt_storage *storage, gt_storage_stats *sta
     return GT_OK;
 }
 
-/* Record the flush thread's latest finished pass (storage.h). Under the
- * lock because the rx thread reads it (for the heartbeat) while the flush
- * thread writes it. */
+/* Record the flush thread's latest finished pass (step E7); gt_flusher_tick
+ * calls it at the end of every pass. Storage's heartbeat reports
+ * now - last_flush_pass_ms as stall_ms, so a flush thread stuck in fsync()
+ * shows up as a growing stall. Under the lock because the rx thread reads
+ * it (for the heartbeat) while the flush thread writes it. */
 void gt_storage_note_flush_pass(gt_storage *storage, uint64_t now_ms)
 {
     if (storage == NULL) {
