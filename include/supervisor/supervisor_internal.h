@@ -2,8 +2,9 @@
 #define SUPERVISOR_INTERNAL_H
 
 /* The supervisor's private helpers, shared by the files that make up
- * gt_sup_step: supervisor.c (start and restart). The exit, health and
- * shutdown files join it as they are split out. Only those files include
+ * gt_sup_step: supervisor.c (start and restart) and supervisor_exit.c
+ * (reaping exits). The health and shutdown files join them as they are
+ * split out. Only those files include
  * this header. Everything else uses the public API in supervisor.h. */
 #include <stddef.h>
 #include <stdint.h>
@@ -41,5 +42,11 @@ gt_sup_event *gt_sup_next_event(gt_sup_event events[], size_t *event_count,
  * the wait until the next start (supervisor.c). */
 uint32_t gt_sup_count_failure(gt_sup_child *child, uint8_t child_id, uint64_t now_ms,
                               gt_sup_event events[], size_t *event_count);
+
+/* Phase 1 of gt_sup_step: reap every exited child while EVENTS_PER_EXIT_MAX
+ * slots are free, report each exit, and schedule restarts
+ * (supervisor_exit.c). */
+void gt_sup_reap_exits(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
+                       size_t event_capacity, size_t *event_count);
 
 #endif /* SUPERVISOR_INTERNAL_H */

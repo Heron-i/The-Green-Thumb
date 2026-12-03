@@ -139,83 +139,6 @@ static void start_child(gt_supervisor *supervisor, uint8_t child_id, uint64_t no
     start_event->pid = new_pid;
 }
 
-/* The registered child whose current pid is `pid`, or 0 if none is (an
- * exit the supervisor doesn't know about: ignored). */
-static uint8_t child_id_for_pid(const gt_supervisor *supervisor, uint32_t pid)
-{
-    for (uint8_t child_id = GT_CHILD_STORAGE; child_id <= GT_CHILD_COUNT; child_id++) {
-        const gt_sup_child *child = &supervisor->children[child_id];
-        if (child->argv != NULL && pid != 0 && child->watch.pid == pid) {
-            return child_id;
-        }
-    }
-    return 0;
-}
-
-/* Record that a child exited, and report it into events[*event_count...]
- * (the caller made sure EVENTS_PER_EXIT_MAX slots are free). The child is
- * marked stopped. Normally one failure is counted and its restart is
- * scheduled after the backoff; during shutdown the exit is expected, so
- * nothing is counted and EXIT's value is 0 (no restart). */
-static void handle_exit(gt_supervisor *supervisor, uint8_t child_id, int exit_code,
-                        int signal_number, uint64_t now_ms, gt_sup_event events[],
-                        size_t *event_count)
-{
-    gt_sup_child *child = &supervisor->children[child_id];
-    uint32_t exited_pid = child->watch.pid;
-    int killed_by_supervisor = child->kill_sent;
-    uint64_t run_length_ms = gt_sup_elapsed_ms(now_ms, child->last_fork_ms);
-    int exec_failed = signal_number == 0 && exit_code == GT_SUP_EXEC_FAILED_CODE;
-    int exited_early = run_length_ms < GT_SUP_EARLY_EXIT_MS;
-
-    /* Stopped: a zeroed watch is "not running" (pid 0), and no kill or
-     * stop is outstanding any more. */
-    memset(&child->watch, 0, sizeof child->watch);
-    child->kill_sent = 0;
-    child->stop_sent = 0;
-
-    gt_sup_event *exit_event = gt_sup_next_event(events, event_count, GT_SUP_EV_EXIT, child_id);
-    exit_event->pid = exited_pid;
-    exit_event->exit_code = exit_code;
-    exit_event->signal_number = signal_number;
-    exit_event->killed_by_supervisor = killed_by_supervisor;
-    if (supervisor->shutting_down) {
-        return;   /* expected exit: no failure, no restart (value stays 0) */
-    }
-
-    /* A child the supervisor killed didn't fail to start: it was hung. */
-    if (!killed_by_supervisor && (exec_failed || exited_early)) {
-        gt_sup_event *failed_start_event =
-            gt_sup_next_event(events, event_count, GT_SUP_EV_START_FAILED, child_id);
-        failed_start_event->pid = exited_pid;
-    }
-    exit_event->value = gt_sup_count_failure(child, child_id, now_ms, events, event_count);
-}
-
-/* Phase 1: collect every child that has exited, while there is room to
- * report one more exit. Exits left uncollected wait (as zombies) for the
- * next pass. */
-static void reap_exits(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
-                       size_t event_capacity, size_t *event_count)
-{
-    /* Invariant: every exit reap has handed out so far is reported in
-     * events[0..*event_count-1], or belonged to no child. */
-    while (event_capacity - *event_count >= EVENTS_PER_EXIT_MAX) {
-        uint32_t exited_pid = 0;
-        int exit_code = 0;
-        int signal_number = 0;
-        if (supervisor->ops->reap(supervisor->ctx, &exited_pid, &exit_code, &signal_number) != GT_OK
-            || exited_pid == 0) {
-            return;   /* nothing left to collect (or reap failed: next pass) */
-        }
-        uint8_t child_id = child_id_for_pid(supervisor, exited_pid);
-        if (child_id != 0) {
-            handle_exit(supervisor, child_id, exit_code, signal_number, now_ms, events,
-                        event_count);
-        }
-    }
-}
-
 /* Phase 2: look at every running child once.
  *   - Already SIGKILLed and not yet reaped: report UNKILLABLE every
  *     GT_SUP_UNKILLABLE_REPORT_MS, and never kill it twice.
@@ -371,7 +294,7 @@ size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
         return 0;
     }
     size_t event_count = 0;
-    reap_exits(supervisor, now_ms, events, event_capacity, &event_count);
+    gt_sup_reap_exits(supervisor, now_ms, events, event_capacity, &event_count);
     if (supervisor->shutting_down) {
         stop_next_child(supervisor, now_ms, events, event_capacity, &event_count);
         return event_count;   /* no health kills and no (re)starts */
