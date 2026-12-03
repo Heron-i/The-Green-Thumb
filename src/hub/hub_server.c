@@ -16,6 +16,7 @@
 #include "hub_server.h"
 
 #include "gt_clock.h"
+#include "hub_event_log.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -58,62 +59,6 @@ typedef enum {
     PASS_POLL_FAILED    /* poll() failed with something other than EINTR */
 } pass_outcome;
 
-/* The name a sensor_id is logged as. A `switch` jumps straight to the
- * `case` matching the value, or to `default` when none matches. */
-static const char *sensor_name(uint8_t sensor_id)
-{
-    switch (sensor_id) {
-    case GT_SENSOR_LIGHT:
-        return "light";
-    case GT_SENSOR_SOIL:
-        return "soil";
-    default:
-        return "unknown";
-    }
-}
-
-/* The key=value fields for one hub event, so each line carries its facts
- * (expected and got counters, the restart's two times, ...). */
-static void hub_event_fields(unsigned flag, const gt_hub_result *result, const gt_msg *message,
-                             char *fields, size_t fields_size)
-{
-    const char *sensor = sensor_name(message->sensor_id);
-    unsigned long counter = (unsigned long)message->counter;
-    unsigned long expected = (unsigned long)result->expected_counter;
-    if (flag == GT_HUB_EV_READING_INVALID) {
-        snprintf(fields, fields_size, "sensor=%s counter=%lu value=%lu", sensor, counter,
-                 (unsigned long)message->value);
-    } else if (flag == GT_HUB_EV_DUPLICATE || flag == GT_HUB_EV_SEQ_GAP) {
-        snprintf(fields, fields_size, "sensor=%s expected=%lu got=%lu", sensor, expected, counter);
-    } else if (flag == GT_HUB_EV_SENSOR_RESTART) {
-        snprintf(fields, fields_size, "sensor=%s last_seen_us=%llu first_us=%llu", sensor,
-                 (unsigned long long)result->last_seen_us,
-                 (unsigned long long)result->record.timestamp_us);
-    } else {
-        snprintf(fields, fields_size, "sensor=%s", sensor);
-    }
-}
-
-/* Log every GT_HUB_EV_* bit in result->events, one line each, lowest bit
- * first. */
-static void log_hub_events(const serve_state *state, const gt_hub_result *result,
-                           const gt_msg *message)
-{
-    /* Invariant: every set bit below `flag` has been logged. */
-    for (unsigned flag = 1u; flag != 0u && flag <= result->events; flag <<= 1) {
-        if ((result->events & flag) == 0) {
-            continue;   /* this event didn't happen */
-        }
-        gt_hub_event event;
-        if (gt_hub_event_describe(flag, &event) != GT_OK) {
-            continue;   /* not a known event: nothing to log it as */
-        }
-        char fields[128];
-        hub_event_fields(flag, result, message, fields, sizeof fields);
-        state->config->log(state->config->log_ctx, event.level, event.name, fields);
-    }
-}
-
 /* True when `candidate` (any connection other than the newest) is still
  * open and belongs to sensor_id, so it is an older duplicate to close. */
 static bool is_older_duplicate(const sensor_connection *candidate, uint8_t sensor_id)
@@ -142,56 +87,18 @@ static void close_older_duplicates(serve_state *state, size_t keep_index)
         }
         candidate->marked_for_close = true;
         char fields[32];
-        snprintf(fields, sizeof fields, "sensor=%s", sensor_name(sensor_id));
+        snprintf(fields, sizeof fields, "sensor=%s", gt_hub_sensor_name(sensor_id));
         state->config->log(state->config->log_ctx, GT_LOG_WARN, "sensor_duplicate_client", fields);
     }
 }
 
-/* The key=value fields for one sender event, from the sender's stats:
- * seq_resume says where numbering continued (resume_seq, not next_seq,
- * which the same pump may already have moved past), hub_queue_full how
- * many records have been refused, and a bad reply is marked peer=storage
- * to tell it apart from a sensor's bad frame. Returns false for the other
- * events, which carry no fields. */
-static bool sender_event_fields(unsigned flag, const gt_hub_send_stats *stats, char *fields,
-                                size_t fields_size)
-{
-    switch (flag) {
-    case GT_HUB_SENDER_EV_RESUMED:
-        snprintf(fields, fields_size, "next_seq=%lu", (unsigned long)stats->resume_seq);
-        break;
-    case GT_HUB_SENDER_EV_QUEUE_FULL:
-        snprintf(fields, fields_size, "refused=%lu", (unsigned long)stats->refused);
-        break;
-    case GT_HUB_SENDER_EV_BAD_REPLY:
-        snprintf(fields, fields_size, "peer=storage");
-        break;
-    default:
-        return false;
-    }
-    return true;
-}
-
-/* Log every GT_HUB_SENDER_EV_* bit in `events`, one line each, with the
- * fields sender_event_fields gives it (or none). */
+/* Log every GT_HUB_SENDER_EV_* bit in `events`, with the sender's current
+ * stats for the lines that carry them (see hub_event_log.h). */
 static void log_sender_events(const serve_state *state, unsigned events)
 {
     gt_hub_send_stats stats;
     gt_hub_sender_stats(state->config->sender, &stats);
-    /* Invariant: every set bit below `flag` has been logged. */
-    for (unsigned flag = 1u; flag != 0u && flag <= events; flag <<= 1) {
-        if ((events & flag) == 0) {
-            continue;   /* this event didn't happen */
-        }
-        gt_hub_event event;
-        if (gt_hub_sender_event_describe(flag, &event) != GT_OK) {
-            continue;   /* not a known event: nothing to log it as */
-        }
-        char fields[64];
-        bool has_fields = sender_event_fields(flag, &stats, fields, sizeof fields);
-        state->config->log(state->config->log_ctx, event.level, event.name,
-                           has_fields ? fields : NULL);
-    }
+    gt_hub_log_sender_events(state->config, events, &stats);
 }
 
 /* True when recv() returned no message only because none was waiting
@@ -229,18 +136,7 @@ static read_outcome read_one_message(serve_state *state, size_t connection_index
     gt_msg message;
     gt_status decoded = gt_ipc_frame_decode(frame_buffer, (long)received, &message);
     if (decoded != GT_OK) {
-        char fields[48];
-        snprintf(fields, sizeof fields, "sensor=%s len=%ld", sensor_name(connection->sensor_id),
-                 (long)received);
-        /* GT_ERR_IO means the sensor hung up (a normal goodbye, INFO);
-         * anything else is a malformed frame (WARN). */
-        gt_log_level level = GT_LOG_WARN;
-        const char *event_name = "ipc_bad_message";
-        if (decoded == GT_ERR_IO) {
-            level = GT_LOG_INFO;
-            event_name = "sensor_disconnected";
-        }
-        state->config->log(state->config->log_ctx, level, event_name, fields);
+        gt_hub_log_frame_error(state->config, connection->sensor_id, decoded, (long)received);
         return READ_CLOSE;
     }
 
@@ -252,7 +148,7 @@ static read_outcome read_one_message(serve_state *state, size_t connection_index
         return READ_CLOSE;   /* can't happen: the frame decoded */
     }
     connection->sensor_id = message.sensor_id;
-    log_hub_events(state, &result, &message);
+    gt_hub_log_hub_events(state->config, &result, &message);
     if (result.events & GT_HUB_EV_NEW_CLIENT) {
         close_older_duplicates(state, connection_index);
     }
@@ -315,17 +211,7 @@ static void housekeeping(serve_state *state)
 {
     uint64_t now_ms = gt_monotonic_ms();
     unsigned timed_out = gt_hub_check_timeouts(state->config->hub, now_ms);
-    gt_hub_event timeout_event;
-    gt_hub_event_describe(GT_HUB_EV_TIMEOUT, &timeout_event);
-    /* Invariant: every timed-out sensor before sensor_id has been logged. */
-    for (uint8_t sensor_id = GT_SENSOR_LIGHT; sensor_id <= GT_SENSOR_SOIL; sensor_id++) {
-        if (timed_out & (1u << sensor_id)) {
-            char fields[32];
-            snprintf(fields, sizeof fields, "sensor=%s", sensor_name(sensor_id));
-            state->config->log(state->config->log_ctx, timeout_event.level, timeout_event.name,
-                               fields);
-        }
-    }
+    gt_hub_log_timeouts(state->config, timed_out);
     unsigned sender_events = 0;
     gt_hub_sender_pump(state->config->sender, now_ms, &sender_events);
     log_sender_events(state, sender_events);
