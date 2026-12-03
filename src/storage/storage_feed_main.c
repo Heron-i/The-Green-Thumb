@@ -29,6 +29,7 @@
  * Usage: storage_feed [-r] /run/plantpi/storage.sock COUNT [RATE_HZ]
  *   RATE_HZ defaults to 10; 0 sends as fast as possible. */
 #include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -41,6 +42,7 @@
 
 #include "gt_clock.h"
 #include "log_record.h"
+#include "parse_num.h"
 #include "storage_proto.h"
 
 #define REPLY_WAIT_MS 2000
@@ -54,19 +56,6 @@ static void on_stop(int signo)
 {
     (void)signo;
     stop_requested = 1;
-}
-
-/* Parse a whole non-negative decimal number. Returns 1 on success. */
-static int parse_count(const char *text, unsigned long *value_out)
-{
-    char *end = NULL;
-    errno = 0;
-    unsigned long value = strtoul(text, &end, 10);
-    if (errno != 0 || end == text || *end != '\0' || text[0] == '-') {
-        return 0;
-    }
-    *value_out = value;
-    return 1;
 }
 
 /* Connect to storage.sock. Returns the fd, or -1 after printing why
@@ -235,8 +224,8 @@ static int parse_feed_args(int argc, char **argv, feed_opts *opts)
     opts->sock_path = argv[arg_base];
     opts->count = 0;
     opts->rate_hz = 10;
-    if ((args_left != 2 && args_left != 3) || !parse_count(argv[arg_base + 1], &opts->count)
-        || (args_left == 3 && !parse_count(argv[arg_base + 2], &opts->rate_hz))) {
+    if ((args_left != 2 && args_left != 3) || !gt_parse_ulong(argv[arg_base + 1], 0, ULONG_MAX, &opts->count)
+        || (args_left == 3 && !gt_parse_ulong(argv[arg_base + 2], 0, ULONG_MAX, &opts->rate_hz))) {
         fprintf(stderr, "usage: %s [-r] /run/plantpi/storage.sock COUNT [RATE_HZ]\n",
                 argv[0]);
         return 0;

@@ -57,6 +57,7 @@
 #include "gt_log.h"
 #include "heartbeat.h"
 #include "listen_sock.h"
+#include "parse_num.h"
 #include "storage.h"
 #include "storage_pending.h"
 #include "storage_server.h"
@@ -190,23 +191,6 @@ static void wait_for_clock_if_empty(const char *log_dir, storage_heartbeat *hear
     log_line(NULL, synced ? GT_LOG_INFO : GT_LOG_WARN, "clock_wait_done", fields);
 }
 
-/* Parse a whole decimal number from 1 to max_value. Returns 1 on success;
- * *value_out is untouched on failure. */
-static int parse_bounded(const char *text, unsigned long max_value, unsigned long *value_out)
-{
-    if (text[0] < '0' || text[0] > '9') {
-        return 0;   /* empty, or a sign/space strtoul would accept */
-    }
-    char *end = NULL;
-    errno = 0;
-    unsigned long value = strtoul(text, &end, 10);
-    if (errno != 0 || *end != '\0' || value == 0 || value > max_value) {
-        return 0;
-    }
-    *value_out = value;
-    return 1;
-}
-
 /* Read the optional "-n N" and "-t T_SECONDS" pairs at the front of argv,
  * in either order, into *batch_out and *age_s_out (left at their defaults
  * if not given). N runs from 1 to the pending buffer's size, T from 1 s to
@@ -222,10 +206,10 @@ static int parse_batch_options(int argc, char **argv, unsigned long *batch_out,
         const char *flag = argv[arg_index];
         int ok = 0;   /* stays 0 for an unknown or repeated option */
         if (strcmp(flag, "-n") == 0 && !seen_batch) {
-            seen_batch = parse_bounded(argv[arg_index + 1], GT_PENDING_MAX_RECORDS, batch_out);
+            seen_batch = gt_parse_ulong(argv[arg_index + 1], 1, GT_PENDING_MAX_RECORDS, batch_out);
             ok = seen_batch;
         } else if (strcmp(flag, "-t") == 0 && !seen_age) {
-            seen_age = parse_bounded(argv[arg_index + 1], BATCH_AGE_MAX_S, age_s_out);
+            seen_age = gt_parse_ulong(argv[arg_index + 1], 1, BATCH_AGE_MAX_S, age_s_out);
             ok = seen_age;
         }
         if (!ok) {
