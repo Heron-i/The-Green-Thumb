@@ -15,12 +15,13 @@
  * CLOCK_MONOTONIC drives timeouts and the sender's backoff. */
 #include "hub_server.h"
 
+#include "gt_clock.h"
+
 #include <errno.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 /* One sensor connection. sensor_id is 0 until its first accepted message
@@ -56,31 +57,6 @@ typedef enum {
     PASS_STOPPED,       /* the stop pipe fired; everything was drained */
     PASS_POLL_FAILED    /* poll() failed with something other than EINTR */
 } pass_outcome;
-
-/* Unit conversions for the two clocks below (a timespec holds whole seconds
- * plus nanoseconds). */
-#define MICROSECONDS_PER_SECOND     1000000u
-#define MILLISECONDS_PER_SECOND     1000u
-#define NANOSECONDS_PER_MICROSECOND 1000u
-#define NANOSECONDS_PER_MILLISECOND 1000000u
-
-/* Wall-clock time in us since the epoch: what records are stamped with. */
-static uint64_t wall_clock_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    return (uint64_t)now.tv_sec * MICROSECONDS_PER_SECOND +
-           (uint64_t)now.tv_nsec / NANOSECONDS_PER_MICROSECOND;
-}
-
-/* Monotonic time in ms: timeouts and backoff, never jumping with NTP. */
-static uint64_t monotonic_ms(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * MILLISECONDS_PER_SECOND +
-           (uint64_t)now.tv_nsec / NANOSECONDS_PER_MILLISECOND;
-}
 
 /* The name a sensor_id is logged as. A `switch` jumps straight to the
  * `case` matching the value, or to `default` when none matches. */
@@ -268,7 +244,7 @@ static read_outcome read_one_message(serve_state *state, size_t connection_index
         return READ_CLOSE;
     }
 
-    const gt_hub_clock now = { .wall_us = wall_clock_us(), .mono_ms = monotonic_ms() };
+    const gt_hub_clock now = { .wall_us = gt_wall_us(), .mono_ms = gt_monotonic_ms() };
     gt_hub_result result;
     gt_status accepted =
         gt_hub_accept(state->config->hub, connection->connection_id, &message, &now, &result);
@@ -337,7 +313,7 @@ static void accept_sensor(serve_state *state, int listen_fd)
  * the sender connect, read seq_resume or send, and log what it reports. */
 static void housekeeping(serve_state *state)
 {
-    uint64_t now_ms = monotonic_ms();
+    uint64_t now_ms = gt_monotonic_ms();
     unsigned timed_out = gt_hub_check_timeouts(state->config->hub, now_ms);
     gt_hub_event timeout_event;
     gt_hub_event_describe(GT_HUB_EV_TIMEOUT, &timeout_event);
@@ -496,7 +472,7 @@ static void finish_pass(serve_state *state, const struct pollfd *listener_entry,
     }
     housekeeping(state);
     if (state->config->on_pass != NULL) {
-        state->config->on_pass(state->config->pass_ctx, monotonic_ms());
+        state->config->on_pass(state->config->pass_ctx, gt_monotonic_ms());
     }
 }
 
