@@ -124,6 +124,15 @@ static void note_message(sensor_track *track, uint32_t conn_id, const gt_msg *me
     track->stale = 0;
 }
 
+/* 1 if every pointer gt_hub_accept needs was given (none is NULL). */
+static int accept_args_present(const gt_hub *hub, const gt_msg *message,
+                               const gt_hub_clock *now, const gt_hub_result *result)
+{
+    int inputs_present = hub != NULL && message != NULL;
+    int outputs_present = now != NULL && result != NULL;
+    return inputs_present && outputs_present;
+}
+
 /* Judge one message, then remember it (see hub.h for the full contract).
  * The decision is built in a local and copied out at the end, so *result
  * is untouched on GT_ERR_INVAL. The GAP's timestamp and last_seen_us are
@@ -131,8 +140,7 @@ static void note_message(sensor_track *track, uint32_t conn_id, const gt_msg *me
 gt_status gt_hub_accept(gt_hub *hub, uint32_t conn_id, const gt_msg *message,
                         const gt_hub_clock *now, gt_hub_result *result)
 {
-    if (hub == NULL || message == NULL || now == NULL || result == NULL ||
-        !message_is_valid(message)) {
+    if (!accept_args_present(hub, message, now, result) || !message_is_valid(message)) {
         return GT_ERR_INVAL;
     }
     sensor_track *track = &hub->sensors[message->sensor_id];
