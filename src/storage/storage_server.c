@@ -164,6 +164,30 @@ gt_status gt_storage_serve(gt_storage *storage, int listen_fd, int stop_fd,
     return gt_storage_serve_with_pass(storage, listen_fd, stop_fd, log, log_ctx, NULL, NULL);
 }
 
+/* Act on one poll() round: waits[0] is the listener, waits[1] the stop
+ * pipe, waits[2] the hub's connection. conn_fd is an int * (a pointer to
+ * the caller's variable) because a dropped or newly accepted hub changes
+ * which connection the loop uses. Returns 1 if the stop pipe fired (the
+ * hub's waiting frames are already drained), else 0. */
+static int handle_ready(gt_storage *storage, int listen_fd, const struct pollfd waits[3],
+                        int *conn_fd, gt_storage_log_fn log, void *log_ctx)
+{
+    /* Frames before connects, as in hub_listen: a new entry's revents
+     * is never read in the round it was added. */
+    if (*conn_fd >= 0 && (waits[2].revents & (POLLIN | POLLHUP | POLLERR))
+        && read_frame(storage, *conn_fd, log, log_ctx) == FRAME_CLOSE) {
+        *conn_fd = drop_hub(*conn_fd, log, log_ctx);
+    }
+    if (waits[0].revents & POLLIN) {
+        *conn_fd = accept_hub(storage, listen_fd, *conn_fd, log, log_ctx);
+    }
+    if (waits[1].revents & POLLIN) {
+        *conn_fd = drain_on_stop(storage, *conn_fd, log, log_ctx);
+        return 1;
+    }
+    return 0;
+}
+
 /* The loop itself (storage_server.h). poll() waits at most
  * GT_STORAGE_POLL_MS, so every pass ends within a second and on_pass (the
  * heartbeat) runs even when the hub sends nothing. */
@@ -191,19 +215,8 @@ gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int sto
             status = GT_ERR_IO;
             break;
         }
-
-        /* Frames before connects, as in hub_listen: a new entry's revents
-         * is never read in the round it was added. */
-        if (conn_fd >= 0 && (waits[2].revents & (POLLIN | POLLHUP | POLLERR))
-            && read_frame(storage, conn_fd, log, log_ctx) == FRAME_CLOSE) {
-            conn_fd = drop_hub(conn_fd, log, log_ctx);
-        }
-        if (waits[0].revents & POLLIN) {
-            conn_fd = accept_hub(storage, listen_fd, conn_fd, log, log_ctx);
-        }
-        if (waits[1].revents & POLLIN) {
-            conn_fd = drain_on_stop(storage, conn_fd, log, log_ctx);
-            break;
+        if (handle_ready(storage, listen_fd, waits, &conn_fd, log, log_ctx)) {
+            break;   /* stop pipe fired */
         }
         if (on_pass != NULL) {
             on_pass(pass_ctx, gt_monotonic_ms());   /* e.g. storage_main's heartbeat */
