@@ -50,14 +50,37 @@ static int join_path(char out[GT_SUP_PATH_MAX], const char *dir, const char *nam
     return length > 0 && length < GT_SUP_PATH_MAX;
 }
 
-/* `&&` stops at the first path that doesn't fit. */
+/* One path to build: "<dir>/<name>" written into `out`.
+ * `char *` points at text that will be written to (a buffer in
+ * gt_sup_paths); `const char *` points at text that is only read. */
+typedef struct {
+    char       *out;    /* one of the GT_SUP_PATH_MAX buffers in gt_sup_paths */
+    const char *dir;    /* options->run_dir or options->bin_dir */
+    const char *name;   /* the file name after the slash */
+} path_join;
+
+/* Build every path from the table below, in order, and stop at the first
+ * that doesn't fit. The table is an array of path_join structs, each
+ * written as { out, dir, name }; sizeof(whole array) / sizeof(one row)
+ * counts its rows, so adding a row needs no other change. */
 int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths)
 {
-    return join_path(paths->sup_sock, options->run_dir, "sup.sock")
-        && join_path(paths->storage_sock, options->run_dir, "storage.sock")
-        && join_path(paths->hub_sock, options->run_dir, "hub.sock")
-        && join_path(paths->storage_program, options->bin_dir, "storage_main")
-        && join_path(paths->hub_program, options->bin_dir, "hub_main")
-        && join_path(paths->light_program, options->bin_dir, "light_sensor")
-        && join_path(paths->soil_program, options->bin_dir, "soil_sensor");
+    const path_join joins[] = {
+        { paths->sup_sock,        options->run_dir, "sup.sock" },
+        { paths->storage_sock,    options->run_dir, "storage.sock" },
+        { paths->hub_sock,        options->run_dir, "hub.sock" },
+        { paths->storage_program, options->bin_dir, "storage_main" },
+        { paths->hub_program,     options->bin_dir, "hub_main" },
+        { paths->light_program,   options->bin_dir, "light_sensor" },
+        { paths->soil_program,    options->bin_dir, "soil_sensor" },
+    };
+    size_t join_count = sizeof joins / sizeof joins[0];
+    /* Invariant: joins[0..join_index-1] were all built and fit. */
+    for (size_t join_index = 0; join_index < join_count; join_index++) {
+        const path_join *join = &joins[join_index];
+        if (!join_path(join->out, join->dir, join->name)) {
+            return 0;
+        }
+    }
+    return 1;
 }
