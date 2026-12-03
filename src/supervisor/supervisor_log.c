@@ -6,29 +6,67 @@
  * only passes the results to gt_log_format and prints. The soak report and
  * the fault-isolation tests (SoakTargets.md C4) search for exactly these
  * names and keys, so they are pinned by tests/supervisor/test_sup_log.c. Pure string
- * building: no I/O. */
+ * building: no I/O.
+ *
+ * Each line is one gt_log_format line, component "supervisor":
+ *   kind          event name          level  fields
+ *   START         child_start         INFO   child=hub pid=1001
+ *   SPAWN_ERROR   child_start_failed  WARN   child=hub reason=spawn retry_in_ms=V
+ *   START_FAILED  child_start_failed  WARN   child=hub pid=N
+ *                 (follows that child's EXIT line, which has the code)
+ *   EXIT          child_exit          WARN   child=hub pid=N code=C signal=S
+ *                                            cause=crash|supervisor|external
+ *                                            restart_in_ms=V
+ *                 (during shutdown:   INFO   ... cause=shutdown restart_in_ms=0)
+ *   TIMEOUT       heartbeat_timeout   WARN   child=hub pid=N progress=V
+ *   STALLED       heartbeat_stalled   WARN   child=storage pid=N stall_ms=V
+ *   DEGRADED      child_degraded      ERROR  child=hub failures=V
+ *   UNKILLABLE    child_unkillable    ERROR  child=hub pid=N since_kill_ms=V
+ *   STOP          child_stop          INFO   child=soil pid=N
+ *   KILL_FORCED   child_kill_forced   WARN   child=soil pid=N since_term_ms=V
+ *
+ * EXIT's cause: an EXIT with value 0 happened during shutdown (no restart
+ * is ever 0 ms away otherwise), so "shutdown"; else "supervisor" if it
+ * sent the SIGKILL; else "external" for a signal 9 it didn't send (the
+ * OOM killer, or kill -9 by hand); else "crash". A shutdown exit is INFO,
+ * so a clean end of a soak logs no WARN child_exit. */
 #include "supervisor.h"
 
 #include <stdio.h>
 #include <string.h>
 
-/* The event's log name (supervisor.h). A `switch` picks one `case` by the
- * value of `kind`; any kind not listed falls to `default`. */
+/* Log name for each event kind, indexed by the kind's number. The
+ * `[GT_SUP_EV_START] = ...` form (a "designated initializer") puts each
+ * string at that index; index 0 has no entry, so C fills it with NULL.
+ * `const char *const`: neither the strings nor the table can change. */
+static const char *const EVENT_NAMES[] = {
+    [GT_SUP_EV_START]        = "child_start",
+    [GT_SUP_EV_SPAWN_ERROR]  = "child_start_failed",
+    [GT_SUP_EV_EXIT]         = "child_exit",
+    [GT_SUP_EV_START_FAILED] = "child_start_failed",
+    [GT_SUP_EV_TIMEOUT]      = "heartbeat_timeout",
+    [GT_SUP_EV_STALLED]      = "heartbeat_stalled",
+    [GT_SUP_EV_DEGRADED]     = "child_degraded",
+    [GT_SUP_EV_UNKILLABLE]   = "child_unkillable",
+    [GT_SUP_EV_STOP]         = "child_stop",
+    [GT_SUP_EV_KILL_FORCED]  = "child_kill_forced",
+};
+
+/* How many entries EVENT_NAMES has: the table's total size divided by
+ * the size of one entry. */
+#define EVENT_NAME_COUNT (sizeof EVENT_NAMES / sizeof EVENT_NAMES[0])
+
+/* The event's log name (supervisor.h). A kind past the end of the table,
+ * or one with no entry (like 0), is "unknown_event", never NULL. */
 const char *gt_sup_event_name(gt_sup_event_kind kind)
 {
-    switch (kind) {
-    case GT_SUP_EV_START:        return "child_start";
-    case GT_SUP_EV_SPAWN_ERROR:  return "child_start_failed";
-    case GT_SUP_EV_EXIT:         return "child_exit";
-    case GT_SUP_EV_START_FAILED: return "child_start_failed";
-    case GT_SUP_EV_TIMEOUT:      return "heartbeat_timeout";
-    case GT_SUP_EV_STALLED:      return "heartbeat_stalled";
-    case GT_SUP_EV_DEGRADED:     return "child_degraded";
-    case GT_SUP_EV_UNKILLABLE:   return "child_unkillable";
-    case GT_SUP_EV_STOP:         return "child_stop";
-    case GT_SUP_EV_KILL_FORCED:  return "child_kill_forced";
-    default:                     return "unknown_event";
+    const char *name = NULL;
+    /* Cast to unsigned: a negative kind becomes a huge number, so it fails
+     * this check too instead of indexing before the table. */
+    if ((unsigned)kind < EVENT_NAME_COUNT) {
+        name = EVENT_NAMES[kind];
     }
+    return name != NULL ? name : "unknown_event";
 }
 
 /* The child's name for log lines (supervisor.h). */

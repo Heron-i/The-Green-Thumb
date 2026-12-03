@@ -29,20 +29,20 @@
  * Usage: storage_feed [-r] /run/plantpi/storage.sock COUNT [RATE_HZ]
  *   RATE_HZ defaults to 10; 0 sends as fast as possible. */
 #include <errno.h>
-#include <poll.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "gt_clock.h"
 #include "log_record.h"
+#include "parse_num.h"
+#include "storage_feed_client.h"
 #include "storage_proto.h"
-
-#define REPLY_WAIT_MS 2000
 
 /* Set by SIGTERM / SIGINT. sig_atomic_t is the integer type a signal
  * handler may safely write; volatile makes the loop re-read it each pass. */
@@ -53,99 +53,6 @@ static void on_stop(int signo)
 {
     (void)signo;
     stop_requested = 1;
-}
-
-/* Parse a whole non-negative decimal number. Returns 1 on success. */
-static int parse_count(const char *text, unsigned long *value_out)
-{
-    char *end = NULL;
-    errno = 0;
-    unsigned long value = strtoul(text, &end, 10);
-    if (errno != 0 || end == text || *end != '\0' || text[0] == '-') {
-        return 0;
-    }
-    *value_out = value;
-    return 1;
-}
-
-/* Connect to storage.sock. Returns the fd, or -1 after printing why
- * (unless quiet is set). */
-static int connect_storage(const char *path, int quiet)
-{
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof addr);
-    if (strlen(path) >= sizeof addr.sun_path) {
-        fprintf(stderr, "storage_feed: socket path too long\n");
-        return -1;
-    }
-    addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, path, strlen(path) + 1);
-    int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
-    if (fd < 0 || connect(fd, (const struct sockaddr *)&addr, sizeof addr) != 0) {
-        if (!quiet) {
-            fprintf(stderr, "storage_feed: %s: %s\n", path, strerror(errno));
-        }
-        if (fd >= 0) {
-            close(fd);
-        }
-        return -1;
-    }
-    return fd;
-}
-
-/* Wait for and decode the seq_resume reply. Returns 1 on success. */
-static int read_resume(int fd, gt_resume *resume)
-{
-    struct pollfd wait_for = { .fd = fd, .events = POLLIN, .revents = 0 };
-    uint8_t reply[GT_RESUME_SIZE + 1];
-    if (poll(&wait_for, 1, REPLY_WAIT_MS) != 1) {
-        fprintf(stderr, "storage_feed: no seq_resume reply within %d ms\n", REPLY_WAIT_MS);
-        return 0;
-    }
-    ssize_t got = recv(fd, reply, sizeof reply, 0);
-    if (got != GT_RESUME_SIZE || gt_resume_decode(reply, resume) != GT_OK) {
-        fprintf(stderr, "storage_feed: bad seq_resume reply (%ld bytes)\n", (long)got);
-        return 0;
-    }
-    return 1;
-}
-
-/* Connect, read seq_resume, pick the next seq with gt_next_seq and print
- * the usual "seq_resume: ..." line. has_own/own_next are passed straight
- * to gt_next_seq. quiet hides connect errors (reconnect mode expects them
- * while storage is down). Returns the fd, or -1 on any failure. */
-static int open_session(const char *path, int quiet, int has_own,
-                        uint32_t own_next, uint32_t *next_out)
-{
-    int fd = connect_storage(path, quiet);
-    gt_resume resume;
-    if (fd < 0 || !read_resume(fd, &resume)) {
-        if (fd >= 0) {
-            close(fd);
-        }
-        return -1;
-    }
-    if (gt_next_seq(has_own, own_next, &resume, next_out) != GT_OK) {
-        fprintf(stderr, "storage_feed: no next seq after %lu\n", (unsigned long)resume.seq);
-        close(fd);
-        return -1;
-    }
-    if (resume.has_last) {
-        printf("seq_resume: last=%lu, sending from %lu\n", (unsigned long)resume.seq,
-               (unsigned long)*next_out);
-    } else {
-        printf("seq_resume: empty log, sending from %lu\n", (unsigned long)*next_out);
-    }
-    return fd;
-}
-
-/* Wall-clock time in us since the epoch, stamped into each record as the
- * hub would. */
-static uint64_t wall_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
 }
 
 /* What one pass of the send loop came to. An enum gives names to a small
@@ -171,8 +78,8 @@ typedef struct {
 static feed_result send_next(feed_state *state, const char *sock_path, int reconnect)
 {
     if (state->fd < 0) {
-        state->fd = open_session(sock_path, 1, state->sent > 0, state->own_next,
-                                 &state->own_next);
+        state->fd = gt_feed_open_session(sock_path, 1, state->sent > 0, state->own_next,
+                                         &state->own_next);
         if (state->fd < 0) {
             const struct timespec retry_wait = { 0, 100000000L }; /* 100 ms */
             nanosleep(&retry_wait, NULL);
@@ -181,7 +88,7 @@ static feed_result send_next(feed_state *state, const char *sock_path, int recon
     }
     const gt_record record = {
         .type = GT_REC_DATA, .sensor_id = GT_SENSOR_LIGHT,
-        .seq = state->own_next, .timestamp_us = wall_us(),
+        .seq = state->own_next, .timestamp_us = gt_wall_us(),
         .value = (uint32_t)state->sent,
     };
     uint8_t wire[GT_REC_SIZE];
@@ -243,8 +150,8 @@ static int parse_feed_args(int argc, char **argv, feed_opts *opts)
     opts->sock_path = argv[arg_base];
     opts->count = 0;
     opts->rate_hz = 10;
-    if ((args_left != 2 && args_left != 3) || !parse_count(argv[arg_base + 1], &opts->count)
-        || (args_left == 3 && !parse_count(argv[arg_base + 2], &opts->rate_hz))) {
+    if ((args_left != 2 && args_left != 3) || !gt_parse_ulong(argv[arg_base + 1], 0, ULONG_MAX, &opts->count)
+        || (args_left == 3 && !gt_parse_ulong(argv[arg_base + 2], 0, ULONG_MAX, &opts->rate_hz))) {
         fprintf(stderr, "usage: %s [-r] /run/plantpi/storage.sock COUNT [RATE_HZ]\n",
                 argv[0]);
         return 0;
@@ -301,7 +208,7 @@ int main(int argc, char **argv)
     struct timespec delay = rate_to_delay(opts.rate_hz);
     feed_state state = { .fd = -1, .own_next = 0, .first_seq = 0, .sent = 0 };
     if (!opts.reconnect) {
-        state.fd = open_session(opts.sock_path, 0, 0, 0, &state.own_next);
+        state.fd = gt_feed_open_session(opts.sock_path, 0, 0, 0, &state.own_next);
         if (state.fd < 0) {
             return 1;
         }

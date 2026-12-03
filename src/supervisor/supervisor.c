@@ -17,7 +17,11 @@
 #include <string.h>
 
 /* Wait before the next start of a child that has failed `failures` times
- * in a row (supervisor.h). The degraded check comes first, so the
+ * in a row (supervisor.h; Mechanism E step E2, DESIGN.md Failure-mode
+ * table, Supervisor rows "Child fails to start" and "Restart storm"). The
+ * failure count goes back to 0 once the child stays healthy for 60 s
+ * (step E4). The first start (0 failures) is immediate.
+ * The degraded check comes first, so the
  * doubling loop only ever sees a count below GT_SUP_DEGRADED_AFTER, and
  * the loop stops as soon as the wait reaches the cap: the wait never gets
  * past 2 x 30 s, far below what a uint32_t holds, whatever `failures` is.
@@ -43,13 +47,21 @@ uint32_t gt_sup_backoff_ms(uint32_t failures)
 
 /* Whether a child that has failed `failures` times in a row is
  * persistently degraded (supervisor.h). Uses the same threshold as the
- * 5 min wait in gt_sup_backoff_ms, so the two can never disagree. */
+ * 5 min wait in gt_sup_backoff_ms, so the two can never disagree. The
+ * supervisor logs child_degraded once, on the failure that first makes
+ * this 1. */
 int gt_sup_is_degraded(uint32_t failures)
 {
     return failures >= GT_SUP_DEGRADED_AFTER;
 }
 
-/* Start watching a just-forked child (supervisor.h). Every field is set,
+/* Heartbeat deadlines (step E3; DESIGN.md Failure-mode table: "no
+ * heartbeat for 5 s", and the Storage fsync_slow row's 30 s allowance).
+ * Time is passed in as now_ms, so the tests need no clock, and there is
+ * no malloc. last_alive_ms is a uint64_t: a 64-bit ms count never wraps.
+ * has_beaten gates the start order (step E4).
+ *
+ * Start watching a just-forked child (supervisor.h). Every field is set,
  * so nothing recorded about the previous child (its stall, its progress,
  * whether it had beaten) carries over to this one. The fork time stands
  * in for a beat, which is what gives the child its first 5 s. */
@@ -69,7 +81,9 @@ void gt_sup_watch_start(gt_sup_watch *watch, uint32_t pid, uint64_t now_ms)
  * the whole job: a beat counts only if it came from the process now
  * being watched. A not-running watch has pid 0, and a decoded beat never
  * has pid 0 (gt_hb_decode rejects it), so the same comparison also drops
- * every beat while no child is running. */
+ * every beat while no child is running. A beat from another pid is
+ * typically a killed child's last beat still in the socket. A dropped
+ * beat changes nothing. */
 int gt_sup_watch_beat(gt_sup_watch *watch, const gt_hb *beat, uint64_t now_ms)
 {
     if (watch == NULL || beat == NULL) {
@@ -91,7 +105,9 @@ int gt_sup_watch_beat(gt_sup_watch *watch, const gt_hb *beat, uint64_t now_ms)
 
 /* Judge one child at now_ms (supervisor.h). The timeout is checked
  * before the stall, so a child that has stopped beating is reported as
- * hung even if its last beat also said "stalled". */
+ * hung even if its last beat also said "stalled". A now_ms earlier than
+ * last_alive_ms counts as no time passed, so an unsigned wrap can't cause
+ * a false timeout. */
 gt_sup_verdict gt_sup_watch_check(const gt_sup_watch *watch, uint64_t now_ms)
 {
     if (watch == NULL || watch->pid == 0) {
@@ -130,7 +146,9 @@ static int child_id_valid(unsigned child_id)
 }
 
 /* Register one child (supervisor.h). Only the argv pointer is stored;
- * the child starts on a later gt_sup_step, in child_id order. */
+ * the child starts on a later gt_sup_step, in child_id order (storage,
+ * hub, light, soil). A child never added is skipped, e.g. a run with no
+ * soil sensor. */
 gt_status gt_sup_add_child(gt_supervisor *supervisor, gt_child_id child_id, char *const argv[])
 {
     if (supervisor == NULL || argv == NULL || !child_id_valid((unsigned)child_id)) {
@@ -436,7 +454,33 @@ static void stop_next_child(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_e
  *     not running) starts again on its own, whatever the others are
  *     doing, so one child's crash never waits on or touches another.
  * Either way only once its backoff wait (next_start_ms) is over. Stops
- * early when `events` is full, so every start is reported. */
+ * early when `events` is full, so every start is reported.
+ *
+ * Phase 1 reaps every exited child (EXIT, maybe START_FAILED and
+ * DEGRADED) and schedules its restart after the backoff. An exit is only
+ * reaped while 3 event slots are free, so one that doesn't fit waits for
+ * the next pass instead of being lost.
+ * Phase 2 SIGKILLs any running child whose watch says TIMEOUT or STALLED,
+ * reports killed children not yet reaped (UNKILLABLE), and resets the
+ * failure count of a child healthy for GT_SUP_HEALTHY_RESET_MS.
+ *
+ * What each event's fields mean (the library never logs, like
+ * gt_health_record; supervisor_main turns each event into a log line):
+ *   kind          pid             value
+ *   START         new pid         -
+ *   SPAWN_ERROR   0               ms until the retry
+ *   EXIT          the exited pid  ms until the restart (child_backoff)
+ *   START_FAILED  the exited pid  -
+ *   TIMEOUT       the killed pid  progress from its last beat
+ *   STALLED       the killed pid  stall_ms from its last beat
+ *   DEGRADED      0               failures in a row (10)
+ *   UNKILLABLE    the killed pid  ms since the SIGKILL
+ *   STOP          the stopped pid -
+ *   KILL_FORCED   the killed pid  ms since the SIGTERM
+ * During shutdown an EXIT's value is 0: nothing will be restarted. EXIT
+ * also fills exit_code / signal_number (as reap gave them) and
+ * killed_by_supervisor (1 if the supervisor sent the SIGKILL), from which
+ * supervisor_main writes cause=crash / supervisor / external. */
 size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
                    gt_sup_event events[], size_t event_capacity)
 {
@@ -479,7 +523,21 @@ size_t gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
 
 /* Switch to shutdown (supervisor.h). Only sets the flag: the signals go
  * out from gt_sup_step, so they are reported as events like everything
- * else. A second call changes nothing. */
+ * else. A second call changes nothing.
+ * From the next gt_sup_step on (step E4c), the supervisor:
+ *   - keeps reaping and reporting exits, but no longer counts them as
+ *     failures and never restarts or starts anything;
+ *   - no longer kills children for a missed heartbeat;
+ *   - stops one child at a time in reverse start order (soil, light,
+ *     hub, storage): SIGTERM (STOP), then SIGKILL (KILL_FORCED) if it is
+ *     still running GT_SUP_STOP_GRACE_MS later (DESIGN.md Supervisor row
+ *     "Child ignores SIGTERM"). The next child is stopped only once this
+ *     one has been reaped, so the hub can still hand its queue to a
+ *     running storage, and storage stops last and flushes.
+ * Four children at 5 s each fit inside systemd's 30 s stop timeout (step
+ * E9). A killed child that is never reaped is reported as UNKILLABLE
+ * every 5 s, and the ones before it in the order keep waiting until
+ * systemd's stop timeout ends it. */
 void gt_sup_begin_shutdown(gt_supervisor *supervisor)
 {
     if (supervisor == NULL) {

@@ -1,10 +1,10 @@
 /* The flushing thread's side of storage (see storage.h).
  *
- * Purpose: everything that puts records on the card and moves the log
- * forward: flush (write + fsync, the durability point, with the cut back
- * to the committed offset after a failure), rollover (a new segment each
- * UTC day, plus retention deleting the oldest), and shutdown (a final
- * flush, then the clean-shutdown marker).
+ * Purpose: everything that puts records on the card: flush (write +
+ * fsync, the durability point, with the cut back to the committed offset
+ * after a failure) and shutdown (a final flush, then the clean-shutdown
+ * marker). Rollover, which also runs on this thread, is in
+ * storage_rollover.c.
  *
  * Only one thread ever calls these, so handle, active_name and
  * committed_offset are read and changed here without the lock; everything
@@ -58,7 +58,20 @@ static gt_status write_batch(gt_storage *storage, size_t byte_count, unsigned *e
     return GT_OK;
 }
 
-/* handle, committed_offset and degraded are read outside the lock: only
+/* Commit sequence (DESIGN.md "Commit sequence"):
+ *   1. lock, copy the pending records into the flush buffer, unlock;
+ *   2. write them at the end of the active segment, then fsync;
+ *   3. lock, drop them from the pending buffer and advance the committed
+ *      offset and seq, unlock.
+ * Records appended while the write is running stay pending for the next
+ * flush. A failed write or fsync keeps every record pending and marks
+ * storage degraded; the next flush first truncates the segment back to the
+ * committed offset, cutting off any partly written (torn) bytes, then
+ * writes the records again and fsyncs, so the file never holds a partial
+ * record or the same record twice. With nothing pending, nothing is
+ * written or fsynced.
+ *
+ * handle, committed_offset and degraded are read outside the lock: only
  * the one flushing thread ever changes them (see storage.h), and it
  * changes degraded under the lock so read_stats sees a consistent value.
  * Everything append touches is changed under the lock. */
@@ -133,114 +146,12 @@ gt_status gt_storage_flush(gt_storage *storage, unsigned *events_out)
     return GT_OK;
 }
 
-/* Step 3 of rollover: delete segments that are both before the window
- * (older than `cutoff`, the name of the window's first day) and not among
- * the newest retention_days segments. The active segment is never one of
- * them, but it is checked anyway. A failed delete is reported and the
- * others still go. */
-static void delete_old_segments(gt_storage *storage, const char *cutoff,
-                                unsigned retention_days, unsigned *events)
-{
-    char segments[GT_FILE_LIST_MAX][GT_FILE_NAME_MAX];
-    size_t segment_count = 0;
-    int marker_present = 0;   /* not used here: the marker is never deleted by retention */
-    if (gt_storage_list_segments(storage->ops, storage->ctx, segments, &segment_count,
-                      &marker_present) != GT_OK) {
-        *events |= GT_STORAGE_EV_RETENTION_ERROR;
-        return;
-    }
-    if (segment_count <= retention_days) {
-        return;   /* every segment is among the newest N */
-    }
-
-    /* Sorted oldest first, so the newest N are the last N: only
-     * segments[0 .. segment_count - retention_days - 1] may go.
-     * invariant: every candidate before old_index has been deleted or
-     * reported */
-    for (size_t old_index = 0; old_index < segment_count - retention_days; old_index++) {
-        const char *name = segments[old_index];
-        if (strcmp(name, cutoff) >= 0 || strcmp(name, storage->active_name) == 0) {
-            continue;
-        }
-        if (storage->ops->unlink(storage->ctx, name) != GT_OK) {
-            *events |= GT_STORAGE_EV_RETENTION_ERROR;
-            continue;
-        }
-        pthread_mutex_lock(&storage->lock);
-        storage->segments_deleted++;
-        pthread_mutex_unlock(&storage->lock);
-    }
-}
-
-/* Steps 1 and 2 of rollover, once the UTC day has moved past the active
- * segment's: finish the old segment, make `today` the active one, then
- * apply retention. Events are added to *events. */
-static gt_status switch_segment(gt_storage *storage, const char *today, uint64_t now_us,
-                                unsigned retention_days, unsigned *events)
-{
-    /* Records received before midnight belong in the old day's segment
-     * (PF-06), so flush them there first. If this flush fails, storage
-     * is degraded and the tail cut below runs as usual; the records stay
-     * pending and go into the new segment. */
-    unsigned flush_events = 0;
-    gt_storage_flush(storage, &flush_events);
-    *events |= flush_events;
-    if (storage->degraded
-        && (storage->ops->ftruncate(storage->ctx, storage->handle,
-                                    storage->committed_offset) != GT_OK
-            || storage->ops->fsync(storage->ctx, storage->handle) != GT_OK)) {
-        /* A failed flush may have left torn bytes at the end of the old
-         * segment. Once it stops being the newest, recovery never looks
-         * at it again, so the tail must be cut now or not at all. */
-        *events |= GT_STORAGE_EV_WRITE_ERROR;
-        return GT_ERR_IO;
-    }
-    int new_handle = -1;
-    if (gt_storage_create_segment(storage->ops, storage->ctx, today, now_us,
-                                  &new_handle) != GT_OK) {
-        *events |= GT_STORAGE_EV_SEGMENT_CREATE_ERROR;
-        return GT_ERR_IO;
-    }
-    storage->ops->close(storage->ctx, storage->handle);
-    storage->handle = new_handle;
-    memcpy(storage->active_name, today, GT_FILE_NAME_MAX);
-    storage->committed_offset = GT_SEG_HEADER_SZ;
-    *events |= GT_STORAGE_EV_ROLLOVER;
-
-    /* The window's first day: today minus (days - 1), never before the
-     * epoch. */
-    unsigned days = retention_days != 0 ? retention_days : GT_RETENTION_DAYS;
-    uint64_t window_us = (uint64_t)(days - 1) * 86400u * 1000000u;
-    char cutoff[GT_FILE_NAME_MAX];
-    gt_segment_name(now_us > window_us ? now_us - window_us : 0, cutoff);
-    delete_old_segments(storage, cutoff, days, events);
-    return GT_OK;
-}
-
-/* handle, active_name and committed_offset belong to the flushing thread
- * (see flush), so the switch to the new segment needs no lock: append
- * never reads them. */
-gt_status gt_storage_rollover(gt_storage *storage, uint64_t now_us, int clock_synced,
-                              unsigned retention_days, unsigned *events_out)
-{
-    unsigned events = 0;
-    gt_status status = GT_OK;
-    char today[GT_FILE_NAME_MAX];
-
-    if (storage == NULL || gt_segment_name(now_us, today) != GT_OK) {
-        status = GT_ERR_INVAL;
-    } else if (!clock_synced) {
-        events |= GT_STORAGE_EV_RETENTION_SKIPPED;
-    } else if (strcmp(today, storage->active_name) > 0) {
-        status = switch_segment(storage, today, now_us, retention_days, &events);
-    }
-    if (events_out != NULL) {
-        *events_out = events;
-    }
-    return status;
-}
-
-/* The marker is an empty file, so only its directory entry has to be
+/* DESIGN.md "On SIGTERM, the flush thread commits whatever is buffered,
+ * then writes a clean-shutdown marker". The marker is written only if the
+ * flush succeeded, so it never claims a shutdown lost nothing when it did.
+ * If only the marker fails, the records are committed but the next open
+ * reports an unclean shutdown that wasn't one.
+ * The marker is an empty file, so only its directory entry has to be
  * made durable: fsync_dir, no fsync of the file itself. */
 gt_status gt_storage_shutdown(gt_storage *storage, unsigned *events_out)
 {

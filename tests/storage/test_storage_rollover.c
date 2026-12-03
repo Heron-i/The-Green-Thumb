@@ -1,4 +1,4 @@
-/* Unit tests for daily rollover and retention (src/storage/storage_flush.c):
+/* Unit tests for daily rollover and retention (src/storage/storage_rollover.c):
  * gt_storage_rollover.
  *
  * Purpose: prove DESIGN.md "With what retention" and the clock rows of

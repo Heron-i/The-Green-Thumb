@@ -1,4 +1,4 @@
-/* Unit tests for storage's flush limits (src/storage/storage.c):
+/* Unit tests for storage's flush limits (src/storage/storage_state.c):
  * gt_storage_set_batch, seen through gt_storage_append and
  * gt_storage_flush_due.
  *

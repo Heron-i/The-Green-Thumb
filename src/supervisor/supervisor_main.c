@@ -432,58 +432,111 @@ static void supervise(const supervisor_options *options, const child_paths *path
     gt_sd_notify_close(&link.notifier);
 }
 
-/* The whole life of the process after the arguments are read. Returns
- * the exit code: 0 after a clean shutdown, 1 if start-up failed. */
+/* Every descriptor start-up opens. Each starts at -1 ("not open"), so
+ * release_start_up can tell what to close however far start-up got. */
+typedef struct {
+    int lock_fd;
+    int sup_fd;
+    int child_exit_pipe[2];
+    int stop_pipe[2];
+} start_up_fds;
+
+/* Start-up step 0: build every path, or say a directory name is too
+ * long. Returns 1 on success, 0 on failure. */
+static int paths_built(const supervisor_options *options, child_paths *paths)
+{
+    int built = build_paths(options, paths);
+    if (!built) {
+        fprintf(stderr, "supervisor_main: a directory name is too long\n");
+    }
+    return built;
+}
+
+/* Start-up step 2: take sup.sock's lock, or say why not. On failure
+ * gt_listen_lock leaves lock_fd at -1. Returns 1 on success, 0 on failure. */
+static int take_lock(const char *sup_sock_path, start_up_fds *fds)
+{
+    int already_running = 0;
+    int locked = gt_listen_lock(sup_sock_path, &fds->lock_fd, &already_running) == GT_OK;
+    if (!locked) {
+        fprintf(stderr, already_running ? "supervisor_main: already running on %s\n"
+                                        : "supervisor_main: can't lock %s.lock\n",
+                sup_sock_path);
+    }
+    return locked;
+}
+
+/* Start-up step 3: bind sup.sock and put its path in the environment the
+ * children inherit, or say why not. setenv runs only if the bind worked.
+ * Returns 1 on success, 0 on failure. */
+static int open_sup_sock(const char *sup_sock_path, start_up_fds *fds)
+{
+    fds->sup_fd = bind_sup_sock(sup_sock_path);
+    int opened = fds->sup_fd >= 0 && setenv(GT_HB_SOCK_ENV, sup_sock_path, 1) == 0;
+    if (!opened) {
+        fprintf(stderr, "supervisor_main: %s: can't bind (%s)\n", sup_sock_path,
+                strerror(errno));
+    }
+    return opened;
+}
+
+/* Start-up step 4: make both wake pipes, or say why not. Returns 1 on
+ * success, 0 on failure. */
+static int open_wake_pipes(start_up_fds *fds)
+{
+    int made = make_wake_pipe(fds->child_exit_pipe) && make_wake_pipe(fds->stop_pipe);
+    if (!made) {
+        fprintf(stderr, "supervisor_main: can't make its pipes (%s)\n", strerror(errno));
+    }
+    return made;
+}
+
+/* Close whatever start-up opened. Safe after a failure at any step:
+ * descriptors still at -1 are skipped, and gt_listen_release removes
+ * sup.sock only if this process bound it (sup_fd >= 0), so a failed lock
+ * never touches another supervisor's socket. */
+static void release_start_up(const child_paths *paths, start_up_fds *fds)
+{
+    int *pipe_fds[] = { fds->child_exit_pipe, fds->stop_pipe };
+    /* Invariant: every pipe end in pipe_fds[0..pipe_index-1] is closed. */
+    for (size_t pipe_index = 0; pipe_index < 2; pipe_index++) {
+        for (int end_index = 0; end_index < 2; end_index++) {
+            if (pipe_fds[pipe_index][end_index] >= 0) {
+                close(pipe_fds[pipe_index][end_index]);
+            }
+        }
+    }
+    gt_listen_release(paths->sup_sock, fds->sup_fd, fds->lock_fd);   /* closes, removes sup.sock, unlocks */
+}
+
+/* The whole life of the process after the arguments are read. Start-up
+ * steps run in order and stop at the first that fails (`&&` skips the
+ * rest). Returns the exit code: 0 after a clean shutdown, 1 if start-up
+ * failed. */
 static int run_supervisor(const supervisor_options *options)
 {
     child_paths paths;
-    if (!build_paths(options, &paths)) {
-        fprintf(stderr, "supervisor_main: a directory name is too long\n");
-        return 1;
-    }
-    /* 1. The run directory. */
-    if (!ensure_run_dir(options->run_dir)) {
-        return 1;
-    }
-    /* 2. The lock. */
-    int lock_fd = -1, already_running = 0;
-    if (gt_listen_lock(paths.sup_sock, &lock_fd, &already_running) != GT_OK) {
-        fprintf(stderr, already_running ? "supervisor_main: already running on %s\n"
-                                        : "supervisor_main: can't lock %s.lock\n",
-                paths.sup_sock);
-        return 1;
-    }
-    /* 3. sup.sock, and its path for the children. */
-    int sup_fd = bind_sup_sock(paths.sup_sock);
-    if (sup_fd < 0 || setenv(GT_HB_SOCK_ENV, paths.sup_sock, 1) != 0) {
-        fprintf(stderr, "supervisor_main: %s: can't bind (%s)\n", paths.sup_sock,
-                strerror(errno));
-        gt_listen_release(paths.sup_sock, sup_fd, lock_fd);
-        return 1;
-    }
-    /* 4. The wake pipes, then the handlers that write to them. */
-    int child_exit_pipe[2] = { -1, -1 };
-    int stop_pipe[2] = { -1, -1 };
-    if (!make_wake_pipe(child_exit_pipe) || !make_wake_pipe(stop_pipe)) {
-        fprintf(stderr, "supervisor_main: can't make its pipes (%s)\n", strerror(errno));
-        gt_listen_release(paths.sup_sock, sup_fd, lock_fd);
-        return 1;
-    }
-    child_exit_write_fd = child_exit_pipe[1];
-    stop_write_fd = stop_pipe[1];
-    install_signals();
+    start_up_fds fds = { .lock_fd = -1, .sup_fd = -1,
+                         .child_exit_pipe = { -1, -1 }, .stop_pipe = { -1, -1 } };
+    int started = paths_built(options, &paths)
+               && ensure_run_dir(options->run_dir)     /* 1. the run directory */
+               && take_lock(paths.sup_sock, &fds)      /* 2. the lock */
+               && open_sup_sock(paths.sup_sock, &fds)  /* 3. sup.sock */
+               && open_wake_pipes(&fds);               /* 4. the wake pipes */
+    if (started) {
+        /* The handlers that write to the wake pipes. */
+        child_exit_write_fd = fds.child_exit_pipe[1];
+        stop_write_fd = fds.stop_pipe[1];
+        install_signals();
 
-    /* 5. The children and the loop, until shutdown is done. */
-    supervise(options, &paths, sup_fd, child_exit_pipe[0], stop_pipe[0]);
+        /* 5. The children and the loop, until shutdown is done. */
+        supervise(options, &paths, fds.sup_fd, fds.child_exit_pipe[0], fds.stop_pipe[0]);
 
-    child_exit_write_fd = -1;
-    stop_write_fd = -1;
-    close(child_exit_pipe[0]);
-    close(child_exit_pipe[1]);
-    close(stop_pipe[0]);
-    close(stop_pipe[1]);
-    gt_listen_release(paths.sup_sock, sup_fd, lock_fd);   /* closes, removes sup.sock, unlocks */
-    return 0;
+        child_exit_write_fd = -1;
+        stop_write_fd = -1;
+    }
+    release_start_up(&paths, &fds);
+    return started ? 0 : 1;
 }
 
 int main(int argc, char **argv)

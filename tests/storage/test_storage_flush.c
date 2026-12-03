@@ -1,5 +1,6 @@
-/* Unit tests for committing records (src/storage/storage_flush.c): gt_storage_flush and
- * gt_storage_flush_due.
+/* Unit tests for committing records: gt_storage_flush
+ * (src/storage/storage_flush.c) and gt_storage_flush_due
+ * (src/storage/storage_state.c).
  *
  * Purpose: prove a flush writes exactly the accepted bytes, in order, at
  * the end of the active segment and fsyncs them, so they are durable once

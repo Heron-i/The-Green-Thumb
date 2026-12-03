@@ -2,17 +2,18 @@
  *
  * Purpose: the rx thread's side of the storage object: append (check the
  * seq, then queue for the next flush), the rx frame handler and the
- * seq_resume reply, the "flush is due" signal the flush thread sleeps on,
- * and the settings and stats both threads share.
+ * seq_resume reply.
  *
  * The rest of the storage object lives beside it, sharing the struct
  * through storage_internal.h:
+ *   - storage_state.c:   the "flush is due" wait, settings and stats;
  *   - storage_segment.c: segment names and the sorted segment listing;
- *   - storage_open.c:    open (marker, recovery, active segment) and close;
- *   - storage_flush.c:   flush, rollover + retention, and shutdown. */
+ *   - storage_alloc.c:   allocate, free and close;
+ *   - storage_open.c:    open (marker, recovery, choosing the segment);
+ *   - storage_active.c:  opening or creating the active segment;
+ *   - storage_flush.c:   flush and shutdown;
+ *   - storage_rollover.c: daily rollover and retention. */
 #include "storage_internal.h"
-
-#include <string.h>
 
 #include "storage_seq.h"
 
@@ -95,8 +96,26 @@ static gt_status append_locked(gt_storage *storage, const uint8_t record[GT_REC_
     return GT_OK;
 }
 
-/* Decoding needs no lock (it only reads `record`), so it runs first and a
- * bad record never takes the lock at all. */
+/* The record is checked with gt_record_decode, then its seq with
+ * gt_seq_check against the last accepted seq (the newest on disk, right
+ * after open), then copied into the pending buffer unchanged.
+ * Decoding needs no lock (it only reads `record`), so it runs first and a
+ * bad record never takes the lock at all.
+ *
+ * Refusals: a SEQ_REJECTED refusal keeps the connection; a bad-bytes one
+ * (no event) means log ipc_bad_message and close it. A GAP and its record
+ * are stored both or neither. A "full episode" starts at the first
+ * GT_ERR_FULL (QUEUE_FULL) and ends when a record is accepted again.
+ * Nothing is stored on any refusal and the last accepted seq is unchanged,
+ * which makes refused readings explicit: the next accepted record skips
+ * their seqs, so a GAP starting at the first refused seq goes in before it
+ * (DESIGN.md "Gaps created by storage use the seq of the first refused
+ * reading"). Every storage-made GAP is stamped with the last accepted
+ * record's time, the moment the gap could first have started; after open
+ * that is the newest record on disk (PF-07).
+ *
+ * BACKLOG fires going up across a threshold (pending * 100 >= capacity *
+ * threshold); a flush that drains below one re-arms it silently. */
 gt_status gt_storage_append(gt_storage *storage, const uint8_t record[GT_REC_SIZE],
                             uint64_t now_ms, unsigned *events_out)
 {
@@ -126,64 +145,14 @@ gt_status gt_storage_append(gt_storage *storage, const uint8_t record[GT_REC_SIZ
     return status;
 }
 
-int gt_storage_flush_due(gt_storage *storage, uint64_t now_ms)
-{
-    if (storage == NULL) {
-        return 0;
-    }
-    pthread_mutex_lock(&storage->lock);
-    int due = gt_pending_due(storage->pending, now_ms);
-    pthread_mutex_unlock(&storage->lock);
-    return due;
-}
-
-/* pthread_cond_timedwait takes an absolute deadline on WAIT_CLOCK, not a
- * duration, so a wait that wakes early for no reason (allowed by POSIX)
- * and goes back to sleep still ends on time. It lets go of the lock while
- * asleep and takes it back before returning. */
-int gt_storage_wait_due(gt_storage *storage, unsigned max_wait_ms)
-{
-    if (storage == NULL) {
-        return 0;
-    }
-    struct timespec deadline;
-    clock_gettime(WAIT_CLOCK, &deadline);
-    deadline.tv_sec += max_wait_ms / 1000u;
-    deadline.tv_nsec += (long)(max_wait_ms % 1000u) * 1000000L;
-    if (deadline.tv_nsec >= 1000000000L) {
-        deadline.tv_sec++;
-        deadline.tv_nsec -= 1000000000L;
-    }
-    pthread_mutex_lock(&storage->lock);
-    /* invariant: the signal was not raised at any check so far, and every
-     * wake so far came before the deadline */
-    while (!storage->due_signal) {
-        if (pthread_cond_timedwait(&storage->due_cond, &storage->lock, &deadline) != 0) {
-            break;   /* ETIMEDOUT (or an error): stop waiting */
-        }
-    }
-    int raised = storage->due_signal;
-    storage->due_signal = 0;   /* used up: the next wait sleeps again */
-    pthread_mutex_unlock(&storage->lock);
-    return raised;
-}
-
-void gt_storage_wake(gt_storage *storage)
-{
-    if (storage == NULL) {
-        return;
-    }
-    pthread_mutex_lock(&storage->lock);
-    storage->due_signal = 1;
-    pthread_cond_signal(&storage->due_cond);
-    pthread_mutex_unlock(&storage->lock);
-}
-
 /* Everything but a malformed frame or a disconnect keeps the connection:
  * a refused record (old seq, full buffer) is storage's decision, not a
  * sign the hub is broken, so closing would only force a needless
  * reconnect. A record's bad bytes are the one append refusal that means
- * the stream can't be trusted. */
+ * the stream can't be trusted.
+ * The recv() buffer is GT_REC_SIZE + 1 because SOCK_SEQPACKET silently
+ * cuts off a message longer than the buffer; the extra byte makes an
+ * oversized frame show up as 25 rather than pass as 24. */
 gt_rx_action gt_storage_rx(gt_storage *storage, const uint8_t *buf, long len,
                            uint64_t now_ms, unsigned *events_out)
 {
@@ -208,7 +177,8 @@ gt_rx_action gt_storage_rx(gt_storage *storage, const uint8_t *buf, long len,
     return action;
 }
 
-/* The same lock-through-const cast as gt_storage_read_stats. */
+/* The same lock-through-const cast as gt_storage_read_stats
+ * (storage_state.c). */
 gt_status gt_storage_resume(const gt_storage *storage, gt_resume *resume_out)
 {
     if (storage == NULL || resume_out == NULL) {
@@ -220,82 +190,4 @@ gt_status gt_storage_resume(const gt_storage *storage, gt_resume *resume_out)
     resume_out->seq = storage->has_last_accepted ? storage->last_accepted_seq : 0;
     pthread_mutex_unlock(lock);
     return GT_OK;
-}
-
-/* No lock: active_name belongs to the flushing thread (see storage.h). */
-gt_status gt_storage_active_segment(const gt_storage *storage, char name_out[GT_FILE_NAME_MAX])
-{
-    if (storage == NULL || name_out == NULL) {
-        return GT_ERR_INVAL;
-    }
-    memcpy(name_out, storage->active_name, GT_FILE_NAME_MAX);
-    return GT_OK;
-}
-
-/* No lock: this is called before the flush thread starts (see storage.h),
- * and only the flushing thread reads clock_us. */
-void gt_storage_set_clock(gt_storage *storage, gt_clock_us_fn clock_us)
-{
-    if (storage == NULL) {
-        return;
-    }
-    storage->clock_us = clock_us;
-}
-
-/* The limits live in the pending buffer, which checks them; storage only
- * converts T to ms and holds the lock, since gt_storage_flush_due reads
- * them under it. */
-gt_status gt_storage_set_batch(gt_storage *storage, size_t batch_records, unsigned max_age_s)
-{
-    if (storage == NULL) {
-        return GT_ERR_INVAL;
-    }
-    pthread_mutex_lock(&storage->lock);
-    gt_status status = gt_pending_set_limits(storage->pending, batch_records,
-                                             (uint64_t)max_age_s * 1000u);
-    pthread_mutex_unlock(&storage->lock);
-    return status;
-}
-
-/* stats_out is filled under the lock so its fields all come from the same
- * moment. The lock is changed by locking, so the `const` is cast away for
- * that one call; the storage itself was never defined const, so this is
- * allowed. */
-gt_status gt_storage_read_stats(const gt_storage *storage, gt_storage_stats *stats_out)
-{
-    if (storage == NULL || stats_out == NULL) {
-        return GT_ERR_INVAL;
-    }
-    pthread_mutex_t *lock = (pthread_mutex_t *)&storage->lock;
-    pthread_mutex_lock(lock);
-    stats_out->pending = gt_pending_count(storage->pending);
-    stats_out->committed_records = storage->committed_records;
-    stats_out->has_last_accepted = storage->has_last_accepted;
-    stats_out->last_accepted_seq = storage->last_accepted_seq;
-    stats_out->has_last_committed = storage->has_last_committed;
-    stats_out->last_committed_seq = storage->last_committed_seq;
-    stats_out->degraded = storage->degraded;
-    stats_out->backlog_percent = storage->backlog_percent;
-    stats_out->refused = storage->refused;
-    stats_out->segments_deleted = storage->segments_deleted;
-    stats_out->commits = storage->commits;
-    stats_out->last_commit_records = storage->last_commit_records;
-    stats_out->last_commit_us = storage->last_commit_us;
-    stats_out->last_fsync_us = storage->last_fsync_us;
-    stats_out->last_flush_pass_ms = storage->last_flush_pass_ms;
-    pthread_mutex_unlock(lock);
-    return GT_OK;
-}
-
-/* Record the flush thread's latest finished pass (storage.h). Under the
- * lock because the rx thread reads it (for the heartbeat) while the flush
- * thread writes it. */
-void gt_storage_note_flush_pass(gt_storage *storage, uint64_t now_ms)
-{
-    if (storage == NULL) {
-        return;
-    }
-    pthread_mutex_lock(&storage->lock);
-    storage->last_flush_pass_ms = now_ms;
-    pthread_mutex_unlock(&storage->lock);
 }

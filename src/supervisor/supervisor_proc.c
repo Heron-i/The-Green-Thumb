@@ -129,7 +129,23 @@ static gt_status linux_reap(void *ctx, uint32_t *pid_out, int *exit_code_out,
     return GT_OK;
 }
 
-/* The ops table (supervisor.h). `static const` inside the function: one
+/* Summary of the three ops (usage: gt_sup_init(&supervisor,
+ * gt_sup_proc_ops_linux(), NULL)):
+ *   spawn  fork(); in the child, ask for SIGTERM if the supervisor dies
+ *          (prctl PR_SET_PDEATHSIG), unblock all signals, then
+ *          execv(argv[0], argv): argv[0] is a path, PATH is not searched.
+ *          If exec fails the child exits with 127.
+ *   kill   kill(); GT_ERR_IO if there is no such process. GT_ERR_INVAL,
+ *          without calling kill(), for pid 0 or a pid above INT32_MAX
+ *          (it would be 0 or negative as a pid_t, and kill() treats
+ *          those as "a whole group" or "every process").
+ *   reap   waitpid(-1, WNOHANG), decoded into exit code or signal, so
+ *          the supervisor and the fake never deal with its bit layout;
+ *          *pid_out 0 when nothing has exited or there are no children.
+ * Pids are uint32_t in the seam, like the heartbeat's pid; these ops
+ * convert to and from pid_t.
+ *
+ * The ops table (supervisor.h). `static const` inside the function: one
  * table, made once, that lives for the whole program, so handing out its
  * address is safe. */
 const gt_sup_proc_ops *gt_sup_proc_ops_linux(void)
