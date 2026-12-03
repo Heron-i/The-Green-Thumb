@@ -52,11 +52,11 @@
                                           * gt_hub_check_timeouts returns */
 
 /* How the rx loop logs one GT_HUB_EV_* flag (DESIGN.md failure-mode table,
- * Hub rows). A NEW_CLIENT is logged as sensor_connected. */
-typedef struct {
-    const char  *name;    /* the log event name, never containing a space */
-    gt_log_level level;
-} gt_hub_event;
+ * Hub rows). A NEW_CLIENT is logged as sensor_connected. A typedef of an
+ * existing type is just a second name for it: gt_hub_event is the shared
+ * gt_log_event (gt_log.h), so name, level, and a reason that every hub
+ * event leaves NULL. */
+typedef gt_log_event gt_hub_event;
 
 /* Describe exactly one flag. GT_ERR_INVAL for 0, an unknown bit, more than
  * one bit set, or NULL out; *out is untouched on failure. The rx loop logs

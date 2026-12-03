@@ -4,7 +4,10 @@
  * component, "timestamp level component event key=value", so every process
  * logs lines that a single script can parse. It only fills a caller buffer:
  * no clock, no file, no system calls. Where lines go (stderr, a file or the
- * monitor) is decided by the process that calls it. */
+ * monitor) is decided by the process that calls it.
+ *
+ * Also holds the one flag -> event table search every process's
+ * *_event_describe uses, so that loop is written once. */
 #include "gt_log.h"
 
 #include <inttypes.h>
@@ -51,4 +54,24 @@ gt_status gt_log_format(char *line_out, size_t line_size, const gt_log_entry *en
         return GT_ERR_INVAL;   /* snprintf could not format at all */
     }
     return (size_t)line_length >= line_size ? GT_ERR_FULL : GT_OK;
+}
+
+/* An exact match against one row's flag also rules out 0 and any word
+ * with two bits set, since every row has exactly one bit. Shared by
+ * gt_hub_event_describe, gt_hub_sender_event_describe and
+ * gt_storage_event_describe. */
+gt_status gt_log_event_lookup(const gt_log_event_row *table, size_t row_count,
+                              unsigned flag, gt_log_event *out)
+{
+    if (out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    /* Invariant: no row before row_index has this flag. */
+    for (size_t row_index = 0; row_index < row_count; row_index++) {
+        if (table[row_index].flag == flag) {
+            *out = table[row_index].event;
+            return GT_OK;
+        }
+    }
+    return GT_ERR_INVAL;
 }

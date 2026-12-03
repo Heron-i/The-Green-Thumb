@@ -18,36 +18,39 @@
  * Not here: offline/online tracking after repeated failures. That belongs to
  * the soil_sensor process, which sees the run of consecutive errors. */
 #include "soil_sensor.h"
+#include "i2c_device.h"
 
 #include <stdlib.h>
 
+/* The bus must stay the first member: gt_i2c_device_open/_reinit
+ * (i2c_device.h) reach it through the start of the struct. */
 struct gt_soil_sensor {
     gt_i2c_bus bus;
 };
 
 /* Select register {base, function} so the next read returns its value. */
-static gt_status select_reg(gt_soil_sensor *s, uint8_t base, uint8_t function)
+static gt_status select_reg(const gt_i2c_bus *bus, uint8_t base, uint8_t function)
 {
     const uint8_t reg[2] = { base, function };
-    return s->bus.ops->write(s->bus.ctx, reg, sizeof reg);
+    return bus->ops->write(bus->ctx, reg, sizeof reg);
 }
 
 /* The init sequence: software reset, wait for the firmware to reboot, then
  * read the hardware ID and require 0x55. Stops at the first failed step
- * (GT_ERR_IO); a wrong ID is GT_ERR_IO too. Shared by open and reinit;
- * closes nothing. */
-static gt_status init_chip(gt_soil_sensor *s)
+ * (GT_ERR_IO); a wrong ID is GT_ERR_IO too. Passed to gt_i2c_device_open
+ * and _reinit; closes nothing. */
+static gt_status init_chip(const gt_i2c_bus *bus)
 {
     const uint8_t reset[3] = { GT_SEESAW_STATUS_BASE, GT_SEESAW_STATUS_SWRST, 0xFF };
     uint8_t hw_id = 0;
-    gt_status status = s->bus.ops->write(s->bus.ctx, reset, sizeof reset);
+    gt_status status = bus->ops->write(bus->ctx, reset, sizeof reset);
     if (status == GT_OK) {
-        s->bus.ops->sleep_ms(s->bus.ctx, GT_SOIL_RESET_MS);
-        status = select_reg(s, GT_SEESAW_STATUS_BASE, GT_SEESAW_STATUS_HW_ID);
+        bus->ops->sleep_ms(bus->ctx, GT_SOIL_RESET_MS);
+        status = select_reg(bus, GT_SEESAW_STATUS_BASE, GT_SEESAW_STATUS_HW_ID);
     }
     if (status == GT_OK) {
-        s->bus.ops->sleep_ms(s->bus.ctx, GT_SOIL_CONV_MS);
-        status = s->bus.ops->read(s->bus.ctx, &hw_id, 1);
+        bus->ops->sleep_ms(bus->ctx, GT_SOIL_CONV_MS);
+        status = bus->ops->read(bus->ctx, &hw_id, 1);
     }
     if (status != GT_OK || hw_id != GT_SEESAW_HW_ID_CODE) {
         return GT_ERR_IO;
@@ -70,36 +73,17 @@ gt_soil_sensor *gt_soil_open(const char *i2c_dev)
  * write is the first point where a missing device shows up (no ACK ->
  * GT_ERR_IO); the ID check catches some other chip answering at 0x36.
  * Takes ownership of `bus`: on any failure the bus is closed and NULL is
- * returned, so the caller never has to clean up. */
+ * returned, so the caller never has to clean up (gt_i2c_device_open). */
 gt_soil_sensor *gt_soil_open_bus(gt_i2c_bus bus)
 {
-    if (bus.ops == NULL) {
-        return NULL;
-    }
-
-    gt_soil_sensor *s = malloc(sizeof *s);
-    if (s == NULL) {
-        bus.ops->close(bus.ctx);
-        return NULL;
-    }
-    s->bus = bus;
-
-    if (init_chip(s) != GT_OK) {
-        bus.ops->close(bus.ctx);
-        free(s);
-        return NULL;
-    }
-    return s;
+    return gt_i2c_device_open(bus, sizeof(gt_soil_sensor), init_chip);
 }
 
 /* Re-run init_chip on an open sensor (see soil_sensor.h). The bus stays
  * open on failure: the sensor is still the caller's to probe or close. */
 gt_status gt_soil_reinit(gt_soil_sensor *s)
 {
-    if (s == NULL) {
-        return GT_ERR_INVAL;
-    }
-    return init_chip(s);
+    return gt_i2c_device_reinit(s, init_chip);
 }
 
 /* Read the moisture channel as a raw 16-bit count into `raw_out`.
@@ -120,7 +104,7 @@ gt_status gt_soil_read(gt_soil_sensor *s, uint32_t *raw_out)
         if (attempt > 0) {
             s->bus.ops->sleep_ms(s->bus.ctx, GT_SOIL_RETRY_GAP_MS);
         }
-        if (select_reg(s, GT_SEESAW_TOUCH_BASE, GT_SEESAW_TOUCH_CH0) != GT_OK) {
+        if (select_reg(&s->bus, GT_SEESAW_TOUCH_BASE, GT_SEESAW_TOUCH_CH0) != GT_OK) {
             continue;
         }
         s->bus.ops->sleep_ms(s->bus.ctx, GT_SOIL_CONV_MS);

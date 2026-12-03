@@ -35,7 +35,7 @@ static void test_hev01_names_and_levels(void)
 
     /* Invariant: expected[0..row_index-1] each described as listed. */
     for (size_t row_index = 0; row_index < sizeof expected / sizeof expected[0]; row_index++) {
-        gt_hub_event event = { NULL, GT_LOG_DEBUG };
+        gt_hub_event event = { NULL, GT_LOG_DEBUG, NULL };
         CHECK_EQ(gt_hub_event_describe(expected[row_index].flag, &event), GT_OK);
         CHECK(event.name != NULL && strcmp(event.name, expected[row_index].name) == 0);
         CHECK_EQ(event.level, expected[row_index].level);
@@ -46,7 +46,7 @@ static void test_hev01_names_and_levels(void)
  * The caller must describe one bit at a time; *out keeps its old value. */
 static void test_hev02_zero_or_two_bits(void)
 {
-    gt_hub_event event = { "untouched", GT_LOG_ERROR };
+    gt_hub_event event = { "untouched", GT_LOG_ERROR, NULL };
 
     CHECK_EQ(gt_hub_event_describe(0, &event), GT_ERR_INVAL);
     CHECK_EQ(gt_hub_event_describe(GT_HUB_EV_NEW_CLIENT | GT_HUB_EV_SENSOR_RESTART, &event),
@@ -59,7 +59,7 @@ static void test_hev02_zero_or_two_bits(void)
  * 0x80 is the first bit hub.h doesn't define. */
 static void test_hev03_unknown_or_null(void)
 {
-    gt_hub_event event = { "untouched", GT_LOG_ERROR };
+    gt_hub_event event = { "untouched", GT_LOG_ERROR, NULL };
 
     CHECK_EQ(gt_hub_event_describe(0x80u, &event), GT_ERR_INVAL);
     CHECK(strcmp(event.name, "untouched") == 0);
@@ -85,12 +85,12 @@ static void test_hev04_sender_names(void)
 
     /* Invariant: expected[0..row_index-1] each described as listed. */
     for (size_t row_index = 0; row_index < sizeof expected / sizeof expected[0]; row_index++) {
-        gt_hub_event event = { NULL, GT_LOG_DEBUG };
+        gt_hub_event event = { NULL, GT_LOG_DEBUG, NULL };
         CHECK_EQ(gt_hub_sender_event_describe(expected[row_index].flag, &event), GT_OK);
         CHECK(event.name != NULL && strcmp(event.name, expected[row_index].name) == 0);
         CHECK_EQ(event.level, expected[row_index].level);
     }
-    gt_hub_event untouched = { "untouched", GT_LOG_ERROR };
+    gt_hub_event untouched = { "untouched", GT_LOG_ERROR, NULL };
     CHECK_EQ(gt_hub_sender_event_describe(0, &untouched), GT_ERR_INVAL);
     CHECK_EQ(gt_hub_sender_event_describe(GT_HUB_SENDER_EV_QUEUE_FULL, NULL), GT_ERR_INVAL);
     CHECK(strcmp(untouched.name, "untouched") == 0);
