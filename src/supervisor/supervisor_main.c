@@ -38,7 +38,6 @@
  *   e.g. supervisor_main build /var/lib/plantpi /run/plantpi
  *   -x leaves a child out (e.g. -x soil for a run without the plant). */
 #include <errno.h>
-#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -46,16 +45,15 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 #include "gt_clock.h"
 #include "gt_log.h"
 #include "heartbeat.h"
-#include "listen_sock.h"
 #include "sd_notify.h"
 #include "supervisor.h"
 #include "supervisor_options.h"
+#include "supervisor_startup.h"
 
 /* The longest poll() waits: timers (heartbeat deadlines, backoff, the
  * shutdown grace) are checked at least this often. */
@@ -124,36 +122,6 @@ static void install_signals(void)
     signal(SIGPIPE, SIG_IGN);
 }
 
-/* Make a pipe whose ends are both non-blocking (a handler's write and the
- * loop's drain never wait) and close-on-exec (children don't inherit it).
- * fcntl F_SETFL sets the file's status flags (O_NONBLOCK); F_SETFD sets
- * the descriptor's own flags (FD_CLOEXEC). Returns 1 on success. */
-static int make_wake_pipe(int pipe_fds[2])
-{
-    if (pipe(pipe_fds) != 0) {
-        return 0;
-    }
-    /* Invariant: pipe_fds[0..end_index-1] are already non-blocking and
-     * close-on-exec. */
-    for (int end_index = 0; end_index < 2; end_index++) {
-        if (fcntl(pipe_fds[end_index], F_SETFL, O_NONBLOCK) != 0
-            || fcntl(pipe_fds[end_index], F_SETFD, FD_CLOEXEC) != 0) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-/* Read and throw away every byte waiting in a wake pipe: the byte only
- * meant "wake up", and the loop is awake. */
-static void drain_wake_pipe(int read_fd)
-{
-    char wake_bytes[64];
-    /* Invariant: every byte read so far has been thrown away. */
-    while (read(read_fd, wake_bytes, sizeof wake_bytes) > 0) {
-    }
-}
-
 /* Start-up step 1: create RUN_DIR if it is missing (DESIGN.md "IPC (all
  * sockets)" row). Returns 1 if it exists afterwards. */
 static int ensure_run_dir(const char *run_dir)
@@ -169,32 +137,6 @@ static int ensure_run_dir(const char *run_dir)
     }
     fprintf(stderr, "supervisor_main: %s: %s\n", run_dir, strerror(errno));
     return 0;
-}
-
-/* Start-up step 3: bind sup.sock. Call only while holding its lock: the
- * lock proves no other supervisor is alive, so a sup.sock file already
- * there was left by one that died, and is removed. Returns the socket, or
- * -1. */
-static int bind_sup_sock(const char *sup_sock_path)
-{
-    struct sockaddr_un address;
-    memset(&address, 0, sizeof address);
-    address.sun_family = AF_UNIX;
-    if (strlen(sup_sock_path) >= sizeof address.sun_path) {
-        return -1;
-    }
-    strcpy(address.sun_path, sup_sock_path);
-
-    unlink(sup_sock_path);   /* a dead supervisor's leftover, if any */
-    int sup_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (sup_fd < 0) {
-        return -1;
-    }
-    if (bind(sup_fd, (const struct sockaddr *)&address, sizeof address) != 0) {
-        close(sup_fd);
-        return -1;
-    }
-    return sup_fd;
 }
 
 /* Hand every beat waiting on sup.sock to the supervisor. A datagram that
@@ -326,9 +268,9 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
             log_line(GT_LOG_ERROR, "poll_error", NULL);
             gt_sup_begin_shutdown(&supervisor);
         }
-        drain_wake_pipe(child_exit_read_fd);   /* reaping happens in gt_sup_step */
+        gt_sup_drain_wake_pipe(child_exit_read_fd);   /* reaping happens in gt_sup_step */
         if (waits[2].revents & POLLIN) {
-            drain_wake_pipe(stop_read_fd);
+            gt_sup_drain_wake_pipe(stop_read_fd);
             if (!supervisor.shutting_down) {
                 log_line(GT_LOG_INFO, "sup_shutdown", NULL);
             }
@@ -344,15 +286,6 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
     gt_sd_notify_close(&link.notifier);
 }
 
-/* Every descriptor start-up opens. Each starts at -1 ("not open"), so
- * release_start_up can tell what to close however far start-up got. */
-typedef struct {
-    int lock_fd;
-    int sup_fd;
-    int child_exit_pipe[2];
-    int stop_pipe[2];
-} start_up_fds;
-
 /* Start-up step 0: build every path, or say a directory name is too
  * long. Returns 1 on success, 0 on failure. */
 static int paths_built(const gt_sup_options *options, gt_sup_paths *paths)
@@ -364,63 +297,6 @@ static int paths_built(const gt_sup_options *options, gt_sup_paths *paths)
     return built;
 }
 
-/* Start-up step 2: take sup.sock's lock, or say why not. On failure
- * gt_listen_lock leaves lock_fd at -1. Returns 1 on success, 0 on failure. */
-static int take_lock(const char *sup_sock_path, start_up_fds *fds)
-{
-    int already_running = 0;
-    int locked = gt_listen_lock(sup_sock_path, &fds->lock_fd, &already_running) == GT_OK;
-    if (!locked) {
-        fprintf(stderr, already_running ? "supervisor_main: already running on %s\n"
-                                        : "supervisor_main: can't lock %s.lock\n",
-                sup_sock_path);
-    }
-    return locked;
-}
-
-/* Start-up step 3: bind sup.sock and put its path in the environment the
- * children inherit, or say why not. setenv runs only if the bind worked.
- * Returns 1 on success, 0 on failure. */
-static int open_sup_sock(const char *sup_sock_path, start_up_fds *fds)
-{
-    fds->sup_fd = bind_sup_sock(sup_sock_path);
-    int opened = fds->sup_fd >= 0 && setenv(GT_HB_SOCK_ENV, sup_sock_path, 1) == 0;
-    if (!opened) {
-        fprintf(stderr, "supervisor_main: %s: can't bind (%s)\n", sup_sock_path,
-                strerror(errno));
-    }
-    return opened;
-}
-
-/* Start-up step 4: make both wake pipes, or say why not. Returns 1 on
- * success, 0 on failure. */
-static int open_wake_pipes(start_up_fds *fds)
-{
-    int made = make_wake_pipe(fds->child_exit_pipe) && make_wake_pipe(fds->stop_pipe);
-    if (!made) {
-        fprintf(stderr, "supervisor_main: can't make its pipes (%s)\n", strerror(errno));
-    }
-    return made;
-}
-
-/* Close whatever start-up opened. Safe after a failure at any step:
- * descriptors still at -1 are skipped, and gt_listen_release removes
- * sup.sock only if this process bound it (sup_fd >= 0), so a failed lock
- * never touches another supervisor's socket. */
-static void release_start_up(const gt_sup_paths *paths, start_up_fds *fds)
-{
-    int *pipe_fds[] = { fds->child_exit_pipe, fds->stop_pipe };
-    /* Invariant: every pipe end in pipe_fds[0..pipe_index-1] is closed. */
-    for (size_t pipe_index = 0; pipe_index < 2; pipe_index++) {
-        for (int end_index = 0; end_index < 2; end_index++) {
-            if (pipe_fds[pipe_index][end_index] >= 0) {
-                close(pipe_fds[pipe_index][end_index]);
-            }
-        }
-    }
-    gt_listen_release(paths->sup_sock, fds->sup_fd, fds->lock_fd);   /* closes, removes sup.sock, unlocks */
-}
-
 /* The whole life of the process after the arguments are read. Start-up
  * steps run in order and stop at the first that fails (`&&` skips the
  * rest). Returns the exit code: 0 after a clean shutdown, 1 if start-up
@@ -428,13 +304,13 @@ static void release_start_up(const gt_sup_paths *paths, start_up_fds *fds)
 static int run_supervisor(const gt_sup_options *options)
 {
     gt_sup_paths paths;
-    start_up_fds fds = { .lock_fd = -1, .sup_fd = -1,
-                         .child_exit_pipe = { -1, -1 }, .stop_pipe = { -1, -1 } };
+    gt_sup_start_up_fds fds = { .lock_fd = -1, .sup_fd = -1,
+                                .child_exit_pipe = { -1, -1 }, .stop_pipe = { -1, -1 } };
     int started = paths_built(options, &paths)
-               && ensure_run_dir(options->run_dir)     /* 1. the run directory */
-               && take_lock(paths.sup_sock, &fds)      /* 2. the lock */
-               && open_sup_sock(paths.sup_sock, &fds)  /* 3. sup.sock */
-               && open_wake_pipes(&fds);               /* 4. the wake pipes */
+               && ensure_run_dir(options->run_dir)            /* 1. the run directory */
+               && gt_sup_take_lock(paths.sup_sock, &fds)      /* 2. the lock */
+               && gt_sup_open_sup_sock(paths.sup_sock, &fds)  /* 3. sup.sock */
+               && gt_sup_open_wake_pipes(&fds);               /* 4. the wake pipes */
     if (started) {
         /* The handlers that write to the wake pipes. */
         child_exit_write_fd = fds.child_exit_pipe[1];
@@ -447,7 +323,7 @@ static int run_supervisor(const gt_sup_options *options)
         child_exit_write_fd = -1;
         stop_write_fd = -1;
     }
-    release_start_up(&paths, &fds);
+    gt_sup_release_start_up(paths.sup_sock, &fds);
     return started ? 0 : 1;
 }
 
