@@ -52,18 +52,13 @@
 #include "gt_log.h"
 #include "heartbeat.h"
 #include "listen_sock.h"
-#include "parse_num.h"
 #include "storage.h"
+#include "storage_args.h"
 #include "storage_clock_wait.h"
-#include "storage_pending.h"
 #include "storage_run_log.h"
 #include "storage_server.h"
 
 #define LISTEN_BACKLOG 4
-
-/* The largest -t: a day. Longer would only hold records in memory past
- * DESIGN.md's commit-latency target for no gain. */
-#define BATCH_AGE_MAX_S 86400
 
 /* Set by the signal handler, read by both threads. */
 static atomic_int stop_requested;
@@ -81,36 +76,6 @@ static void log_line(void *log_ctx, gt_log_level level, const char *event, const
     if (gt_log_format(line, sizeof line, &entry) == GT_OK) {
         fprintf(stderr, "%s\n", line);
     }
-}
-
-/* Read the optional "-n N" and "-t T_SECONDS" pairs at the front of argv,
- * in either order, into *batch_out and *age_s_out (left at their defaults
- * if not given). N runs from 1 to the pending buffer's size, T from 1 s to
- * a day. *arg_base_out is the index of the first argument after them.
- * Returns 1 on success, 0 for a bad or repeated option. */
-static int parse_batch_options(int argc, char **argv, unsigned long *batch_out,
-                               unsigned long *age_s_out, int *arg_base_out)
-{
-    int seen_batch = 0, seen_age = 0;
-    int arg_index = 1;
-    /* invariant: argv[1 .. arg_index - 1] are whole, valid option pairs */
-    while (arg_index + 1 < argc && argv[arg_index][0] == '-') {
-        const char *flag = argv[arg_index];
-        int ok = 0;   /* stays 0 for an unknown or repeated option */
-        if (strcmp(flag, "-n") == 0 && !seen_batch) {
-            seen_batch = gt_parse_ulong(argv[arg_index + 1], 1, GT_PENDING_MAX_RECORDS, batch_out);
-            ok = seen_batch;
-        } else if (strcmp(flag, "-t") == 0 && !seen_age) {
-            seen_age = gt_parse_ulong(argv[arg_index + 1], 1, BATCH_AGE_MAX_S, age_s_out);
-            ok = seen_age;
-        }
-        if (!ok) {
-            return 0;
-        }
-        arg_index += 2;
-    }
-    *arg_base_out = arg_index;
-    return 1;
 }
 
 /* SIGTERM / SIGINT: set the flag and wake the rx loop's poll(). errno is
@@ -297,18 +262,10 @@ static int run_storage(const char *log_dir, const char *sock_path,
 
 int main(int argc, char **argv)
 {
-    unsigned long batch_records = GT_BATCH_MAX_RECORDS;
-    unsigned long batch_age_s = GT_BATCH_MAX_AGE_S;
-    int arg_base = 1;
-    if (!parse_batch_options(argc, argv, &batch_records, &batch_age_s, &arg_base)
-        || argc - arg_base != 2) {
-        fprintf(stderr,
-                "usage: %s [-n N] [-t T_SECONDS] /var/lib/plantpi /run/plantpi/storage.sock\n"
-                "  N: flush at N records, 1..%u (default %u)\n"
-                "  T: flush once the oldest record is T s old, 1..%u (default %u)\n",
-                argv[0], (unsigned)GT_PENDING_MAX_RECORDS, (unsigned)GT_BATCH_MAX_RECORDS,
-                (unsigned)BATCH_AGE_MAX_S, (unsigned)GT_BATCH_MAX_AGE_S);
+    gt_storage_args args;
+    if (!gt_storage_parse_args(argc, argv, &args)) {
+        gt_storage_print_usage(stderr, argv[0]);
         return 2;
     }
-    return run_storage(argv[arg_base], argv[arg_base + 1], batch_records, batch_age_s);
+    return run_storage(args.log_dir, args.sock_path, args.batch_records, args.batch_age_s);
 }

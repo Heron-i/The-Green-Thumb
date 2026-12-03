@@ -1,4 +1,4 @@
-/* Unit tests for waking the flush thread (src/storage/storage.c):
+/* Unit tests for waking the flush thread (src/storage/storage_state.c):
  * gt_storage_wait_due and gt_storage_wake, with the signal raised by
  * gt_storage_append.
  *

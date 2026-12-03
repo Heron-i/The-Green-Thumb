@@ -2,9 +2,9 @@
 #define STORAGE_INTERNAL_H
 
 /* Storage's private parts, shared by the files that make up the storage
- * object: storage.c (append, waits, stats), storage_open.c (open, close),
- * storage_flush.c (flush, rollover, shutdown) and storage_segment.c
- * (segment names). Only those files include this header; everything else
+ * object: storage.c (append, rx), storage_state.c (waits, settings,
+ * stats), storage_open.c (open, close), storage_flush.c (flush, rollover,
+ * shutdown) and storage_segment.c (segment names). Only those files include this header; everything else
  * sees gt_storage only as the opaque type in storage.h, so it can't
  * reach into the struct. */
 #include <pthread.h>
