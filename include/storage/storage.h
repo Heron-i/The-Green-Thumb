@@ -248,12 +248,9 @@ gt_status   gt_storage_open(const char *dir, uint64_t now_us, gt_storage **stora
  * storage_main. `reason` tells apart two events that share a name: a
  * failed write (DEGRADED) and a full buffer (QUEUE_FULL) are both
  * storage_degraded, logged with reason=write_failed or reason=queue_full;
- * it is NULL for every other event. */
-typedef struct {
-    const char  *name;     /* the log event name, never containing a space */
-    gt_log_level level;
-    const char  *reason;   /* value for a reason=... field, or NULL */
-} gt_storage_event;
+ * it is NULL for every other event. gt_storage_event is a second name
+ * (typedef) for the shared gt_log_event in gt_log.h. */
+typedef gt_log_event gt_storage_event;
 
 /* Describe exactly one flag. GT_ERR_INVAL for 0, an unknown bit, more than
  * one bit set, or NULL out; *out is untouched on failure. The caller logs

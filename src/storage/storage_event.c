@@ -11,12 +11,7 @@
 #include <stddef.h>
 
 /* One row per flag. */
-typedef struct {
-    unsigned         flag;
-    gt_storage_event event;
-} event_row;
-
-static const event_row EVENT_TABLE[] = {
+static const gt_log_event_row EVENT_TABLE[] = {
     { GT_STORAGE_EV_SEQ_REJECTED,         { "seq_rejected",         GT_LOG_WARN,  NULL } },
     { GT_STORAGE_EV_RECOVERY_GAP,         { "recovery_gap",         GT_LOG_WARN,  NULL } },
     { GT_STORAGE_EV_WRITE_ERROR,          { "storage_write_error",  GT_LOG_ERROR, NULL } },
@@ -32,19 +27,9 @@ static const event_row EVENT_TABLE[] = {
     { GT_STORAGE_EV_BAD_MESSAGE,          { "ipc_bad_message",      GT_LOG_WARN,  NULL } },
 };
 
-/* An exact match against one row's flag also rules out 0 and any word
- * with two bits set, since every row has exactly one bit. */
+/* The search itself is shared with the hub (gt_log.c). */
 gt_status gt_storage_event_describe(unsigned flag, gt_storage_event *out)
 {
-    if (out == NULL) {
-        return GT_ERR_INVAL;
-    }
-    size_t row_count = sizeof EVENT_TABLE / sizeof EVENT_TABLE[0];
-    for (size_t row_index = 0; row_index < row_count; row_index++) {
-        if (EVENT_TABLE[row_index].flag == flag) {
-            *out = EVENT_TABLE[row_index].event;
-            return GT_OK;
-        }
-    }
-    return GT_ERR_INVAL;
+    return gt_log_event_lookup(EVENT_TABLE, sizeof EVENT_TABLE / sizeof EVENT_TABLE[0],
+                               flag, out);
 }

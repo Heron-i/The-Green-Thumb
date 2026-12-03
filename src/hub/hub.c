@@ -193,38 +193,21 @@ unsigned gt_hub_check_timeouts(gt_hub *hub, uint64_t now_ms)
 /* One row per GT_HUB_EV_* flag: the log name DESIGN.md's Hub rows use and
  * its level. Problems with the data (invalid, duplicate, lost, restarted,
  * quiet) are WARN; a sensor connecting or coming back is INFO. */
-typedef struct {
-    unsigned     flag;
-    gt_hub_event event;
-} hub_event_row;
-
-static const hub_event_row HUB_EVENT_TABLE[] = {
-    { GT_HUB_EV_READING_INVALID, { "reading_invalid",  GT_LOG_WARN } },
-    { GT_HUB_EV_DUPLICATE,       { "ipc_duplicate",    GT_LOG_WARN } },
-    { GT_HUB_EV_SEQ_GAP,         { "sensor_seq_gap",   GT_LOG_WARN } },
-    { GT_HUB_EV_NEW_CLIENT,      { "sensor_connected", GT_LOG_INFO } },
-    { GT_HUB_EV_SENSOR_RESTART,  { "sensor_restart",   GT_LOG_WARN } },
-    { GT_HUB_EV_RESUMED,         { "sensor_resumed",   GT_LOG_INFO } },
-    { GT_HUB_EV_TIMEOUT,         { "sensor_timeout",   GT_LOG_WARN } },
+static const gt_log_event_row HUB_EVENT_TABLE[] = {
+    { GT_HUB_EV_READING_INVALID, { "reading_invalid",  GT_LOG_WARN, NULL } },
+    { GT_HUB_EV_DUPLICATE,       { "ipc_duplicate",    GT_LOG_WARN, NULL } },
+    { GT_HUB_EV_SEQ_GAP,         { "sensor_seq_gap",   GT_LOG_WARN, NULL } },
+    { GT_HUB_EV_NEW_CLIENT,      { "sensor_connected", GT_LOG_INFO, NULL } },
+    { GT_HUB_EV_SENSOR_RESTART,  { "sensor_restart",   GT_LOG_WARN, NULL } },
+    { GT_HUB_EV_RESUMED,         { "sensor_resumed",   GT_LOG_INFO, NULL } },
+    { GT_HUB_EV_TIMEOUT,         { "sensor_timeout",   GT_LOG_WARN, NULL } },
 };
 
-/* An exact match against one row's flag also rules out 0 and any word
- * with two bits set, since every row has exactly one bit (as in
- * gt_storage_event_describe). */
+/* The search itself is shared with hub_sender and storage (gt_log.c). */
 gt_status gt_hub_event_describe(unsigned flag, gt_hub_event *out)
 {
-    if (out == NULL) {
-        return GT_ERR_INVAL;
-    }
-    size_t row_count = sizeof HUB_EVENT_TABLE / sizeof HUB_EVENT_TABLE[0];
-    /* Invariant: no row before row_index has this flag. */
-    for (size_t row_index = 0; row_index < row_count; row_index++) {
-        if (HUB_EVENT_TABLE[row_index].flag == flag) {
-            *out = HUB_EVENT_TABLE[row_index].event;
-            return GT_OK;
-        }
-    }
-    return GT_ERR_INVAL;
+    return gt_log_event_lookup(HUB_EVENT_TABLE,
+                               sizeof HUB_EVENT_TABLE / sizeof HUB_EVENT_TABLE[0], flag, out);
 }
 
 /* The hub owns no other memory, so this is just free(). NULL is a no-op
