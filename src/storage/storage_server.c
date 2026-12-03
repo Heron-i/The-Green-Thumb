@@ -190,14 +190,25 @@ static int handle_ready(gt_storage *storage, const struct pollfd waits[3], int *
     return 0;
 }
 
+/* GT_ERR_INVAL if storage, hooks or hooks->log is missing, or either
+ * descriptor is negative (not open); GT_OK otherwise. A file descriptor
+ * ("fd") is the small int Linux hands back for an open socket, pipe or
+ * file; every later call names it by that number. */
+static gt_status check_serve_args(const gt_storage *storage, int listen_fd, int stop_fd,
+                                  const gt_storage_serve_hooks *hooks)
+{
+    int pointers_ok = storage != NULL && hooks != NULL && hooks->log != NULL;
+    int descriptors_ok = listen_fd >= 0 && stop_fd >= 0;
+    return (pointers_ok && descriptors_ok) ? GT_OK : GT_ERR_INVAL;
+}
+
 /* The loop itself (storage_server.h). poll() waits at most
  * GT_STORAGE_POLL_MS, so every pass ends within a second and on_pass (the
  * heartbeat) runs even when the hub sends nothing. */
 gt_status gt_storage_serve_with_pass(gt_storage *storage, int listen_fd, int stop_fd,
                                      const gt_storage_serve_hooks *hooks)
 {
-    if (storage == NULL || hooks == NULL || hooks->log == NULL || listen_fd < 0
-        || stop_fd < 0) {
+    if (check_serve_args(storage, listen_fd, stop_fd, hooks) != GT_OK) {
         return GT_ERR_INVAL;
     }
     int conn_fd = -1;
