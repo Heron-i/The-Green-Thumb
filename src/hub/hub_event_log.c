@@ -4,7 +4,8 @@
  * with its key=value facts, so the rx loop (hub_server.c) only decides
  * what happened and calls one function here. The names and levels come
  * from gt_hub_event_describe / gt_hub_sender_event_describe; this file
- * adds the facts. No sockets, no clocks: only config->log is called. */
+ * adds the facts. No sockets, no clocks: only config->log is called (and
+ * the sender's stats are read for gt_hub_log_sender_report). */
 #include "hub_event_log.h"
 
 #include <stdbool.h>
@@ -119,6 +120,25 @@ void gt_hub_log_sender_events(const gt_hub_serve_ctx *config, unsigned events,
         event_fields fields;
         bool has_fields = sender_event_fields(flag, stats, &fields);
         config->log(config->log_ctx, event.level, event.name, has_fields ? fields.text : NULL);
+    }
+}
+
+/* Log the sender's events with the stats it holds right now. */
+void gt_hub_log_sender_report(const gt_hub_serve_ctx *config, unsigned events)
+{
+    gt_hub_send_stats stats;
+    gt_hub_sender_stats(config->sender, &stats);
+    gt_hub_log_sender_events(config, events, &stats);
+}
+
+/* Log one sensor_duplicate_client line per older connection marked. */
+void gt_hub_log_duplicate_clients(const gt_hub_serve_ctx *config, uint8_t sensor_id,
+                                  size_t marked_count)
+{
+    event_fields fields;
+    snprintf(fields.text, sizeof fields.text, "sensor=%s", gt_hub_sensor_name(sensor_id));
+    for (size_t logged_count = 0; logged_count < marked_count; logged_count++) {
+        config->log(config->log_ctx, GT_LOG_WARN, "sensor_duplicate_client", fields.text);
     }
 }
 

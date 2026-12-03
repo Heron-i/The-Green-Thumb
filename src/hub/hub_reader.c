@@ -9,7 +9,6 @@
 
 #include <errno.h>
 #include <stdbool.h>
-#include <stdio.h>
 #include <sys/socket.h>
 
 /* Mark older connections for this sensor to close (keep the newest) and
@@ -19,19 +18,7 @@ static void close_older_duplicates(const gt_hub_serve_ctx *config, gt_hub_conn_t
 {
     uint8_t sensor_id = table->connections[keep_index].sensor_id;
     size_t marked_count = gt_hub_conns_mark_older_duplicates(table, keep_index);
-    char fields[32];
-    snprintf(fields, sizeof fields, "sensor=%s", gt_hub_sensor_name(sensor_id));
-    for (size_t logged_count = 0; logged_count < marked_count; logged_count++) {
-        config->log(config->log_ctx, GT_LOG_WARN, "sensor_duplicate_client", fields);
-    }
-}
-
-/* Log the sender's events with its current stats. */
-static void log_sender_events(const gt_hub_serve_ctx *config, unsigned events)
-{
-    gt_hub_send_stats stats;
-    gt_hub_sender_stats(config->sender, &stats);
-    gt_hub_log_sender_events(config, events, &stats);
+    gt_hub_log_duplicate_clients(config, sensor_id, marked_count);
 }
 
 /* True when recv() got nothing only because nothing was waiting or a
@@ -85,7 +72,7 @@ static gt_hub_read_outcome handle_message(const gt_hub_serve_ctx *config,
     if (accept_result.has_record) {
         unsigned sender_events = 0;
         gt_hub_sender_push(config->sender, &accept_result.record, &sender_events);
-        log_sender_events(config, sender_events);
+        gt_hub_log_sender_report(config, sender_events);
     }
     return GT_HUB_READ_GOT_MESSAGE;
 }
