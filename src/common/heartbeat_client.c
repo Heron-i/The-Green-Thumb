@@ -63,6 +63,28 @@ gt_status gt_hb_client_open(gt_hb_client *client, gt_child_id child_id,
     return GT_OK;
 }
 
+/* Update the client's "failed spell" state after one sendto() and return
+ * the event to report, if any: GT_HB_EV_SEND_ERROR on the first failure of
+ * a spell, GT_HB_EV_RECONNECT on the first success after one, else 0.
+ * sent is sendto()'s result (bytes sent, or -1 with errno set). */
+static unsigned note_send_result(gt_hb_client *client, ssize_t sent)
+{
+    unsigned event = 0;
+    if (sent != (ssize_t)GT_HB_SIZE) {
+        client->last_errno = sent < 0 ? errno : EMSGSIZE;
+        if (!client->in_failed_spell) {
+            event = GT_HB_EV_SEND_ERROR;   /* first failure of this spell */
+        }
+        client->in_failed_spell = 1;
+    } else {
+        if (client->in_failed_spell) {
+            event = GT_HB_EV_RECONNECT;    /* first success after a spell */
+        }
+        client->in_failed_spell = 0;
+    }
+    return event;
+}
+
 /* Send a beat if one is due (heartbeat.h). The next beat is scheduled a
  * full period after this one whether it got through or not, so a missing
  * supervisor costs one failed sendto() a second, never a tight retry
@@ -93,19 +115,7 @@ unsigned gt_hb_client_tick(gt_hb_client *client, uint64_t now_ms,
      * MSG_NOSIGNAL: never raise SIGPIPE, which would kill the child. */
     ssize_t sent = sendto(client->socket_fd, wire, sizeof wire, MSG_DONTWAIT | MSG_NOSIGNAL,
                           (const struct sockaddr *)&address, sizeof address);
-    if (sent != (ssize_t)sizeof wire) {
-        client->last_errno = sent < 0 ? errno : EMSGSIZE;
-        if (client->in_failed_spell) {
-            return 0;   /* already reported this spell */
-        }
-        client->in_failed_spell = 1;
-        return GT_HB_EV_SEND_ERROR;
-    }
-    if (client->in_failed_spell) {
-        client->in_failed_spell = 0;
-        return GT_HB_EV_RECONNECT;
-    }
-    return 0;
+    return note_send_result(client, sent);
 }
 
 /* Close the socket and disable the client (heartbeat.h). Setting the
