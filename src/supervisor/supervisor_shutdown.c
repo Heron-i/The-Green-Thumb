@@ -24,10 +24,10 @@
  * Only that one child is handled: the ones before it in start order wait
  * until it has been reaped. A child already SIGKILLed for a hang before
  * shutdown began is treated as killed: it is waited for, not signalled. */
-void gt_sup_stop_next_child(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
-                            size_t event_capacity, size_t *event_count)
+void gt_sup_stop_next_child(gt_supervisor *supervisor, uint64_t now_ms,
+                            gt_sup_event_list *list)
 {
-    if (*event_count == event_capacity) {
+    if (list->count == list->capacity) {
         return;   /* no room to report anything: try again next pass */
     }
     /* Invariant: every child after child_id in start order is stopped. */
@@ -39,18 +39,17 @@ void gt_sup_stop_next_child(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_e
         uint32_t running_pid = child->watch.pid;
 
         if (child->kill_sent) {
-            gt_sup_report_unkillable(child, child_id, now_ms, events, event_count);
+            gt_sup_report_unkillable(child, child_id, now_ms, list);
         } else if (!child->stop_sent) {
             supervisor->ops->kill(supervisor->ctx, running_pid, SIGTERM);
             child->stop_sent = 1;
             child->stop_sent_ms = now_ms;
-            gt_sup_event *stop_event =
-                gt_sup_next_event(events, event_count, GT_SUP_EV_STOP, child_id);
+            gt_sup_event *stop_event = gt_sup_next_event(list, GT_SUP_EV_STOP, child_id);
             stop_event->pid = running_pid;
         } else if (now_ms >= child->stop_sent_ms + GT_SUP_STOP_GRACE_MS) {
             gt_sup_send_sigkill(supervisor, child, now_ms);
             gt_sup_event *forced_event =
-                gt_sup_next_event(events, event_count, GT_SUP_EV_KILL_FORCED, child_id);
+                gt_sup_next_event(list, GT_SUP_EV_KILL_FORCED, child_id);
             forced_event->pid = running_pid;
             forced_event->value = (uint32_t)(now_ms - child->stop_sent_ms);
         }
