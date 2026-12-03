@@ -8,12 +8,15 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   test:
     name: Tests
     runs-on: ubuntu-latest
+    # id-token: write lets the Qlty upload step log in via OIDC; scoped to this job only.
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Checkout repository
@@ -29,7 +32,7 @@ jobs:
 
       - name: Upload coverage to Qlty
         if: github.event.pull_request.head.repo.fork != true
-        uses: qltysh/qlty-action/coverage@v2
+        uses: qltysh/qlty-action/coverage@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2.8.1
         with:
           oidc: true
           files: build/coverage.info
