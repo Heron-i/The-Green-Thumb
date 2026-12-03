@@ -3,8 +3,8 @@
 
 /* The supervisor's private helpers, shared by the files that make up
  * gt_sup_step: supervisor.c (start and restart), supervisor_exit.c
- * (reaping exits) and supervisor_health.c (hang kills). The shutdown
- * file joins them when it is split out. Only those files include
+ * (reaping exits), supervisor_health.c (hang kills) and
+ * supervisor_shutdown.c (stopping in order). Only those files include
  * this header. Everything else uses the public API in supervisor.h. */
 #include <stddef.h>
 #include <stdint.h>
@@ -62,5 +62,11 @@ void gt_sup_send_sigkill(gt_supervisor *supervisor, gt_sup_child *child, uint64_
  * and reset the failure count of healthy ones (supervisor_health.c). */
 void gt_sup_check_health(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
                          size_t event_capacity, size_t *event_count);
+
+/* The shutdown phase of gt_sup_step, run instead of health checks and
+ * starts: move the last running child in start order one stage along
+ * (SIGTERM, then SIGKILL, then UNKILLABLE reports) (supervisor_shutdown.c). */
+void gt_sup_stop_next_child(gt_supervisor *supervisor, uint64_t now_ms, gt_sup_event events[],
+                            size_t event_capacity, size_t *event_count);
 
 #endif /* SUPERVISOR_INTERNAL_H */
