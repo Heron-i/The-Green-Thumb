@@ -21,6 +21,18 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+/* GT_ERR_INVAL if child_id is outside 1..GT_CHILD_COUNT or the path has no
+ * room for its ending '\0' (GT_HB_SOCK_PATH_MAX is the size of the
+ * client's sup_sock_path); GT_OK otherwise. A NULL or empty path is fine
+ * here: it means "run without beats". */
+static gt_status check_open_args(gt_child_id child_id, const char *sup_sock_path)
+{
+    unsigned child_number = (unsigned)child_id;
+    int child_ok = child_number >= GT_CHILD_STORAGE && child_number <= GT_CHILD_COUNT;
+    int path_fits = sup_sock_path == NULL || strlen(sup_sock_path) < GT_HB_SOCK_PATH_MAX;
+    return (child_ok && path_fits) ? GT_OK : GT_ERR_INVAL;
+}
+
 /* Set up the client (heartbeat.h). It is made disabled first, so every
  * early return leaves it safe to tick and close. */
 gt_status gt_hb_client_open(gt_hb_client *client, gt_child_id child_id,
@@ -32,16 +44,9 @@ gt_status gt_hb_client_open(gt_hb_client *client, gt_child_id child_id,
     memset(client, 0, sizeof *client);
     client->socket_fd = -1;
 
-    unsigned child_number = (unsigned)child_id;
-    if (child_number < GT_CHILD_STORAGE || child_number > GT_CHILD_COUNT) {
-        return GT_ERR_INVAL;
-    }
-    if (sup_sock_path == NULL || sup_sock_path[0] == '\0') {
-        return GT_OK;   /* no GT_SUP_SOCK: run without beats */
-    }
-    /* strlen must leave room for the ending '\0' inside sun_path. */
-    if (strlen(sup_sock_path) >= sizeof client->sup_sock_path) {
-        return GT_ERR_INVAL;
+    gt_status status = check_open_args(child_id, sup_sock_path);
+    if (status != GT_OK || sup_sock_path == NULL || sup_sock_path[0] == '\0') {
+        return status;   /* bad arguments, or no GT_SUP_SOCK: run without beats */
     }
 
     /* SOCK_NONBLOCK: no call on it ever waits. SOCK_CLOEXEC: the socket is
