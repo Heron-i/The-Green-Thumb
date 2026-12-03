@@ -65,7 +65,7 @@ Progress (Lily; design and decisions in Sensor-Pipeline.md, "Mechanism E: superv
 | E9 | systemd unit `tools/green-thumb.service` and READY / WATCHDOG / STOPPING (SNF); checked in WSL with a stand-in NOTIFY_SOCKET | ✅ 2026-12-02 (the unit itself is proven only on the Pi) |
 | E10 | **On the Pi:** install the service (Sensor-Pipeline.md, *Install on the Pi*), watch the four `child_start`s, `kill -9` the hub, `kill -STOP` storage, `systemctl stop`, then `log_verify --sent A..B` | ☐ **planned 2026-12-03** |
 
-Still open for L1: `make asan` / `make memcheck` over the E7–E9 changes (last reported clean through E6), and E10. After E10, Lucas's C4 fault-isolation tests can start.
+`make asan` / `make memcheck` over E7–E9: ✅ clean 2026-12-03 (95/95 binaries, 0 Valgrind errors; one SRP child keeps glibc's 4 KB stdout buffer as "still reachable", harmless). Still open for L1: E10. After E10, Lucas's C4 fault-isolation tests can start.
 
 ### L2. Light-sensor reliability on the Pi
 | Step | Closes |

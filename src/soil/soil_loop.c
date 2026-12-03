@@ -221,6 +221,12 @@ gt_status gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms)
     return GT_OK;
 }
 
+/* The counter the next reading will carry (soil_loop.h). NULL-safe. */
+uint32_t gt_soil_loop_counter(const gt_soil_loop *loop)
+{
+    return loop != NULL ? loop->counter : 0;
+}
+
 /* Close the sensor and the client, then free the loop. NULL-safe. */
 void gt_soil_loop_destroy(gt_soil_loop *loop)
 {

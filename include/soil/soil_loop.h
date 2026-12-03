@@ -58,6 +58,10 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
  * GT_OK, or GT_ERR_INVAL for NULL. Failures are logged, never returned:
  * the process keeps running. */
 gt_status     gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms);
+/* The counter the next reading will carry: how many readings have been
+ * handed to the client so far (sent or refused; a failed read uses none).
+ * soil_stop logs it as counter=N. 0 for NULL. */
+uint32_t      gt_soil_loop_counter(const gt_soil_loop *loop);
 /* Close the sensor (if open) and the client, and free the loop. NULL-safe. */
 void          gt_soil_loop_destroy(gt_soil_loop *loop);
 

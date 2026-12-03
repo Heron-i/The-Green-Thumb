@@ -164,13 +164,15 @@ usage:
     return -1;
 }
 
-/* Log soil_stop with the client's totals, so a run's readings can be
- * checked against the hub's and storage's counts. */
-static void log_soil_stop(const gt_ipc_stats *stats)
+/* Log soil_stop with the loop's counter (readings handed to the client)
+ * and the client's totals, so a run's readings can be checked against the
+ * hub's and storage's counts (counter = data + GAP readings, like light_stop). */
+static void log_soil_stop(uint32_t counter, const gt_ipc_stats *stats)
 {
-    char fields[96];
-    snprintf(fields, sizeof fields, "sent=%" PRIu32 " queued=%" PRIu32 " refused=%" PRIu32,
-             stats->sent, stats->queued, stats->refused);
+    char fields[128];
+    snprintf(fields, sizeof fields,
+             "counter=%" PRIu32 " sent=%" PRIu32 " queued=%" PRIu32 " refused=%" PRIu32,
+             counter, stats->sent, stats->queued, stats->refused);
     log_line(NULL, GT_LOG_INFO, "soil_stop", fields);
 }
 
@@ -229,7 +231,7 @@ int main(int argc, char **argv)
 
     gt_ipc_stats stats = { 0 };
     gt_ipc_client_stats(client_view, &stats);
-    log_soil_stop(&stats);
+    log_soil_stop(gt_soil_loop_counter(loop), &stats);
     gt_hb_client_close(&heartbeat);
     gt_soil_loop_destroy(loop);
     return 0;
