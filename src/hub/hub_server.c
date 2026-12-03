@@ -16,6 +16,7 @@
 #include "hub_server.h"
 
 #include "gt_clock.h"
+#include "hub_connections.h"
 #include "hub_event_log.h"
 
 #include <errno.h>
@@ -25,23 +26,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-/* One sensor connection. sensor_id is 0 until its first accepted message
- * says which sensor it is. A connection to be closed is marked
- * (`marked_for_close`) during a pass and removed afterwards, so the poll()
- * list and this table keep the same order while the pass runs. */
-typedef struct {
-    int      socket_fd;
-    uint32_t connection_id;     /* counts up from 1, never reused (fds are) */
-    uint8_t  sensor_id;
-    bool     marked_for_close;
-} sensor_connection;
-
 /* Everything one run of the loop keeps. */
 typedef struct {
     const gt_hub_serve_ctx *config;
-    sensor_connection       connections[GT_HUB_MAX_SENSOR_CONNS];
-    size_t                  connection_count;
-    uint32_t                next_connection_id;
+    gt_hub_conn_table       table;   /* the open sensor connections */
 } serve_state;
 
 /* What reading one connection came to. An enum names a few int values. */
@@ -59,35 +47,18 @@ typedef enum {
     PASS_POLL_FAILED    /* poll() failed with something other than EINTR */
 } pass_outcome;
 
-/* True when `candidate` (any connection other than the newest) is still
- * open and belongs to sensor_id, so it is an older duplicate to close. */
-static bool is_older_duplicate(const sensor_connection *candidate, uint8_t sensor_id)
-{
-    return !candidate->marked_for_close && candidate->sensor_id == sensor_id;
-}
-
-/* A sensor's first message on connections[keep_index] just arrived
- * (NEW_CLIENT): any other connection still open for the same sensor is an
- * old instance not yet reaped, so mark it to close and log
- * sensor_duplicate_client (DESIGN.md Hub row: keep the newest). It is
- * closed after this pass. */
+/* A sensor's first message on table.connections[keep_index] just arrived
+ * (NEW_CLIENT): mark any older connection for the same sensor to close and
+ * log one sensor_duplicate_client line for each (DESIGN.md Hub row: keep
+ * the newest). They are closed after this pass. */
 static void close_older_duplicates(serve_state *state, size_t keep_index)
 {
-    uint8_t sensor_id = state->connections[keep_index].sensor_id;
-    /* Invariant: connections[0..connection_index-1] other than keep_index
-     * that belong to this sensor are marked for close. */
-    for (size_t connection_index = 0; connection_index < state->connection_count;
-         connection_index++) {
-        if (connection_index == keep_index) {
-            continue;   /* the newest connection: keep it */
-        }
-        sensor_connection *candidate = &state->connections[connection_index];
-        if (!is_older_duplicate(candidate, sensor_id)) {
-            continue;
-        }
-        candidate->marked_for_close = true;
-        char fields[32];
-        snprintf(fields, sizeof fields, "sensor=%s", gt_hub_sensor_name(sensor_id));
+    uint8_t sensor_id = state->table.connections[keep_index].sensor_id;
+    size_t marked_count = gt_hub_conns_mark_older_duplicates(&state->table, keep_index);
+    char fields[32];
+    snprintf(fields, sizeof fields, "sensor=%s", gt_hub_sensor_name(sensor_id));
+    /* Invariant: logged_count lines have been logged. */
+    for (size_t logged_count = 0; logged_count < marked_count; logged_count++) {
         state->config->log(state->config->log_ctx, GT_LOG_WARN, "sensor_duplicate_client", fields);
     }
 }
@@ -126,7 +97,7 @@ static bool recv_found_nothing(ssize_t received)
  *   is pushed to the sender, and READ_GOT_MESSAGE is returned. */
 static read_outcome read_one_message(serve_state *state, size_t connection_index)
 {
-    sensor_connection *connection = &state->connections[connection_index];
+    gt_hub_connection *connection = &state->table.connections[connection_index];
     uint8_t frame_buffer[GT_MSG_SIZE + 1];
     ssize_t received =
         recv(connection->socket_fd, frame_buffer, sizeof frame_buffer, MSG_DONTWAIT);
@@ -160,26 +131,6 @@ static read_outcome read_one_message(serve_state *state, size_t connection_index
     return READ_GOT_MESSAGE;
 }
 
-/* Close and remove every connection marked for close during the pass. A
- * removed entry is replaced by the last one, which is then checked in the
- * same slot, so none is skipped (the order of the rest doesn't matter
- * between passes: poll()'s list is rebuilt each time). */
-static void remove_marked_connections(serve_state *state)
-{
-    size_t connection_index = 0;
-    /* Invariant: connections[0..connection_index-1] are open and not marked
-     * for close. */
-    while (connection_index < state->connection_count) {
-        if (!state->connections[connection_index].marked_for_close) {
-            connection_index++;
-            continue;
-        }
-        close(state->connections[connection_index].socket_fd);
-        state->connections[connection_index] = state->connections[state->connection_count - 1];
-        state->connection_count--;
-    }
-}
-
 /* Accept one sensor that is waiting on listen_fd (call only when poll()
  * says one is, so accept() can't block) and give it the next
  * connection_id. Its sensor is unknown until its first message. With the
@@ -191,17 +142,11 @@ static void accept_sensor(serve_state *state, int listen_fd)
     if (connection_fd < 0) {
         return;
     }
-    if (state->connection_count == GT_HUB_MAX_SENSOR_CONNS) {
+    if (!gt_hub_conns_add(&state->table, connection_fd)) {
         close(connection_fd);
         state->config->log(state->config->log_ctx, GT_LOG_WARN, "sensor_refused",
                            "reason=too_many");
-        return;
     }
-    sensor_connection *connection = &state->connections[state->connection_count++];
-    connection->socket_fd = connection_fd;
-    connection->connection_id = state->next_connection_id++;
-    connection->sensor_id = 0;
-    connection->marked_for_close = false;
 }
 
 /* The work every pass does whatever arrived: log each sensor that has just
@@ -235,9 +180,9 @@ static void accept_waiting_sensors(serve_state *state, int listen_fd)
 {
     /* Invariant: every sensor accepted so far is in connections[] (or refused). */
     while (listener_has_waiting(listen_fd)) {
-        size_t count_before = state->connection_count;
+        size_t count_before = state->table.count;
         accept_sensor(state, listen_fd);
-        if (state->connection_count == count_before) {
+        if (state->table.count == count_before) {
             break;   /* accept failed or the table is full: stop trying */
         }
     }
@@ -248,7 +193,7 @@ static void accept_waiting_sensors(serve_state *state, int listen_fd)
  * marked for close is left alone. */
 static void drain_connection(serve_state *state, size_t connection_index)
 {
-    sensor_connection *connection = &state->connections[connection_index];
+    gt_hub_connection *connection = &state->table.connections[connection_index];
     /* Invariant: every message read so far on this connection was handled. */
     while (!connection->marked_for_close) {
         read_outcome result = read_one_message(state, connection_index);
@@ -271,29 +216,29 @@ static void drain_on_stop(serve_state *state, int listen_fd)
 {
     accept_waiting_sensors(state, listen_fd);
     /* Invariant: connections[0..connection_index-1] have nothing left to read. */
-    for (size_t connection_index = 0; connection_index < state->connection_count;
+    for (size_t connection_index = 0; connection_index < state->table.count;
          connection_index++) {
         drain_connection(state, connection_index);
     }
-    remove_marked_connections(state);
+    gt_hub_conns_remove_marked(&state->table);
     housekeeping(state);
 }
 
 /* Handle one message from each connection poll() marked readable (or hung
  * up). sensor_poll_entries[i] is poll()'s entry for connections[i]: the
- * table isn't reordered until remove_marked_connections at the end, so the
+ * table isn't reordered until gt_hub_conns_remove_marked at the end, so the
  * two stay lined up. One message per connection per pass keeps a chatty sensor from
  * starving the other; anything left is still readable on the next poll(). */
 static void read_ready_sensors(serve_state *state, const struct pollfd *sensor_poll_entries)
 {
     /* Invariant: connections[0..connection_index-1] were each served once
      * if ready. */
-    for (size_t connection_index = 0; connection_index < state->connection_count;
+    for (size_t connection_index = 0; connection_index < state->table.count;
          connection_index++) {
         /* `short` is a small int: the type poll() uses for its event bits. */
         short returned_events = sensor_poll_entries[connection_index].revents;
         bool has_activity = (returned_events & (POLLIN | POLLHUP | POLLERR)) != 0;
-        sensor_connection *connection = &state->connections[connection_index];
+        gt_hub_connection *connection = &state->table.connections[connection_index];
         if (!has_activity || connection->marked_for_close) {
             continue;   /* nothing to read, or already closing */
         }
@@ -301,7 +246,7 @@ static void read_ready_sensors(serve_state *state, const struct pollfd *sensor_p
             connection->marked_for_close = true;
         }
     }
-    remove_marked_connections(state);
+    gt_hub_conns_remove_marked(&state->table);
 }
 
 /* True when the loop was given everything it needs: a config, plus the hub,
@@ -329,23 +274,13 @@ static nfds_t build_poll_list(const serve_state *state, int listen_fd, int stop_
     poll_list[1] = (struct pollfd){ .fd = stop_fd, .events = POLLIN, .revents = 0 };
     /* Invariant: poll_list[2..2+connection_index-1] match
      * connections[0..connection_index-1]. */
-    for (size_t connection_index = 0; connection_index < state->connection_count;
+    for (size_t connection_index = 0; connection_index < state->table.count;
          connection_index++) {
-        int socket_fd = state->connections[connection_index].socket_fd;
+        int socket_fd = state->table.connections[connection_index].socket_fd;
         poll_list[2 + connection_index] =
             (struct pollfd){ .fd = socket_fd, .events = POLLIN, .revents = 0 };
     }
-    return (nfds_t)(2 + state->connection_count);
-}
-
-/* Close every sensor connection still open, when the loop returns. */
-static void close_all_connections(serve_state *state)
-{
-    /* Invariant: connections[0..connection_index-1] have been closed. */
-    for (size_t connection_index = 0; connection_index < state->connection_count;
-         connection_index++) {
-        close(state->connections[connection_index].socket_fd);
-    }
+    return (nfds_t)(2 + state->table.count);
 }
 
 /* The end of a normal pass, after the ready sensors were read: accept a new
@@ -392,9 +327,11 @@ gt_status gt_hub_serve(const gt_hub_serve_ctx *config, int listen_fd, int stop_f
     if (!serve_config_is_complete(config) || listen_fd < 0 || stop_fd < 0) {
         return GT_ERR_INVAL;
     }
-    /* A designated initializer: the fields named here get these values, and
-     * every field not named (connections, connection_count) is set to zero. */
-    serve_state state = { .config = config, .next_connection_id = 1 };
+    /* A designated initializer: the field named here gets this value, and
+     * every field not named (the table) is set to zero until
+     * gt_hub_conns_init sets it up. */
+    serve_state state = { .config = config };
+    gt_hub_conns_init(&state.table);
 
     pass_outcome outcome = PASS_CONTINUE;
     /* Invariant: every message read so far has been judged, logged and
@@ -403,6 +340,6 @@ gt_status gt_hub_serve(const gt_hub_serve_ctx *config, int listen_fd, int stop_f
         outcome = run_one_pass(&state, listen_fd, stop_fd);
     }
 
-    close_all_connections(&state);
+    gt_hub_conns_close_all(&state.table);
     return outcome == PASS_POLL_FAILED ? GT_ERR_IO : GT_OK;
 }
