@@ -17,7 +17,7 @@ The remaining work, rebalanced so both partners get hands-on Pi time. Rule: an i
 
 | When | Lucas | Lily |
 |---|---|---|
-| **Before the soak, due Sat 12-05 12:00** | Rung 5 with the plant (C2) + O6 calibration; soil `sample_stats` (copy the light version's pattern); O7 decision | PF-23 and PF-24 (L3); light `sample_stats` (L2); `soak_monitor.sh` (L5); O1–O5 |
+| **Before the soak, due Sat 12-05 12:00** | Rung 5 with the plant (C2) + O6 calibration; soil `sample_stats` (copy the light version's pattern: **ready to copy since 2026-12-04**, see C2); O7 decision | PF-23 and PF-24 (L3); light `sample_stats` (L2); `soak_monitor.sh` (L5); O1–O5 |
 | **Before the soak, Sat 12-05 afternoon** | C4 fault-isolation runs (at least containment and restart time) | — |
 | **Sat 12-05 afternoon, joint** | Phase 5 rehearsal (2–4 h) | Phase 5 rehearsal |
 | **Soak start** | Sat 12-05 evening (Sun 12-06 morning at the latest) | |
@@ -103,7 +103,7 @@ Progress (Lily; design and decisions in Sensor-Pipeline.md, "Mechanism E: superv
 |---|---|---|
 | Disconnect the light sensor's SDA for 3–5 s, then reconnect | I2C failures detected and handled: a few `i2c_read_error`, no `sensor_offline` | ✅ 2026-12-03: `light_sensor` → `hub_listen`, SDA out 8 s: 8 × `i2c_read_error`, no `sensor_offline`, counters contiguous, values unchanged after reconnect |
 | Disconnect the light sensor's VCC for 30 s, then reconnect | offline/recovery: 10 × `i2c_read_error` → `sensor_offline` → probes every 5 s → `sensor_reinit` → `sensor_online`, correct values right away; hub `sensor_timeout` → `sensor_resumed` | ✅ 2026-12-03: whole connector unplugged (see note): exactly that sequence, values right after reinit and following a hand cover. Under the service: both pulls gave hub `sensor_timeout` → `sensor_resumed`, no `child_exit` or restart, `log_verify --sent 0..249` PASS `lost=0`, light 245 + soil 5 = 250 committed |
-| **Jitter reporting in the light process:** only `light_probe` measures jitter today. Add a periodic `sample_stats` log line (p50 / p99 / max deviation) | the soak can show light p99 < 10 ms | ☐ next (10 min windows, partial window at `light_stop`) |
+| **Jitter reporting in the light process:** only `light_probe` measures jitter today. Add a periodic `sample_stats` log line (p50 / p99 / max deviation) | the soak can show light p99 < 10 ms | **✅ Code 2026-12-04:** shared module `sample_stats` (SSA / SSW / SSF); the light loop logs `sample_stats samples=N p50_us= p99_us= max_us=` every 10 min and the partial window just before `light_stop` (LLP-16/17). Lateness is measured in µs: the tick now takes `now_us` beside `now_ms`. **☐ On the Pi:** after `make supervisor` and a service restart, one line about every 10 min, p99 well under 10 ms (`light_probe` measured 110 µs) |
 
 Pull wires at the sensor's end and keep them away from the 5 V pins (2 and 4). If the bus seems stuck, `i2cdetect -y 1` shows whether 0x23 and 0x36 still answer.
 
@@ -145,7 +145,7 @@ From DESIGN.md's *Mechanism D* rows and *Data loss and corruption* table:
 | Step | Closes |
 |---|---|
 | **Rung 5 with the plant (D2):** soil + light into one hub and storage, about 1 h at the real 60 s soil period, with soil unplug/replug | soil on the Pi; both streams interleaved with their own contiguous counters; `log_verify --sent` |
-| **Jitter reporting in the soil process:** a periodic `sample_stats` line (p50 / p99 / max deviation), like light's | the soak can show soil p99 < 10 ms |
+| **Jitter reporting in the soil process:** a periodic `sample_stats` line (p50 / p99 / max deviation), like light's. **Lucas: ready to copy (Lily, 2026-12-04).** The common module is done and tested (`include/common/sample_stats.h`); copy the light loop's hook (see L2): a `now_us` argument on `gt_soil_loop_tick` (the main reads the clock once and passes `now_us / 1000` and `now_us`), a `gt_sample_stats jitter` field started in init, `log_stats_if_due` at the top of the tick, `gt_sample_stats_add` (lateness = `now_us − next_due_ms × 1000`) on each due read or probe, and a `gt_soil_loop_finish` before `soil_stop`, with SLS tests like LLP-16/17. **To decide:** the window length. At 1 read per 60 s a 60 min window holds 60 samples, so its nearest-rank p99 equals its max (the soak report can pool the windows); a 10 h window gives 600 samples (the module's capacity) but only about 5 lines per 48 h. Fallback: Lily adds it if it isn't done by 12-05 12:00 | the soak can show soil p99 < 10 ms |
 
 ### C3. Sensors and analysis
 - I2C failure-rate reporting per sensor (first-attempt failure rate; < 0.1% skipped).
