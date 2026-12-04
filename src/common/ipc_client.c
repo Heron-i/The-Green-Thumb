@@ -49,6 +49,7 @@ struct gt_ipc_client {
     int      gap_pending;
     uint8_t  gap_sensor_id;
     uint32_t gap_first_counter;
+    uint32_t gap_first_read_ms;   /* read_ms of the first refused reading */
     uint32_t gap_count;
 
     gt_ipc_stats stats;
@@ -145,6 +146,7 @@ static void drain(gt_ipc_client *client, uint64_t now_ms, unsigned *events)
 }
 
 /* Queue the GAP message for the run of refused readings, and end the run.
+ * Its read_ms is the first refused reading's: when the gap began.
  * Only called with at least 2 free slots, so the push can't fail and the
  * reading that follows it fits too. The encode can't fail either: the
  * sensor_id came from a reading that already encoded. */
@@ -152,7 +154,8 @@ static void push_gap(gt_ipc_client *client)
 {
     gt_msg gap = {
         .type = GT_MSG_GAP, .sensor_id = client->gap_sensor_id,
-        .counter = client->gap_first_counter, .read_ms = 0, .value = client->gap_count,
+        .counter = client->gap_first_counter, .read_ms = client->gap_first_read_ms,
+        .value = client->gap_count,
     };
     uint8_t frame[GT_MSG_SIZE];
     if (gt_msg_encode(&gap, frame) == GT_OK) {
@@ -182,6 +185,7 @@ static gt_status enqueue_reading(gt_ipc_client *client, const gt_msg *message,
         client->gap_pending = 1;
         client->gap_sensor_id = message->sensor_id;
         client->gap_first_counter = message->counter;
+        client->gap_first_read_ms = message->read_ms;
         client->gap_count = 0;
         *events |= GT_IPC_EV_OVERFLOW;
     }

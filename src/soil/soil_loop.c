@@ -144,7 +144,9 @@ static void probe_offline(gt_soil_loop *loop, uint64_t now_ms)
     log_health_event(loop, gt_health_record(&loop->health, status, now_ms));
 }
 
-/* Read the sensor and send the reading as {DATA, SOIL, counter, raw}. A
+/* Read the sensor and send the reading as {DATA, SOIL, counter, read_ms,
+ * raw}, where read_ms is this tick's monotonic time cut to 32 bits (when
+ * the read happened, PF-23). A
  * failed read logs i2c_read_error and uses no counter, so the hub sees no
  * gap for a reading that never existed. A reading the client refuses
  * (ring full) still uses its counter: the client's GAP covers it. */
@@ -162,7 +164,7 @@ static void take_reading(gt_soil_loop *loop, uint64_t now_ms)
 
     gt_msg message = {
         .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_SOIL,
-        .counter = loop->counter, .read_ms = 0, .value = raw,
+        .counter = loop->counter, .read_ms = (uint32_t)now_ms, .value = raw,
     };
     unsigned events = 0;
     gt_status sent = gt_ipc_client_send(loop->client, &message, now_ms, &events);

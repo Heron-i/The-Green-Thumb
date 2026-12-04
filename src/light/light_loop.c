@@ -105,7 +105,8 @@ static int take_reading(gt_light_loop *loop, uint64_t now_ms, uint32_t *raw_out)
     return status == GT_OK;
 }
 
-/* Send `raw` as one DATA message with the next counter, logging
+/* Send `raw` as one DATA message with the next counter and read_ms = the
+ * tick's monotonic time cut to 32 bits (when it was read, PF-23), logging
  * light_saturated first for a clipped value. The counter moves on when the
  * client took the reading (OK) and when it refused it (FULL): a refused
  * reading is counted into the client's GAP, which covers its counter.
@@ -116,7 +117,8 @@ static unsigned send_reading(gt_light_loop *loop, uint32_t raw, uint64_t now_ms)
         log_event(loop, GT_LOG_INFO, "light_saturated", NULL);
     }
     const gt_msg message = { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-                             .counter = loop->counter, .read_ms = 0, .value = raw };
+                             .counter = loop->counter, .read_ms = (uint32_t)now_ms,
+                             .value = raw };
     unsigned events = 0;
     gt_status status = gt_ipc_client_send(loop->ctx.client, &message, now_ms, &events);
     if (status == GT_OK || status == GT_ERR_FULL) {

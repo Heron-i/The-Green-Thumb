@@ -8,7 +8,7 @@
  * client and log its events (ipc_disconnect, ipc_reconnect, ipc_overflow),
  * and keep the 1000 ms schedule anchored (sample_overrun). Time is passed
  * in, so nothing waits. Run under make test / asan / memcheck.
- * Implements LLP-01 through LLP-12.
+ * Implements LLP-01 through LLP-13.
  *
  * What these tests cannot prove: 1 Hz on a real clock and real jitter
  * (the main sleeps; that is checked on the Pi), or a real BH1750 and hub
@@ -499,6 +499,31 @@ static void test_llp12_null_args_rejected(void)
     stop_rig();
 }
 
+/* ---- LLP-13: each DATA carries the tick's time as read_ms ----
+ * The hub works out each reading's real time from read_ms (PF-23), so the
+ * loop must send the monotonic ms of the tick that read it. Two readings
+ * at 5000 and 6000 ms carry exactly those. read_ms keeps only the low 32
+ * bits: a reading at 2^32 + 7 ms (49.7 days of uptime) carries 7. */
+static void test_llp13_data_carries_read_ms(void)
+{
+    start_rig(5000);
+    push_reading(300);
+    push_reading(310);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000 + GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    CHECK_EQ(sent_message(0).read_ms, 5000);
+    CHECK_EQ(sent_message(1).read_ms, 5000 + GT_LIGHT_PERIOD_MS);
+    stop_rig();
+
+    const uint64_t past_wrap_ms = (1ull << 32) + 7u;
+    start_rig(past_wrap_ms);
+    push_reading(320);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, past_wrap_ms, NULL), GT_OK);
+    CHECK_EQ(sent_message(0).read_ms, 7);
+    stop_rig();
+}
+
 static const test_case_t tests[] = {
     {"LLP-01", "a due tick reads and sends DATA counter 0", test_llp01_due_tick_sends_data},
     {"LLP-02", "the counter goes up one per reading", test_llp02_counter_counts_up},
@@ -512,6 +537,7 @@ static const test_case_t tests[] = {
     {"LLP-10", "hub down: one disconnect, one reconnect", test_llp10_hub_down_logs_ipc_events},
     {"LLP-11", "a full ring logs ipc_overflow refused=N", test_llp11_full_ring_logs_overflow},
     {"LLP-12", "NULL args give GT_ERR_INVAL", test_llp12_null_args_rejected},
+    {"LLP-13", "each DATA carries the tick's time as read_ms", test_llp13_data_carries_read_ms},
 };
 
 int main(void)

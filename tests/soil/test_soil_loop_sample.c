@@ -6,7 +6,7 @@
  * called), that missed slots are skipped with sample_overrun instead of
  * read in a burst, and that a failed read sends nothing and doesn't use up
  * a counter. Runs against fake_i2c and fake_sock. Run under make test /
- * asan / memcheck. Implements SLS-01 through SLS-04.
+ * asan / memcheck. Implements SLS-01 through SLS-05.
  *
  * What these tests cannot prove: real timing jitter. That's the 100 ms
  * tick in src/soil/soil_sensor_main.c, measured on the Pi. */
@@ -128,6 +128,27 @@ static void test_sls04_failed_read_sends_nothing(void)
     gt_soil_loop_destroy(harness.loop);
 }
 
+/* ---- SLS-05: each DATA carries the read's time as read_ms ----
+ * The soil main ticks every 100 ms, so a reading is taken on the first
+ * tick at or after its slot, not exactly on it. read_ms is the time of
+ * that tick, when the read really happened (PF-23): 60050 for the reading
+ * due at 60000. */
+static void test_sls05_data_carries_read_ms(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    harness_push_raw(&harness, 400);
+    harness_push_raw(&harness, 410);
+
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, 0), GT_OK);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, HARNESS_PERIOD_MS + 50), GT_OK);
+    gt_msg message;
+    CHECK_EQ(harness_sent(&harness, 1, &message), GT_OK);
+    CHECK_EQ(message.read_ms, HARNESS_PERIOD_MS + 50);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
 static const test_case_t tests[] = {
     {"SLS-01", "first tick opens, reads, sends the reading",
      test_sls01_first_tick_sends_reading},
@@ -136,6 +157,8 @@ static const test_case_t tests[] = {
      test_sls03_overrun_skips_missed_slots},
     {"SLS-04", "failed read sends nothing, keeps counter",
      test_sls04_failed_read_sends_nothing},
+    {"SLS-05", "each DATA carries the read's time as read_ms",
+     test_sls05_data_carries_read_ms},
 };
 
 int main(void)
