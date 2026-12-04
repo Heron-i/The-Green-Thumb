@@ -114,8 +114,8 @@ Pull wires at the sensor's end and keep them away from the 5 V pins (2 and 4). I
 |---|---|
 | Storage `kill -9`, down 10 s, then restart | hub → storage reconnect on the Pi, `recovery_gap`, `seq_resume` |
 | Storage down for about 20 min | hub queue overflow (1024 records at 1 Hz) → `hub_queue_full` → GAP |
-| **PF-24 (decided):** the hub writes a GAP record for a sensor's offline spell, so the stored log shows *why* readings are missing. To plan: where the GAP's count comes from (the hub's estimate from elapsed time, or the sensor reporting how many slots it skipped when it comes back), and how it fits the `sensor_restart` rule, which deliberately writes no GAP | D4; GAP-less loss path 1 |
-| **PF-23 (decided):** stored times reflect when a reading was taken, not when it reached the hub. The candidate is "ms since the reading was taken" in the hop-1 message's unused `seq` field, with the hub stamping receive time − age. This changes the meaning of a field in DESIGN.md's message table, so it needs a wire-format decision before code | D4; ±10 ms timestamps after a delay |
+| **PF-24 (decided):** the hub writes a GAP record for a sensor's offline spell, so the stored log shows *why* readings are missing. To plan: where the GAP's count comes from (the hub's estimate from elapsed time, or the sensor reporting how many slots it skipped when it comes back), and how it fits the `sensor_restart` rule, which deliberately writes no GAP. **✅ Code 2026-12-04:** the sensor reports it. Every skipped slot (failed read, offline, not open, overrun) goes out as one GAP before the next reading, and `sensor_restart` is unchanged (Pipeline-Findings PF-24). **☐ On the Pi:** unplug the light sensor for 30 s; expect one GAP of about 30 | D4; GAP-less loss path 1 |
+| **PF-23 (decided):** stored times reflect when a reading was taken, not when it reached the hub. The candidate is "ms since the reading was taken" in the hop-1 message's unused `seq` field, with the hub stamping receive time − age. This changes the meaning of a field in DESIGN.md's message table, so it needs a wire-format decision before code. **✅ Code 2026-12-04:** the field is `read_ms`, the read time on the monotonic clock, and the message is version 2. The hub stamps receive time − age (Pipeline-Findings PF-23). **☐ On the Pi:** freeze the hub for 60 s; expect readings stored 1 s apart | D4; ±10 ms timestamps after a delay |
 
 ### L4. Storage and persistence
 | Step | Closes |
@@ -200,7 +200,7 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 | BH1750 readings stay valid during extended operation | ◐ | ≈25 min of Pi runs with 0 failed reads; values follow a hand cover; p99 jitter 110 µs | A run of hours; cover check at start and end (Phase 5) |
 | I2C failures are detected and handled | ✅ | LSR-06–09 (retry, budget, short read, reuse after outage), LLP-04; on the Pi 2026-12-03 (L2): SDA pulled, `i2c_read_error` per failed read, sensor stays online under 10 failures | — |
 | Offline detection and recovery work | ✅ | SHR-03, SHS-02/03, LLP-05–07, LSI-01; on the Pi 2026-12-03 (L2): unplug → `sensor_offline` → 5 s probes → `sensor_reinit` → `sensor_online`, correct values right away, hub `sensor_timeout` / `sensor_resumed` | — |
-| Sensor failures produce logs or GAP records | ◐ | Logs tested (LLP-04–07) and seen on the Pi (L2, 2026-12-03); overflow GAP shown on the Pi (204, all accounted for) | The PF-24 hub GAP (L3): the L2 service run lost ≈53 light slots with `gaps=0` |
+| Sensor failures produce logs or GAP records | ◐ | Logs tested (LLP-04–07) and seen on the Pi (L2, 2026-12-03); overflow GAP shown on the Pi (204, all accounted for); PF-24 skipped-slot GAP built and tested 2026-12-04 (MSL, LLP-04/06/14/15, SLS/SLH) | The PF-24 GAP on the Pi (the L2 service run lost ≈53 light slots with `gaps=0` before the fix) |
 
 ### IPC and hub reliability
 | Item | Status | Done | Missing |
@@ -209,8 +209,8 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 | Reconnect and backoff | ◐ | ICR-01–08, IPL-02/03; on the Pi the sensor reconnected 0.55 s and 1.4 s after the hub came back; HSR / HSS-04 / HSL-02 and H9 in WSL | Hub → storage reconnect on the Pi |
 | Queue limits and overflow | ◐ | Sensor ring overflow on the Pi at 64 s → GAP 204; HSQ, SBL, PND in WSL | Hub queue and storage buffer overflow on the Pi |
 | Message validation | ◐ | IFD, IPL-05, MSD, HAC, RCD, SRX in WSL | `make test` on the Pi |
-| Sequence numbers and timestamps | ◐ | Sequence numbers ✅ on the Pi (new hub resumed at 19 and 73, `lost=0`); receive-time stamping tested (HAC); UTC-day file names correct | The PF-23 fix; PF-21 open; no forward-only timestamp check; clock wait unseen (PF-20) |
-| Refused readings become GAP records | ◐ | Sensor overflow GAP on the Pi; hub queue GAP (HSQ); `recovery_gap` (`kill9 50`); storage buffer GAP (SBL) | The PF-24 hub GAP; the paths below |
+| Sequence numbers and timestamps | ◐ | Sequence numbers ✅ on the Pi (new hub resumed at 19 and 73, `lost=0`); read-time stamping (PF-23) built and tested 2026-12-04 (HAC-14–18); UTC-day file names correct; clock wait seen on the Pi 2026-12-04 (O3) | The PF-23 check on the Pi; PF-21 open; no forward-only timestamp check |
+| Refused readings become GAP records | ◐ | Sensor overflow GAP on the Pi; hub queue GAP (HSQ); `recovery_gap` (`kill9 50`); storage buffer GAP (SBL); skipped-slot GAP (PF-24, tests 2026-12-04) | The PF-24 GAP on the Pi; the paths below |
 
 ### Soil and supervisor (added with D2 and D3)
 | Item | Status | Missing |
@@ -221,7 +221,7 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 | Heartbeats from every process | ✅ (all four beat on the Pi under the supervisor, 2026-12-03; storage's stopped beats caught as `heartbeat_timeout`) | — |
 
 **Paths that still lose readings without a GAP:**
-1. A sensor read failure or offline spell: log lines only. **Being fixed (PF-24).**
+1. ~~A sensor read failure or offline spell: log lines only.~~ **Fixed in code 2026-12-04 (PF-24):** skipped slots go out as one GAP before the next reading. What's left: slots still pending when a sensor process stops or dies (rule 4).
 2. The hub killed with records still in its queue (storage down at the same moment): DESIGN.md's "loss ≤ 1 batch". Doesn't arise in an undisturbed soak.
 3. Messages already in a killed hub's socket buffer: a new hub can't see the counter jump. Both Pi hub kills lost 0, by timing.
 4. A sensor process crashing: its ring dies; the hub logs `sensor_restart`, no GAP, by design.

@@ -127,25 +127,26 @@ Log format for every component: `timestamp level component event key=value`. `ti
 
 | Component | Failure | Detection | Response | Log |
 |---|---|---|---|---|
-| Sensor (I2C) | Read fails (NACK, EIO, unplugged) | `read`/`ioctl` returns -1 | Retry 3× at 10 ms, then skip the sample; after 10 consecutive failures, mark offline and retry every 5 s | `i2c_read_error`, `sensor_offline`, `sensor_online` |
+| Sensor (I2C) | Read fails (NACK, EIO, unplugged) | `read`/`ioctl` returns -1 | Retry 3× at 10 ms, then skip the sample; after 10 consecutive failures, mark offline and retry every 5 s. Every skipped slot (failed read, offline, sensor not open yet) still uses a counter: the next good reading goes out behind one GAP message covering them all (PF-24) | `i2c_read_error`, `sensor_offline`, `sensor_online` |
 | Sensor (I2C) | Bus or device unavailable at startup (I2C disabled, no permission, no ACK) | `open()` returns ENOENT/EACCES; `gt_light_open()` returns NULL (power-on write NACKs) | Don't exit, which would cause a restart storm; start offline and retry every 5 s | `i2c_open_error`, `sensor_offline` |
 | Sensor (I2C) | Sensor replugged or browned out, so the chip loses its mode and reads return 0 or stale data | First good read after being offline | Re-run init (power-on, reset, mode select, wait 180 ms) before marking online | `sensor_reinit`, `sensor_online` |
 | Sensor (I2C) | Whole-bus fault (SDA held low; both sensors fail together) | Both sensor processes report `i2c_read_error` in the same window (the hub correlates them) | Each sensor closes and reopens `/dev/i2c-1`; the hub logs a bus-level event | `i2c_bus_fault` |
 | Sensor (light) | Saturation in direct sun | Raw count = 0xFFFF | Store it (it is real data), but flag it as clipped for analysis | `light_saturated` |
 | Sensor (soil) | Probe pulled out of the soil, or seesaw returns an invalid value | Raw count in the open-air calibration range; seesaw returns 0xFFFF | Treat 0xFFFF as a failed read (retry path). **Planned:** flag open-air readings once the calibration gives the open-air range (SoakTargets.md O7). Until then they are stored like any other reading, unflagged | `i2c_read_error`; planned: `soil_not_in_soil` |
-| Sensor | Sample overrun (retries or a slow bus push a read past its slot) | Sampler sees `now` past the next due time | Skip the missed slots instead of reading in a burst; keep the schedule anchored | `sample_overrun` |
-| Sensor | Process crashes or hangs | SIGCHLD, or no heartbeat for 5 s | Supervisor restarts it. Its 64-reading ring dies with it. The hub accepts a counter reset to 0 from the new connection and logs the hole as `sensor_restart` with the last-seen and first-new receive times. It writes no GAP record, because it can't know how many readings were lost | `child_exit` / `heartbeat_timeout`, `sensor_restart` |
+| Sensor | Sample overrun (retries or a slow bus push a read past its slot) | Sampler sees `now` past the next due time | Skip the missed slots instead of reading in a burst; keep the schedule anchored. The skipped slots join the next GAP message, like a failed read | `sample_overrun` |
+| Sensor | Process crashes or hangs | SIGCHLD, or no heartbeat for 5 s | Supervisor restarts it. Its 64-reading ring dies with it. The hub accepts a counter reset to 0 from the new connection and logs the hole as `sensor_restart` with the last-seen and first-new receive times. It writes no GAP record, because it can't know how many readings were lost. Skipped slots the process hadn't reported yet die with it the same way | `child_exit` / `heartbeat_timeout`, `sensor_restart` |
 | Sensor → hub | Hub down or restarting; local ring overflows | `send`/`connect` returns EPIPE, ECONNREFUSED or ENOENT; ring full | Buffer up to 64 readings, reconnect with 100 ms → 2 s backoff, then resend; on overflow, refuse and count, then send a gap record on reconnect | `ipc_disconnect`, `ipc_reconnect`, `ipc_overflow` |
 | IPC (all sockets) | Stale socket file left after a crash | `bind()` returns EADDRINUSE | The socket's owner unlinks the path, then binds again | `socket_stale_removed` |
 | IPC (all sockets) | `/run/plantpi` missing at boot (tmpfs) | `bind()` / `connect()` returns ENOENT | Supervisor creates the directory with fixed permissions before starting any child | `rundir_created` |
 | Hub | Malformed, lost or out-of-order message | Length/magic/version check; gap in the sensor-side counter | Discard a malformed message and close the connection so the sensor resyncs; report counter gaps | `ipc_bad_message`, `sensor_seq_gap` |
 | Hub | Sensor goes quiet | Last-seen timer: 3 s for light, 180 s for soil | Mark the sensor stale and keep running on the other sensor | `sensor_timeout`, `sensor_resumed` |
 | Hub | Out-of-range reading | Range check (light raw count 0–65535; soil 0–0xFFFE, so only the seesaw's 0xFFFF error code is rejected) | Reject and count; invalid data is not stored | `reading_invalid` |
+| Hub | A reading's time can't be right (`read_ms` ahead of the hub's clock, or its age would go before 1970) | Age (monotonic now − `read_ms`, 32-bit) ≥ 2³¹ ms, or larger than the wall time | Keep the reading, stamped with the receive time, and report it | `reading_time_invalid` |
 | Hub | Duplicate reading after a sensor resends | Sensor counter ≤ the last counter seen on this connection | Drop the duplicate | `ipc_duplicate` |
 | Hub | Two clients claim the same sensor ID (an old instance not yet reaped) | A second connection for a sensor ID that is already connected | Keep the newest connection and close the old one | `sensor_duplicate_client` |
 | Hub | Hub (re)connects to storage and must pick its next `seq`. A restarted hub that started over would make storage reject everything ("`seq` does not increase"); a running hub that went back to storage's reply would reuse the `seq`s storage lost | On every connect, before sending | Storage replies with its last **accepted** `seq` (8 B `seq_resume`, see *In what format*), pending records included. The hub's next `seq` is the **larger** of its own next `seq` and the reply + 1 (0 for an empty log). A freshly started hub has no counter of its own, so it continues from the reply + 1. A hub that is still running keeps its counter (1 + the last `seq` whose `send()` succeeded), so `seq`s that storage lost leave a hole and storage writes a GAP for them (*Storage killed* row). The reply is the last accepted, not the last committed: if 41–60 are pending and the reply said 40, a fresh hub would reuse 41–60 and storage would reject them. As a safety net, storage rejects any `seq` ≤ last accepted | `seq_resume`, `seq_rejected` |
 | Hub | Process crashes or hangs | SIGCHLD, or no heartbeat for 5 s | Supervisor restarts it with backoff (SIGKILL first if hung); sensor rings cover the downtime | `child_exit` / `heartbeat_timeout`, `hub_start` |
-| Hub → storage | Storage restarting, recovering or slow | `send` returns EPIPE, ECONNREFUSED or EAGAIN; no `seq_resume` reply within 2 s of connecting | Hold up to 1024 records (about 17 min). Each already carries its receive time but gets its `seq` and CRC only when it is sent, because the next `seq` isn't known until storage replies (hub-restart row). Reconnect, wait for `seq_resume`, then drain in order; a send that fails uses no `seq` | `storage_unreachable`, `storage_reconnected` |
+| Hub → storage | Storage restarting, recovering or slow | `send` returns EPIPE, ECONNREFUSED or EAGAIN; no `seq_resume` reply within 2 s of connecting | Hold up to 1024 records (about 17 min). Each already carries its reading time but gets its `seq` and CRC only when it is sent, because the next `seq` isn't known until storage replies (hub-restart row). Reconnect, wait for `seq_resume`, then drain in order; a send that fails uses no `seq` | `storage_unreachable`, `storage_reconnected` |
 | Hub → storage | Hub queue full | Queue depth | Refuse and count new readings; queue one gap record (sensor 0, the first refused reading's receive time, the refused count) after the records already held and before the next new one. It gets its `seq` when sent, like any record | `hub_queue_full` |
 | Storage | `write()` or `fsync()` fails | Return value check | Keep the batch in memory and mark degraded; on the next cycle, truncate the log back to the last committed offset, then rewrite the batch and fsync, so no duplicate or partial records reach the log. If the day rolls over while degraded, the old segment's torn tail is cut and fsynced first (recovery only ever repairs the newest segment); if that cut fails, the rollover waits a cycle | `storage_write_error` / `fsync_error`, `storage_degraded` (`reason=write_failed`) |
 | Storage | Disk full, or backlog fills during an outage | Queue depth (1 MB, about 11 h). **Planned:** ENOSPC / `statvfs`. Until then a full card shows only as `storage_write_error` (or `fsync_error`) + `storage_degraded` | Log the backlog at 50/75/90%; never delete history early; when full, refuse and count new readings and write a gap record on recovery | `storage_backlog`, `storage_degraded`, `storage_recovered`; planned: `storage_disk_full` |
@@ -189,11 +190,11 @@ The log holds two kinds of fixed-size record:
   - Soil (STEMMA seesaw): raw capacitance count, roughly 200–2000.
 
   Light and soil are stored as separate records, not combined into one row. Raw counts are stored rather than converted units, so calibration can change later without rewriting history.
-- **GAP record:** an explicit marker that readings were refused. It holds the affected sensor, the gap's start time and the number of refused readings. The component that refuses the readings writes the gap record (sensor ring, hub queue or storage queue). See the rule above the *Failure-mode table*.
+- **GAP record:** an explicit marker that readings are missing: refused, or never taken because the sensor skipped their slots. It holds the affected sensor, the gap's start time and the number of missing readings. The component that loses the readings writes the gap record (sensor loop for skipped slots, sensor ring, hub queue or storage queue). See the rule above the *Failure-mode table*.
 
 Readings that fail validation (out of range, or a malformed message) are rejected by the hub and are **not** stored. See the *Failure-mode table → Hub* rows.
 
-The timestamp is applied by the hub when it receives the reading. If the Pi booted without network time, the timestamps may be wrong until NTP syncs. Ordering always comes from `seq`. See the *Failure-mode table → System clock*.
+The timestamp is the time the reading was taken. The sensor sends its read time on the monotonic clock (`read_ms`, see *In what format*), and the hub stamps its receive time minus the reading's age, so a reading that waited in the sensor's ring or a frozen hub's socket keeps its real time (PF-23). If the Pi booted without network time, the timestamps may be wrong until NTP syncs. Ordering always comes from `seq`. See the *Failure-mode table → System clock*.
 
 ### At what rate
 
@@ -227,7 +228,7 @@ The log is an **append-only binary log** of fixed 24 B records, packed and littl
 | version | 1 B | 1 | 1 |
 | sensor_id | 1 B | 1 = light, 2 = soil | affected sensor (0 = all) |
 | seq | 4 B | hub sequence number | see below |
-| timestamp | 8 B | hub receive time, µs since epoch | gap start, µs since epoch |
+| timestamp | 8 B | time of reading (hub receive time − age), µs since epoch | gap start, µs since epoch |
 | value | 4 B | raw sensor count (u32) | refused-reading count (u32) |
 | crc32 | 4 B | CRC-32 over bytes 0–19 | CRC-32 over bytes 0–19 |
 
@@ -254,15 +255,16 @@ The log is an **append-only binary log** of fixed 24 B records, packed and littl
 | Offset | Size | Field | Value |
 |---|---|---|---|
 | 0 | 1 B | magic | `0xA6` (distinct from the record's `0xA7`) |
-| 1 | 1 B | version | 1 |
+| 1 | 1 B | version | 2 |
 | 2 | 1 B | type | `0x01` DATA, `0x02` GAP (same values as `record_type`) |
 | 3 | 1 B | sensor_id | 1 = light, 2 = soil (0 is not valid from a sensor) |
 | 4 | 4 B | counter | sensor-side counter; GAP: first refused reading |
-| 8 | 4 B | seq | 0 from the sensor; the hub stamps it |
+| 8 | 4 B | read_ms | when the reading was taken: `CLOCK_MONOTONIC` in ms, low 32 bits (GAP: when the first missing slot was due) |
 | 12 | 4 B | value | DATA: raw count; GAP: refused-reading count |
 
 - The hub rejects a message with a bad magic, version, type or sensor_id (`ipc_bad_message`). A message shorter than 16 B is rejected at `recv()`.
-- **Decided:** hub → storage sends the 24 B record (see *Record* above), not this message. The hub stamps the µs timestamp (8 B), which does not fit in 16 B alongside the type, sensor, seq and value. Stamping in the hub also keeps a record's receive time correct while it waits in the hub queue during a storage outage.
+- **Version 2 (2026-12-04, PF-23):** offset 8 was an unused `seq` (always 0) and is now `read_ms`. Every process on the Pi reads the same monotonic clock, so the hub gets the age as its monotonic ms − `read_ms` in 32-bit arithmetic, which stays correct across the 49.7-day wrap. A version-1 sender is rejected (`ipc_bad_message`) rather than given wrong times.
+- **Decided:** hub → storage sends the 24 B record (see *Record* above), not this message. The hub stamps the µs timestamp (8 B), which does not fit in 16 B alongside the type, sensor, seq and value. Stamping in the hub also keeps a record's time correct while it waits in the hub queue during a storage outage; since PF-23 that time is the reading's own (receive time − age), so a wait before the hub doesn't shift it either.
 
 ### How records are organized
 

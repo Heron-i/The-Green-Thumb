@@ -702,11 +702,14 @@ _Update at the end of the day, when asked: tick the step table, and add one Log 
 | — | IPC ladder rung 5 on the Pi (soil → hub → storage, with unplug/replug and `log_verify --sent`) | ⏸ Deferred (2026-10-28; again 2026-11-30): needs the sensor in a real plant's soil |
 | — | Soil at the real 60 s period on the Pi (about 1 h, steady counters) | ⏸ Deferred (2026-10-28): hardware test, to be done later |
 | — | Hop-2 (hub→storage) format | ✅ Decided 2026-10-23: the 24 B record (see Decisions) |
+| PF-23 | Reading times: message v2 `read_ms`, the hub stamps receive time − age | ✅ Code (2026-12-04): HAC 18, HEV 4, HEL 15, LLP-13, SLS-05, IOV-06; ☐ on-Pi frozen-hub check |
+| PF-24 | Skipped slots (failed read, offline, not open, overrun) sent as one GAP before the next reading | ✅ Code (2026-12-04): MSL 7, IOV-07, LLP 15, SLS 5, SLN 2, SLH 5; ☐ on-Pi unplug check |
 
 ### Not done yet
 Since 2026-10-28 every piece on the path light sensor → hub → storage is built and tested in WSL: the IPC client (Steps 10–24), the hub and its hop-2 sender (H1–H9), and the light process (H10). Lucas's soil process is built too (S0–S3). What's left, next item first:
 - **On-Pi IPC ladder rung 5** (postponed 2026-11-30): the soil process joins the light process on one hub, with unplug/replug and `log_verify --sent`. It needs the soil sensor in a real plant. `light_probe` and rungs 3, 4 and 6 passed on 2026-11-30 (see the table above).
-- **PF-22 and PF-23** (found on the Pi 2026-11-30, Pipeline-Findings.md): the one-listener lock can be dodged by deleting the run directory, and readings delayed in the client ring or a frozen hub get the hub's late receive time.
+- **PF-22** (found on the Pi 2026-11-30, Pipeline-Findings.md): the one-listener lock can be dodged by deleting the run directory.
+- **PF-23 and PF-24 on the Pi:** both are fixed in code (2026-12-04). They still need one run each on a fresh build: freeze the hub for 60 s, and unplug the light sensor for 30 s.
 - **Records from before a restart across midnight** land in the next day's segment (PF-21, Pipeline-Findings.md). PF-06 only fixed storage running through midnight.
 - **Heartbeats to `sup.sock`:** every `*_main.c` marks where it goes; it waits on Mechanism E (the supervisor, Lily; see *Mechanism E: supervisor*).
 - **Storage:** disk full, the read-only file system, the heartbeat and the on-Pi power pulls are still open. See *Mechanism D: storage* at the end of this file, and its *Not done yet*.
@@ -787,6 +790,23 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
   - `i2cdetect` shows a second device at `0x36` (the soil seesaw) on the same bus.
 
   Next: rung 5 when the soil sensor is in a plant; meanwhile PF-21, PF-22, PF-23.
+- **2026-12-04 (Lily):** PF-23 and PF-24 fixed in code, test first, in steps P1–P7. DESIGN.md is updated (P8).
+  - **PF-23:** the 16 B message's unused `seq` is now `read_ms`, the read time on the monotonic clock, and the message version is 2. The hub stamps receive time − age.
+  - **PF-24:** each sensor loop counts its skipped slots (new `src/common/missed_slots.c`) and sends one GAP for them before its next reading. So `*_stop counter=` = DATA + GAP readings.
+  - **Tests:** `make test`, `make asan` and `make memcheck` pass on all 97 binaries.
+    - The new cases are HAC-14–18, HEL-15, LLP-13–15, SLS-05, SLH-05, IOV-06/07 and MSL-01–07.
+    - Approved changes to existing expected counters: LLP-04/06, SLS-03/04, SLN-02, SLH-03/04. HEV-03's unknown-bit probe moved to 0x100.
+  - **On the Pi (SoakTargets O1/O3):**
+    - After a reboot with Wi-Fi off, the clock came back seconds behind, from `systemd-timesyncd`'s saved time. `fake-hwclock` isn't installed.
+    - The 120 s clock wait ran (`clock_wait_done waited_s=120 synced=0`), and the first segment was `log-20261204.bin`, not 1970.
+
+  Surprises:
+  - **Why `read_ms` and not the planned "age at send":** the age would only cover a reading's wait in the sensor's ring. The 2026-11-30 frozen-hub readings waited in the kernel socket instead, and only an absolute time on the shared monotonic clock covers that.
+  - **Soil and light send the skip GAP at different times:** soil skips slots and reads in the same tick, so its GAP goes out at once. Light sends it on the next reading.
+  - **The Wi-Fi link:** the Pi gets internet over Wi-Fi (`wlan0`), not the PC's Ethernet, so SSH stays up with Wi-Fi off.
+  - **Line endings:** Python edits on Windows had written CRLF into 16 files. They were converted back to LF; `.gitattributes` keeps `eol=lf`.
+
+  Next: O2 across midnight UTC, then the PF-23/PF-24 Pi checks on a fresh build.
 
 # Mechanism D: storage
 
