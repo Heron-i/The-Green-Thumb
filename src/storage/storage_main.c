@@ -7,7 +7,11 @@
  *   1. Take the one-listener lock for the socket path FIRST. It guards the
  *      log as well as the socket: two storage processes recovering and
  *      appending to one segment would corrupt it. A second copy exits
- *      with "already running" and touches nothing.
+ *      with "already running" and touches nothing. Then make the log
+ *      directory if needed and take a second lock inside it,
+ *      "<log dir>/.lock" (PF-22): a lock belongs to a file, so deleting
+ *      the run directory would let a second storage take a fresh socket
+ *      lock, but never this one. It is closed after storage is closed.
  *   2. Open storage. Recovery runs here, before any data can arrive
  *      (DESIGN.md "recovery runs before storage.sock accepts any data").
  *      On an empty log with an unsynced clock it first waits up to 120 s
@@ -145,18 +149,38 @@ static void report_lock_error(const char *sock_path, int already_running)
     fprintf(stderr, "storage_main: lock %s.lock: %s\n", sock_path, strerror(errno));
 }
 
-/* Start-up step 2: make the log directory if it isn't there yet (a fresh
- * install), open storage (recovery runs here), log what open found, and
- * set the clock and (N, T) before the flush thread starts. N and T were
- * range-checked by the caller, so set_batch can't fail (PF-11). Returns
- * NULL on failure, already reported. */
-static gt_storage *open_storage(const char *log_dir, unsigned long batch_records,
-                                unsigned long batch_age_s, gt_storage_heartbeat *heartbeat)
+/* Start-up step 1b: make the log directory if it isn't there yet (a fresh
+ * install), then take the lock inside it, "<log_dir>/.lock" (PF-22). The
+ * socket's lock sits in the run directory, and deleting that directory
+ * makes a new lock file a second storage could take; this one lives with
+ * the log it guards. Returns the lock's fd, or -1 (already reported). */
+static int lock_log_dir(const char *log_dir)
 {
     if (mkdir(log_dir, 0755) != 0 && errno != EEXIST) {
         fprintf(stderr, "storage_main: %s: %s\n", log_dir, strerror(errno));
-        return NULL;
+        return -1;
     }
+    int dir_lock_fd = -1, already_running = 0;
+    if (gt_dir_lock(log_dir, &dir_lock_fd, &already_running) != GT_OK) {
+        if (already_running) {
+            fprintf(stderr, "storage_main: already running on %s (%s/.lock is locked)\n",
+                    log_dir, log_dir);
+        } else {
+            fprintf(stderr, "storage_main: lock %s/.lock: %s\n", log_dir, strerror(errno));
+        }
+        return -1;
+    }
+    return dir_lock_fd;
+}
+
+/* Start-up step 2: open storage (recovery runs here), log what open found,
+ * and set the clock and (N, T) before the flush thread starts. N and T
+ * were range-checked by the caller, so set_batch can't fail (PF-11). The
+ * log directory exists already (lock_log_dir made it). Returns NULL on
+ * failure, already reported. */
+static gt_storage *open_storage(const char *log_dir, unsigned long batch_records,
+                                unsigned long batch_age_s, gt_storage_heartbeat *heartbeat)
+{
     gt_storage_wait_for_clock(log_dir, heartbeat);
     gt_storage *storage = NULL;
     gt_storage_open_info info;
@@ -185,6 +209,11 @@ static int run_storage(const char *log_dir, const char *sock_path,
         report_lock_error(sock_path, already_running);
         return 1;
     }
+    int dir_lock_fd = lock_log_dir(log_dir);
+    if (dir_lock_fd < 0) {
+        gt_listen_release(sock_path, -1, lock_fd);
+        return 1;
+    }
 
     /* The heartbeat: off (and silent) unless the supervisor set
      * GT_SUP_SOCK. The first beat goes out now, before recovery and any
@@ -200,6 +229,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
     gt_storage *storage = open_storage(log_dir, batch_records, batch_age_s, &heartbeat);
     if (storage == NULL) {
         gt_hb_client_close(&heartbeat.client);
+        close(dir_lock_fd);
         gt_listen_release(sock_path, -1, lock_fd);
         return 1;
     }
@@ -213,6 +243,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
         gt_storage_shutdown(storage, NULL);
         gt_storage_close(storage);
         gt_hb_client_close(&heartbeat.client);
+        close(dir_lock_fd);
         gt_listen_release(sock_path, listen_fd, lock_fd);
         return 1;
     }
@@ -256,6 +287,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
     stop_write_fd = -1;
     close(stop_pipe[0]);
     close(stop_pipe[1]);
+    close(dir_lock_fd);   /* storage is closed: nothing touches the log now */
     gt_listen_release(sock_path, listen_fd, lock_fd);
     return shutdown_status == GT_OK && flusher_running ? 0 : 1;
 }

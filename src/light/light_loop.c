@@ -211,11 +211,18 @@ static void log_stats_if_due(gt_light_loop *loop, uint64_t now_ms)
     }
 }
 
-/* Log the partial window at stop (see light_loop.h). */
+/* Log the partial window and send any pending GAP at stop (see light_loop.h). */
 void gt_light_loop_finish(gt_light_loop *loop, uint64_t now_ms)
 {
-    if (loop != NULL) {
-        log_stats_line(loop, now_ms);
+    if (loop == NULL) {
+        return;
+    }
+    log_stats_line(loop, now_ms);
+    /* Slots skipped since the last reading would otherwise die with the
+     * process (the rest of loss path 1): send them as one GAP now. */
+    gt_msg gap;
+    if (gt_missed_take_gap(&loop->missed, GT_SENSOR_LIGHT, loop->counter, &gap)) {
+        log_ipc_events(loop, hand_to_client(loop, &gap, now_ms));
     }
 }
 

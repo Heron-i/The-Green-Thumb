@@ -9,8 +9,9 @@
  * keep the 1000 ms schedule anchored (sample_overrun), and send one GAP for
  * every run of skipped slots just before the next reading (PF-24), and log
  * one sample_stats jitter line per 10 min window, plus the partial window
- * at stop (L2). Time is passed in, so nothing waits. Run under make test /
- * asan / memcheck. Implements LLP-01 through LLP-17.
+ * at stop (L2), and at stop send the GAP for slots still pending (the rest
+ * of loss path 1). Time is passed in, so nothing waits. Run under make
+ * test / asan / memcheck. Implements LLP-01 through LLP-19.
  *
  * What these tests cannot prove: 1 Hz on a real clock and real jitter
  * (the main sleeps; that is checked on the Pi), or a real BH1750 and hub
@@ -684,6 +685,61 @@ static void test_llp17_finish_logs_partial_window(void)
     stop_rig();
 }
 
+/* ---- LLP-18: finish sends the pending GAP ----
+ * DATA 0 goes out at 0 ms; then the reads at 1000, 2000 and 3000 fail (no
+ * reading scripted), so 3 slots wait in the missed tracker. A stop at 3500
+ * must not drop them (the rest of loss path 1, SoakTargets.md): finish
+ * sends one GAP {counter 1, 3 readings, read_ms 1000} and moves the
+ * counter to 4 = 1 DATA + 3 GAP readings, so light_stop counter= still
+ * matches the log. A second finish has nothing pending and sends nothing. */
+static void test_llp18_finish_sends_pending_gap(void)
+{
+    start_rig(0);
+    push_reading(50);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
+    /* Invariant: ticks 1..fail_index-1 each failed one read. */
+    for (int fail_index = 1; fail_index <= 3; fail_index++) {
+        uint64_t now_ms = (uint64_t)fail_index * GT_LIGHT_PERIOD_MS;
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms), NULL), GT_OK);
+    }
+    CHECK_EQ(rig.hub.n_sent, 1);
+
+    gt_light_loop_finish(&rig.loop, 3500);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    gt_msg gap = sent_message(1);
+    CHECK_EQ(gap.type, GT_MSG_GAP);
+    CHECK_EQ(gap.counter, 1);
+    CHECK_EQ(gap.value, 3);
+    CHECK_EQ(gap.read_ms, GT_LIGHT_PERIOD_MS);
+    CHECK_EQ(rig.loop.counter, 4);
+
+    gt_light_loop_finish(&rig.loop, 3600);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    CHECK_EQ(rig.loop.counter, 4);
+
+    stop_rig();
+}
+
+/* ---- LLP-19: finish with nothing pending sends nothing ----
+ * Two good reads (DATA 0 and 1), then a stop: no skipped slots, so finish
+ * sends no message and leaves the counter at 2. */
+static void test_llp19_finish_nothing_pending(void)
+{
+    start_rig(0);
+    push_reading(100);
+    push_reading(200);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_PERIOD_MS, ms_to_us(GT_LIGHT_PERIOD_MS), NULL),
+             GT_OK);
+    CHECK_EQ(rig.hub.n_sent, 2);
+
+    gt_light_loop_finish(&rig.loop, 1500);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    CHECK_EQ(rig.loop.counter, 2);
+
+    stop_rig();
+}
+
 static const test_case_t tests[] = {
     {"LLP-01", "a due tick reads and sends DATA counter 0", test_llp01_due_tick_sends_data},
     {"LLP-02", "the counter goes up one per reading", test_llp02_counter_counts_up},
@@ -702,6 +758,8 @@ static const test_case_t tests[] = {
     {"LLP-15", "an offline spell after data gives one GAP", test_llp15_offline_spell_one_gap},
     {"LLP-16", "one sample_stats line per 10 min window", test_llp16_sample_stats_per_window},
     {"LLP-17", "finish logs the partial window, once", test_llp17_finish_logs_partial_window},
+    {"LLP-18", "finish sends the pending GAP", test_llp18_finish_sends_pending_gap},
+    {"LLP-19", "finish with nothing pending sends nothing", test_llp19_finish_nothing_pending},
 };
 
 int main(void)

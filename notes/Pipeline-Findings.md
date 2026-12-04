@@ -34,7 +34,7 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-19 | The Code map is out of date | Sensor-Pipeline.md | Low | Resolved (2026-10-27) |
 | PF-20 | Smaller storage edge cases | DESIGN.md | Low | Resolved (2026-10-27); clock wait seen on the Pi 2026-12-04 |
 | PF-21 | Records from before a restart across midnight go into the next day's segment | DESIGN.md | Medium | Open (found 2026-10-28, after this review) |
-| PF-22 | Deleting the run directory defeats the one-listener lock | Both docs | Low | Open (seen on the Pi 2026-11-30) |
+| PF-22 | Deleting the run directory defeats the one-listener lock | Both docs | Low | Fixed for storage 2026-12-04 (log-dir lock); hub still open |
 | PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
 | PF-24 | A sensor offline spell leaves no GAP record in the log | DESIGN.md | Medium | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
 | PF-25 | Every test binary recompiled the whole library, so test runs took minutes | Tooling (confirmed by timing) | Medium | Resolved (2026-12-02): library compiled once; the slow `/mnt/c` checkout is still open |
@@ -313,6 +313,12 @@ Seen on the Pi 2026-11-30, during the rung 3 run.
   - Storage also takes a lock inside the log directory it writes (e.g. `<log dir>/.lock`), so the lock lives with the data it protects.
   - Or move `storage.sock.lock` into the log directory outright.
 - **Still to do:** pick one, test first with the existing `fork()`-based LCK pattern.
+- **Fixed (2026-12-04, Lily):** the first candidate. Storage keeps `storage.sock.lock` and also takes `gt_dir_lock` on `<log dir>/.lock`, right after creating the log directory and before the clock wait and recovery. It closes that lock after `gt_storage_close`.
+  - A second storage is refused with `already running on <log dir>` even when the run directory was deleted under the first.
+  - The segment listing keeps only `log-*.bin` names, so recovery, retention and `log_verify` ignore `.lock`.
+  - Tests: LCK-06–08; LCK-07 replays the Pi case.
+  - Seen in WSL: `rm -rf` of the run directory, then a second `storage_main` → exit 1 with that line. The first storage stopped `clean=1`.
+  - **Not covered:** the hub's `hub.sock.lock` has the same weakness. The hub has no data directory, so a second hub would still take over the socket path. It's left open, because it doesn't arise under the supervisor.
 
 ### PF-23: Readings delayed before the hub get the hub's late receive time
 Seen on the Pi 2026-11-30, during rung 4.
@@ -348,6 +354,7 @@ Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
     - The hub estimate would have done none of these.
   - **`sensor_restart` is unchanged:** skipped slots not yet reported die with the process, like its ring.
   - **Limit:** a spell is only logged once a reading succeeds, so a sensor still offline when the process stops leaves no GAP for that spell. The counter hasn't moved past those slots either.
+    - **Light fixed (2026-12-04, Lily):** `gt_light_loop_finish` sends the pending GAP at a clean stop (LLP-18/19). The hub is still up then, because the supervisor stops children in reverse start order. A crash still loses them (rule 4). Soil: to go into Lucas's `gt_soil_loop_finish`.
   - **Client fix:** a GAP the full ring refuses now adds its whole count to the overflow GAP (IOV-07).
   - **Tests:** MSL-01–07, LLP-14/15 and SLH-05 are new. LLP-04/06, SLS-03/04, SLN-02 and SLH-03/04 were changed to the new counters, approved by Lily.
   - **Still to do:** an on-Pi check that unplugs the light sensor for about 30 s; expect one GAP of about 30.
