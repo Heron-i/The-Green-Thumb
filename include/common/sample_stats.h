@@ -53,8 +53,9 @@ int  gt_sample_stats_window_due(const gt_sample_stats *stats, uint64_t now_ms);
  * from the stored samples (the nearest-rank rule light_probe uses), and
  * max_us covers them all. Then start a new, empty window at now_ms.
  * Returns 1 if a line was written. Returns 0 and writes nothing when the
- * window had no samples (the window still restarts at now_ms) or an
- * argument is NULL or size is 0. Sorts the stored samples in place. */
+ * window had no samples (the window still restarts at now_ms), or when an
+ * argument is NULL or size is 0 (the window is left as it was). Sorts the
+ * stored samples in place. */
 int  gt_sample_stats_take_line(gt_sample_stats *stats, uint64_t now_ms, char *buf, size_t size);
 
 #endif
