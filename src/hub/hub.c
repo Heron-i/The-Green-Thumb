@@ -271,6 +271,56 @@ gt_status gt_hub_event_describe(unsigned flag, gt_hub_event *out)
                                sizeof HUB_EVENT_TABLE / sizeof HUB_EVENT_TABLE[0], flag, out);
 }
 
+/* Copy each sensor's tracker into the saved form (see hub.h). Built in a
+ * local and copied out at the end, so *state_out is untouched on error. */
+gt_status gt_hub_save_state(const gt_hub *hub, gt_hub_state *state_out)
+{
+    if (hub == NULL || state_out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    gt_hub_state saved;
+    memset(&saved, 0, sizeof saved);
+    /* Invariant: sensors GT_SENSOR_LIGHT..sensor_id-1 are copied. */
+    for (unsigned sensor_id = GT_SENSOR_LIGHT; sensor_id <= GT_SENSOR_SOIL; sensor_id++) {
+        const sensor_track *track = &hub->sensors[sensor_id];
+        gt_hub_sensor_state *sensor = &saved.sensors[sensor_id];
+        sensor->known = track->seen;
+        sensor->expected_counter = track->expected_counter;
+        sensor->has_data = track->has_data;
+        sensor->last_data_us = track->last_data_us;
+        sensor->last_seen_us = track->last_seen_us;
+    }
+    *state_out = saved;
+    return GT_OK;
+}
+
+/* Load a dead hub's knowledge into this one (see hub.h). owner_conn 0
+ * matches no connection (ids start at 1), so each known sensor's first
+ * message here is judged as a new connection against the saved counter. */
+gt_status gt_hub_load_state(gt_hub *hub, const gt_hub_state *state, uint64_t now_ms)
+{
+    if (hub == NULL || state == NULL) {
+        return GT_ERR_INVAL;
+    }
+    /* Invariant: every known sensor before sensor_id has its saved tracker. */
+    for (unsigned sensor_id = GT_SENSOR_LIGHT; sensor_id <= GT_SENSOR_SOIL; sensor_id++) {
+        const gt_hub_sensor_state *sensor = &state->sensors[sensor_id];
+        if (!sensor->known) {
+            continue;   /* never seen by the old hub: stays fresh */
+        }
+        sensor_track *track = &hub->sensors[sensor_id];
+        track->seen = 1;
+        track->owner_conn = 0;
+        track->expected_counter = sensor->expected_counter;
+        track->has_data = sensor->has_data;
+        track->last_data_us = sensor->last_data_us;
+        track->last_seen_us = sensor->last_seen_us;
+        track->last_seen_ms = now_ms;   /* the timeout starts now, as in gt_hub_create */
+        track->stale = 0;
+    }
+    return GT_OK;
+}
+
 /* The hub owns no other memory, so this is just free(). NULL is a no-op
  * (free(NULL) is defined to do nothing). */
 void gt_hub_destroy(gt_hub *hub)

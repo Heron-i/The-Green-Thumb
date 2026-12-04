@@ -16,8 +16,8 @@
  * the file when it starts, so only hub restarts within one supervisor run
  * carry on.
  *
- * This header has the state itself and its 56-byte encoding (pure, like
- * log_record.h). */
+ * This header has the state itself, its 56-byte encoding (pure, like
+ * log_record.h), and the two calls that write and read the file. */
 
 #define GT_HUB_STATE_MAGIC   0xA9   /* records use 0xA7, storage messages 0xA8 */
 #define GT_HUB_STATE_VERSION 1
@@ -61,5 +61,30 @@ gt_status gt_hub_state_encode(const gt_hub_state *state, uint8_t out[GT_HUB_STAT
  * magic, version or CRC (a file from another build, or damaged), and
  * GT_ERR_INVAL for NULL args; `state` is untouched on failure. */
 gt_status gt_hub_state_decode(const uint8_t in[GT_HUB_STATE_SIZE], gt_hub_state *state);
+
+/* The longest state path accepted; "<path>.tmp" must also fit. */
+#define GT_HUB_STATE_PATH_MAX 200
+
+/* Save `state` to the file at `path`: encode it, write it to
+ * "<path>.tmp", then rename() that over `path`. A rename replaces the old
+ * file in one step, so a hub killed at any moment leaves either the old
+ * file or the new one, never half of one. No fsync: the file lives on
+ * tmpfs, and a power cut ends the supervisor run it belongs to anyway.
+ *   GT_OK        `path` holds the new state
+ *   GT_ERR_IO    creating, writing or renaming failed (errno says why;
+ *                no .tmp is left behind)
+ *   GT_ERR_INVAL NULL args, or an empty path or one over
+ *                GT_HUB_STATE_PATH_MAX characters */
+gt_status gt_hub_state_write(const char *path, const gt_hub_state *state);
+
+/* Load the state saved at `path` into *state.
+ *   GT_OK          *state filled
+ *   GT_ERR_IO      the file can't be opened or read; errno is ENOENT when
+ *                  it simply isn't there (a fresh supervisor run)
+ *   GT_ERR_CORRUPT the file isn't exactly GT_HUB_STATE_SIZE bytes, or
+ *                  gt_hub_state_decode refuses it
+ *   GT_ERR_INVAL   NULL args, or an empty or too-long path
+ * *state is untouched on failure. */
+gt_status gt_hub_state_read(const char *path, gt_hub_state *state);
 
 #endif
