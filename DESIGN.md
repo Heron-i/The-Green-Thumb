@@ -568,7 +568,7 @@ Ownership means first authorship and answerability at the defense, not exclusive
 - **Architecture integration:** keeping processes, interfaces and the diagram consistent where D and E meet (for example, storage restarts and recovery).
 - **System testing:** end-to-end tests of the full system on the real hardware.
 - **Fault injection:** killing processes, injecting I/O errors and pulling power to check the failure-mode table.
-- **Soak testing:** the 72 h run at real rates that checks long-run stability and the failure-mode table's honesty.
+- **Soak testing:** the 48 h run at real rates that checks long-run stability and the failure-mode table's honesty.
 - **Sampling (timing):** sampling schedules and timing for both sensors (1 Hz light, 1 per 60 s soil).
 - **Milestone integration:** merging both partners' work and preparing each milestone's final submission.
 
