@@ -7,10 +7,16 @@
  * the file; and a CRC-32 over the rest lets a restarted hub refuse a
  * damaged file instead of trusting a wrong counter.
  *
- * Pure byte packing: no files. */
+ * Encode and decode are pure byte packing. gt_hub_state_write and _read
+ * at the bottom are the only parts that touch the file: write goes to a
+ * temporary file and rename()s it into place, so the file is always whole. */
 #include "hub_state.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "log_record.h"   /* gt_crc32 */
 
@@ -126,4 +132,112 @@ gt_status gt_hub_state_decode(const uint8_t in[GT_HUB_STATE_SIZE], gt_hub_state 
     }
     *state = decoded;
     return GT_OK;
+}
+
+/* 1 if `path` is usable: not empty and at most GT_HUB_STATE_PATH_MAX long,
+ * so "<path>.tmp" fits in the buffers below. */
+static int state_path_ok(const char *path)
+{
+    size_t path_len = strlen(path);
+    return path_len > 0 && path_len <= GT_HUB_STATE_PATH_MAX;
+}
+
+/* Run `close` or `unlink` during clean-up without letting it overwrite
+ * the errno of the failure the caller will report. */
+static void close_keep_errno(int fd)
+{
+    int saved_errno = errno;
+    close(fd);
+    errno = saved_errno;
+}
+
+static void unlink_keep_errno(const char *path)
+{
+    int saved_errno = errno;
+    unlink(path);
+    errno = saved_errno;
+}
+
+/* Write all `size` bytes to fd. write() may take fewer bytes than asked
+ * (rare for 56 bytes on tmpfs, but allowed), so loop. `ssize_t` is a signed
+ * size: a byte count, or -1 on error. Returns 1 on success, 0 on error
+ * (errno set by write). */
+static int write_all(int fd, const uint8_t *bytes, size_t size)
+{
+    size_t done = 0;
+    /* Invariant: bytes[0..done-1] are written. */
+    while (done < size) {
+        ssize_t written = write(fd, &bytes[done], size - done);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;   /* a signal cut the call short: try again */
+            }
+            return 0;
+        }
+        done += (size_t)written;
+    }
+    return 1;
+}
+
+/* Encode, write "<path>.tmp", then rename it over `path` (see
+ * hub_state.h). O_TRUNC empties a .tmp left by an earlier failed try;
+ * O_CLOEXEC keeps the fd out of any program this process might exec. */
+gt_status gt_hub_state_write(const char *path, const gt_hub_state *state)
+{
+    if (path == NULL || state == NULL || !state_path_ok(path)) {
+        return GT_ERR_INVAL;
+    }
+    uint8_t bytes[GT_HUB_STATE_SIZE];
+    gt_hub_state_encode(state, bytes);   /* can't fail: both args are set */
+    char tmp_path[GT_HUB_STATE_PATH_MAX + 8];
+    snprintf(tmp_path, sizeof tmp_path, "%s.tmp", path);
+
+    int tmp_fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (tmp_fd < 0) {
+        return GT_ERR_IO;
+    }
+    if (!write_all(tmp_fd, bytes, sizeof bytes)) {
+        close_keep_errno(tmp_fd);
+        unlink_keep_errno(tmp_path);
+        return GT_ERR_IO;
+    }
+    if (close(tmp_fd) != 0 || rename(tmp_path, path) != 0) {
+        unlink_keep_errno(tmp_path);
+        return GT_ERR_IO;
+    }
+    return GT_OK;
+}
+
+/* Read the whole file and decode it (see hub_state.h). It asks for one
+ * byte more than GT_HUB_STATE_SIZE, so a file that is too long shows up
+ * as one, like a short one. */
+gt_status gt_hub_state_read(const char *path, gt_hub_state *state)
+{
+    if (path == NULL || state == NULL || !state_path_ok(path)) {
+        return GT_ERR_INVAL;
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return GT_ERR_IO;   /* errno ENOENT: no file, a fresh run */
+    }
+    uint8_t bytes[GT_HUB_STATE_SIZE + 1];
+    size_t total = 0;
+    ssize_t got = 0;
+    /* Invariant: bytes[0..total-1] hold the start of the file. */
+    do {
+        got = read(fd, &bytes[total], sizeof bytes - total);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            close_keep_errno(fd);
+            return GT_ERR_IO;
+        }
+        total += (size_t)got;
+    } while (got != 0 && total < sizeof bytes);
+    close(fd);
+    if (total != GT_HUB_STATE_SIZE) {
+        return GT_ERR_CORRUPT;
+    }
+    return gt_hub_state_decode(bytes, state);
 }
