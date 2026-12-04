@@ -54,6 +54,7 @@ gt_status gt_light_loop_init(gt_light_loop *loop, const gt_light_loop_ctx *ctx, 
     loop->counter = 0;
     loop->next_due_ms = now_ms;
     gt_missed_init(&loop->missed);
+    gt_sample_stats_init(&loop->jitter, GT_LIGHT_STATS_WINDOW_MS, now_ms);
     return GT_OK;
 }
 
@@ -192,17 +193,35 @@ static void advance_schedule(gt_light_loop *loop, uint64_t now_ms)
     log_event(loop, GT_LOG_WARN, "sample_overrun", fields);
 }
 
+/* If the jitter window has ended, log its sample_stats line (none for a
+ * window with no reads) and start the next window at now_ms. */
+static void log_stats_if_due(gt_light_loop *loop, uint64_t now_ms)
+{
+    if (!gt_sample_stats_window_due(&loop->jitter, now_ms)) {
+        return;
+    }
+    char fields[96];
+    if (gt_sample_stats_take_line(&loop->jitter, now_ms, fields, sizeof fields)) {
+        log_event(loop, GT_LOG_INFO, "sample_stats", fields);
+    }
+}
+
 /* Run one tick (see light_loop.h). */
-gt_status gt_light_loop_tick(gt_light_loop *loop, uint64_t now_ms, uint64_t *next_due_out)
+gt_status gt_light_loop_tick(gt_light_loop *loop, uint64_t now_ms, uint64_t now_us,
+                             uint64_t *next_due_out)
 {
     if (loop == NULL) {
         return GT_ERR_INVAL;
     }
+    /* Close the window before this tick's read, so the read lands in the next one. */
+    log_stats_if_due(loop, now_ms);
     /* Due ticks keep the schedule even while offline; should_read decides the read. */
     int due = now_ms >= loop->next_due_ms;
     uint32_t raw = 0;
     int have_value = 0;
     if (due && gt_health_should_read(&loop->health, now_ms)) {
+        /* Lateness: how far past its due time this read starts, in µs. */
+        gt_sample_stats_add(&loop->jitter, (int64_t)(now_us - loop->next_due_ms * 1000u));
         have_value = take_reading(loop, now_ms, &raw);
     }
     /* Sending drains the ring too; with nothing to send, pump so it still drains. */

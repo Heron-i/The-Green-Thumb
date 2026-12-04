@@ -7,6 +7,7 @@
 #include "ipc.h"
 #include "light_sensor.h"
 #include "missed_slots.h"
+#include "sample_stats.h"
 #include "sensor_health.h"
 
 /* The light process's loop (DESIGN.md "light_sensor process": main thread,
@@ -35,6 +36,12 @@
  *      schedule anchored, and log sample_overrun skipped=N. Those slots
  *      are skipped slots too.
  *
+ * Jitter (SoakTargets.md L2): every due tick that reads (or probes) adds
+ * its lateness, now_us minus the due time in µs, to a 10 min window. The
+ * first tick at or past the window's end logs `sample_stats samples=N
+ * p50_us= p99_us= max_us=` for the window before it, then starts the next
+ * one, so each line covers the reads of exactly one window.
+ *
  * The counter counts slots (PF-24, SoakTargets.md D4): each message carries
  * the sensor-side counter, which goes up once per reading handed to the
  * client, sent or refused (a refused reading is counted into the client's
@@ -45,6 +52,7 @@
  * (the counter hasn't moved past them either). */
 
 #define GT_LIGHT_PERIOD_MS 1000   /* one reading per second (DESIGN.md "At what rate") */
+#define GT_LIGHT_STATS_WINDOW_MS 600000   /* one sample_stats line per 10 min */
 
 /* The log callback: a pointer to a function the caller provides, called
  * with the level, the event name and a "key=value" fields string, or NULL
@@ -70,6 +78,7 @@ typedef struct {
     uint32_t          counter;       /* the counter the next message will carry */
     uint64_t          next_due_ms;   /* monotonic ms when the next reading is due */
     gt_missed_slots   missed;        /* slots skipped since the last reading (PF-24) */
+    gt_sample_stats   jitter;        /* this window's read lateness (L2) */
 } gt_light_loop;
 
 /* Set up `loop` for `ctx` (copied in) with the sensor online, the counter
@@ -77,11 +86,14 @@ typedef struct {
  * ctx, sensor, client or log, and *loop is untouched. */
 gt_status gt_light_loop_init(gt_light_loop *loop, const gt_light_loop_ctx *ctx, uint64_t now_ms);
 
-/* Run one tick at monotonic time now_ms (see the top of this file). Sets
+/* Run one tick at monotonic time now_ms (see the top of this file). now_us
+ * is the same moment in µs (the caller reads the clock once and passes
+ * now_us / 1000 as now_ms); only the jitter window uses it. Sets
  * *next_due_out to when the next reading is due, the time the caller
  * sleeps until (pass NULL to ignore it). Never blocks: a failed read and a
  * missing hub are logged, not returned.
  *   GT_OK, or GT_ERR_INVAL for a NULL loop (*next_due_out untouched). */
-gt_status gt_light_loop_tick(gt_light_loop *loop, uint64_t now_ms, uint64_t *next_due_out);
+gt_status gt_light_loop_tick(gt_light_loop *loop, uint64_t now_ms, uint64_t now_us,
+                             uint64_t *next_due_out);
 
 #endif
