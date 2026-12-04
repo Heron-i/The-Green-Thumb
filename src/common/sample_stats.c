@@ -36,3 +36,12 @@ void gt_sample_stats_add(gt_sample_stats *stats, int64_t lateness_us)
         stats->overflow++;
     }
 }
+
+/* 1 once now_ms reaches the window's end (see sample_stats.h). */
+int gt_sample_stats_window_due(const gt_sample_stats *stats, uint64_t now_ms)
+{
+    if (stats == NULL) {
+        return 0;
+    }
+    return now_ms >= stats->window_start_ms + stats->window_ms;
+}
