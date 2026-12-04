@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "gt_log.h"
+#include "hub_state.h"
 #include "ipc.h"
 #include "log_record.h"
 
@@ -150,6 +151,23 @@ gt_status gt_hub_accept(gt_hub *hub, uint32_t conn_id, const gt_msg *message,
  * next message brings GT_HUB_EV_RESUMED and starts a new spell. 0 for a
  * NULL hub. */
 unsigned  gt_hub_check_timeouts(gt_hub *hub, uint64_t now_ms);
+
+/* Copy what the hub knows about each sensor into *state_out (hub_state.h),
+ * for hub.state: known (a message has arrived), the expected counter,
+ * has_data and the last DATA's read time, and the last receive time.
+ * GT_ERR_INVAL for NULL args, *state_out untouched. */
+gt_status gt_hub_save_state(const gt_hub *hub, gt_hub_state *state_out);
+
+/* Give a new hub the knowledge a dead one saved, so the first message from
+ * each known sensor is judged against it (step 2 of SoakTargets.md's lost-
+ * reading paths). A known sensor becomes seen, with the saved counter and
+ * times, on no connection yet: its first message here is NEW_CLIENT, plus
+ * SEQ_GAP and a jump GAP if its counter jumped (messages lost with the old
+ * hub's socket) or SENSOR_RESTART if it went back. Its last-seen timeout
+ * starts at now_ms, as in gt_hub_create. A sensor the state doesn't know
+ * is left as it was. Call it before the first gt_hub_accept.
+ * GT_ERR_INVAL for NULL args, hub unchanged. */
+gt_status gt_hub_load_state(gt_hub *hub, const gt_hub_state *state, uint64_t now_ms);
 
 /* Free the hub. NULL is a no-op. */
 void      gt_hub_destroy(gt_hub *hub);
