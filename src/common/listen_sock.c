@@ -43,23 +43,16 @@ static void close_keep_errno(int fd)
     errno = saved_errno;
 }
 
-/* `struct flock` describes the lock: F_WRLCK is an exclusive (write) lock,
+/* Open (or make) the file at lock_path and take an fcntl write lock on it
+ * without waiting; shared by gt_listen_lock and gt_dir_lock.
+ * `struct flock` describes the lock: F_WRLCK is an exclusive (write) lock,
  * and l_start = l_len = 0 covers the whole file. F_SETLK fails at once
  * (EACCES or EAGAIN) instead of waiting if another process holds it. The
  * kernel drops the lock when the holder exits for any reason, kill -9
- * included; the lock file itself stays and is reused. */
-gt_status gt_listen_lock(const char *sock_path, int *lock_fd_out, int *already_running_out)
+ * included; the lock file itself stays and is reused. The caller has
+ * already set *already_running_out to 0. */
+static gt_status lock_file(const char *lock_path, int *lock_fd_out, int *already_running_out)
 {
-    if (sock_path == NULL || lock_fd_out == NULL || already_running_out == NULL) {
-        return GT_ERR_INVAL;
-    }
-    *already_running_out = 0;
-    if (!sock_path_ok(sock_path)) {
-        return GT_ERR_INVAL;
-    }
-    char lock_path[128];   /* a valid socket path (<= 107) + ".lock" fits */
-    snprintf(lock_path, sizeof lock_path, "%s.lock", sock_path);
-
     int lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) {
         return GT_ERR_IO;
@@ -77,6 +70,37 @@ gt_status gt_listen_lock(const char *sock_path, int *lock_fd_out, int *already_r
     }
     *lock_fd_out = lock_fd;
     return GT_OK;
+}
+
+/* The socket's lock, "<sock_path>.lock" (see listen_sock.h). */
+gt_status gt_listen_lock(const char *sock_path, int *lock_fd_out, int *already_running_out)
+{
+    if (sock_path == NULL || lock_fd_out == NULL || already_running_out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    *already_running_out = 0;
+    if (!sock_path_ok(sock_path)) {
+        return GT_ERR_INVAL;
+    }
+    char lock_path[128];   /* a valid socket path (<= 107) + ".lock" fits */
+    snprintf(lock_path, sizeof lock_path, "%s.lock", sock_path);
+    return lock_file(lock_path, lock_fd_out, already_running_out);
+}
+
+/* The data directory's lock, "<dir_path>/.lock" (see listen_sock.h; PF-22). */
+gt_status gt_dir_lock(const char *dir_path, int *lock_fd_out, int *already_running_out)
+{
+    if (dir_path == NULL || lock_fd_out == NULL || already_running_out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    *already_running_out = 0;
+    size_t dir_len = strlen(dir_path);
+    if (dir_len == 0 || dir_len > GT_DIR_LOCK_PATH_MAX) {
+        return GT_ERR_INVAL;
+    }
+    char lock_path[GT_DIR_LOCK_PATH_MAX + 8];   /* the dir + "/.lock" + NUL fits */
+    snprintf(lock_path, sizeof lock_path, "%s/.lock", dir_path);
+    return lock_file(lock_path, lock_fd_out, already_running_out);
 }
 
 /* bind() refuses a path that already exists (EADDRINUSE), so a socket
