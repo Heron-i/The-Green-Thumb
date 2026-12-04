@@ -26,7 +26,7 @@ These are the TPD3 items that **don't** block the 48 h soak. TPD3 is due **Wed 2
 | Domain-specific metric | ☐ | The metric chosen in SoakTargets.md Phase 3. |
 | Fault-injection results with log excerpts | ◐ | Rung 3–4 hub kills exist. Add the C4 fault-isolation runs and `storage_faults.sh` rounds. |
 | Mechanism comparisons | ☐ | D: batched commits vs. per-record fsync. E: recovery with vs. without the supervisor. |
-| Limitations | ☐ | What the evaluation doesn't cover (see Pipeline-Findings.md *Still open*). |
+| Limitations | ☐ | What the evaluation doesn't cover (see Pipeline-Findings.md *Still open*), plus:<br>• **No real-time clock:** without network time, timestamps are wrong after a boot, and daily rollover and retention stop, so an offline spell of several days goes into one segment file. A battery-backed RTC (e.g. a DS3231 on the same I2C bus) would fix both.<br>• **Remote alerts need a network:** no user alerts exist yet; any future remote alert depends on the Pi's Wi-Fi or Ethernet, while a local indicator (LED or small screen) would work offline.<br>• **Fragile prototype:** the board and wiring are exposed (open board, STEMMA/jumper cables, a probe top that isn't waterproofed), so water, dust and handling can cause I2C errors or damage. DESIGN.md's *Wiring and enclosure* row gives the ideal build (soldered connections, a sealed enclosure). |
 | 48 h soak proof | ☐ | Timestamped logs covering the 48 h, plus the `soak_report.sh` output. |
 
 ## Per partner

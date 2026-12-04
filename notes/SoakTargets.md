@@ -12,6 +12,24 @@ The path from where Green Thumb stands on 2026-11-30 to **48 successful hours of
 
 **Owners (2026-12-01):** **Lily** builds Mechanism E first, then covers pipeline performance, light-sensor reliability, IPC and hub reliability, and storage / persistence. **Lucas** shows Mechanism D works, and covers soil, sensors and analysis, individual process termination, and the hardware and storage failure checks. Phases 4–6 are joint. DESIGN.md's *Ownership map* matches this split.
 
+## Schedule and owners (decided 2026-12-04)
+The remaining work, rebalanced so both partners get hands-on Pi time. Rule: an item that blocks the soak start has an early due date and a fallback; an item that doesn't block it can run while the soak does. The Pi is busy for the whole soak, so anything that needs the Pi must be done before it starts or after it ends.
+
+| When | Lucas | Lily |
+|---|---|---|
+| **Before the soak, due Sat 12-05 12:00** | Rung 5 with the plant (C2) + O6 calibration; soil `sample_stats` (copy the light version's pattern); O7 decision | PF-23 and PF-24 (L3); light `sample_stats` (L2); `soak_monitor.sh` (L5); O1–O5 |
+| **Before the soak, Sat 12-05 afternoon** | C4 fault-isolation runs (at least containment and restart time) | — |
+| **Sat 12-05 afternoon, joint** | Phase 5 rehearsal (2–4 h) | Phase 5 rehearsal |
+| **Soak start** | Sat 12-05 evening (Sun 12-06 morning at the latest) | |
+| **During the soak (weekend, 12-05 to 12-07)** | `soak_report.sh` (Phase 4, moved from joint); the analysis engine as an offline tool that reads the log, like `log_verify`; the domain-specific metric results | README; DESIGN.md update; EVALUATION.md sections that don't need soak data |
+| **After the soak** | Run `soak_report.sh` and the analysis engine on the soak log | Pipeline evaluation runs (L5: IPC latency, throughput, the (N, T) comparison) |
+
+**Fallbacks:**
+- **Soil `sample_stats`** not done by 12-05 12:00: Lily adds it (it mirrors the light version).
+- **C4** not done before the rehearsal: it moves to after the soak, and the soak starts anyway.
+- **Rung 5 has no fallback:** D2 says both soaks run light + soil. If the plant setup isn't done by 12-05, either the soak waits or D2 is revisited (light only).
+- **Analysis engine:** it doesn't block the soak, but TPD3 is due Wed 12-09, so it must be ready to run on the soak log by Mon 12-07.
+
 ## Where we are (2026-11-30)
 - **Light sensor on the Pi:** `light_probe` checks 1–4 PASS; 300/300 reads; jitter p99 110 µs (limit 10 ms); raw count follows a hand cover.
 - **Pipeline on the Pi (light → `hub_main` → `storage_main`):**
@@ -41,6 +59,19 @@ What a passing soak (48 h, then 72 h) must show. All rows are from DESIGN.md's *
 | Storage | `storage_commit` lines | fsync p99 steady; backlog stays 0; log grows ≈2.1 MB/day |
 | Rollover | segment files and `segment_rollover` | a new `log-YYYYMMDD.bin` at each midnight UTC (two in 48 h, three in 72 h) |
 | Clean end | `storage_stop` | `clean=1` |
+
+## Open checks before the soak (added 2026-12-03)
+Questions the code and docs don't settle yet. Each is a check on the Pi, not new code; if a check turns up a problem, it becomes a step in the owner's track.
+
+| # | Question | Why it's open | Check on the Pi | Owner |
+|---|---|---|---|---|
+| O1 | What time does the Pi have after a boot with no network? | No RTC. Raspberry Pi OS may restore the last saved time (`fake-hwclock`), so the date could be plausible but behind, and `adjtimex` would still say unsynced | Reboot with the network unplugged; `timedatectl` (look at "System clock synchronized" and the time) and `ls -l /etc/fake-hwclock.data`; then reconnect and see how long NTP takes | Lily (with L4 `timedatectl`) |
+| O2 | Does an unsynced spell behave as the code says? | Seen only in tests. `gt_storage_rollover` skips rollover and retention while unsynced, so every record goes into the segment already open; after resync the next pass jumps straight to today's file, with no files for the days in between and no split of the old one | Run across a midnight UTC with the network unplugged: expect `clock_unsynced`, `retention_skipped`, one segment only; reconnect: `clock_synced unsynced_ms=N`, `segment_rollover` to today's name; `log_verify --sent` still PASS | Lily |
+| O3 | Does the 120 s clock wait run on an empty log? | PF-20: never seen, because WSL's clock is always synced | Move `/var/lib/plantpi` aside, unplug the network, start the service: expect `clock_wait max_s=120`, then `clock_wait_done waited_s=N synced=0\|1`, and the first segment's name | Lily |
+| O4 | Does the network stay up for 48 h, and does it matter? | DESIGN.md says apartment Wi-Fi; L4 asks about Ethernet through the PC. A drop mid-soak turns into O2's behaviour, so the soak's two midnight rollovers wouldn't happen | Decide the soak's network link; log `timedatectl show -p NTPSynchronized` in `soak_monitor.sh`; if the link drops, report rollovers per O2 instead of failing them | Joint |
+| O5 | Is there enough free space, and what else writes to the card? | Disk-full handling isn't built (PF-09): a full card shows only as `storage_write_error` + `storage_degraded` | `df -h /var/lib/plantpi` and `journalctl --disk-usage` before the soak; add free space to `soak_monitor.sh` (already listed in L5) | Lily |
+| O6 | Where do the soil readings sit in our pot? | No calibration yet. Adafruit gives about 200 (very dry) to 2000 (very wet), and about 300–500 in real soil depending on how packed it is | During rung 5 (C2), record raw counts in open air, dry mix and watered mix (30 each) so the soak's soil stream can be read against them; keep the probe's top electronics dry | Lucas |
+| O7 | Is an out-of-soil reading flagged? | DESIGN.md's Sensor (soil) row says open-air readings log `soil_not_in_soil`, but nothing in `src/` logs it | Decide: build it before the soak (needs the open-air range from O6), or mark the row planned in DESIGN.md | Lucas |
 
 ## Lily's track (in this order; tests first, one step per turn)
 
