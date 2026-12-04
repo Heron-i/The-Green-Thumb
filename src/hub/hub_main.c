@@ -10,7 +10,10 @@
  *      copy exits with "already running" and touches nothing.
  *   2. Make the sender for storage.sock. It doesn't connect yet: storage
  *      may still be starting or recovering (Mechanism E), and readings
- *      wait in its 1024-record queue meanwhile.
+ *      wait in its 1024-record queue meanwhile. With a STATE_PATH, load
+ *      what a dead hub saved there (hub_state_loaded), so messages lost
+ *      in its socket show as counter jumps, and save after every message
+ *      from then on (step 2 of SoakTargets.md's lost-reading paths).
  *   3. Run the rx loop on this thread until SIGTERM or SIGINT.
  * The signal handler only writes one byte to a pipe (all a handler may
  * safely do); the loop wakes, takes the messages already sent and returns.
@@ -24,7 +27,7 @@
  * goes out from the rx loop's per-pass hook, so it stops if the loop does;
  * it is off unless the supervisor set GT_SUP_SOCK.
  *
- * Usage: hub_main /run/plantpi/hub.sock /run/plantpi/storage.sock */
+ * Usage: hub_main /run/plantpi/hub.sock /run/plantpi/storage.sock [/run/plantpi/hub.state] */
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -212,10 +215,49 @@ static void log_hub_stop(const gt_hub_sender *sender)
     log_line(NULL, stats.queued > 0 ? GT_LOG_WARN : GT_LOG_INFO, "hub_stop", fields);
 }
 
+/* "N", or "none" for a sensor the saved state doesn't know, into buf. */
+static const char *expected_text(const gt_hub_sensor_state *sensor, char *buf, size_t size)
+{
+    if (!sensor->known) {
+        return "none";
+    }
+    snprintf(buf, size, "%lu", (unsigned long)sensor->expected_counter);
+    return buf;
+}
+
+/* Start-up step 2b (step 2 of SoakTargets.md's lost-reading paths): load
+ * the state a dead hub saved at state_path into `hub`, so each sensor's
+ * next counter is judged against it. Logs hub_state_loaded with what it
+ * loaded; no file (a fresh supervisor run) is silent; a damaged file is
+ * hub_state_invalid and any other failure hub_state_read_error. In every
+ * failing case the hub simply starts fresh, as it did before step 2. */
+static void load_state(gt_hub *hub, const char *state_path)
+{
+    gt_hub_state state;
+    gt_status status = gt_hub_state_read(state_path, &state);
+    char fields[96];
+    if (status == GT_OK) {
+        gt_hub_load_state(hub, &state, mono_ms());
+        char light_buf[16];
+        char soil_buf[16];
+        snprintf(fields, sizeof fields, "light_expected=%s soil_expected=%s",
+                 expected_text(&state.sensors[GT_SENSOR_LIGHT], light_buf, sizeof light_buf),
+                 expected_text(&state.sensors[GT_SENSOR_SOIL], soil_buf, sizeof soil_buf));
+        log_line(NULL, GT_LOG_INFO, "hub_state_loaded", fields);
+    } else if (status == GT_ERR_CORRUPT) {
+        snprintf(fields, sizeof fields, "path=%s", state_path);
+        log_line(NULL, GT_LOG_WARN, "hub_state_invalid", fields);
+    } else if (errno != ENOENT) {
+        snprintf(fields, sizeof fields, "errno=%d", errno);
+        log_line(NULL, GT_LOG_WARN, "hub_state_read_error", fields);
+    }
+}
+
 /* The whole life of the process after the arguments are read: start-up
  * steps 1-3, the loop, the drain and hub_stop, then release everything.
- * Returns the exit code: 0 for a clean stop, 1 for any failure. */
-static int run_hub(const char *hub_sock, const char *storage_sock)
+ * state_path may be NULL: then nothing is loaded or saved. Returns the
+ * exit code: 0 for a clean stop, 1 for any failure. */
+static int run_hub(const char *hub_sock, const char *storage_sock, const char *state_path)
 {
     /* 1. The lock and hub.sock. */
     int lock_fd = -1;
@@ -242,6 +284,10 @@ static int run_hub(const char *hub_sock, const char *storage_sock)
     char fields[160];
     snprintf(fields, sizeof fields, "hub_sock=%s storage_sock=%s", hub_sock, storage_sock);
     log_line(NULL, GT_LOG_INFO, "hub_start", fields);
+    gt_hub_state_file state_file = { .path = state_path, .write_failing = 0 };
+    if (state_path != NULL) {
+        load_state(hub, state_path);
+    }
 
     /* The heartbeat: off (and silent) unless the supervisor set
      * GT_SUP_SOCK. A failed open only costs the beats, never the hub. */
@@ -252,7 +298,8 @@ static int run_hub(const char *hub_sock, const char *storage_sock)
 
     /* 3. The loop, until a stop. */
     const gt_hub_serve_ctx ctx = { .hub = hub, .sender = sender, .log = log_line, .log_ctx = NULL,
-                                   .on_pass = beat_on_pass, .pass_ctx = &heartbeat };
+                                   .on_pass = beat_on_pass, .pass_ctx = &heartbeat,
+                                   .state_file = state_path != NULL ? &state_file : NULL };
     gt_status serve_status = gt_hub_serve(&ctx, listen_fd, stop_pipe[0]);
     if (serve_status != GT_OK) {
         log_line(NULL, GT_LOG_ERROR, "rx_loop_error", NULL);
@@ -273,9 +320,10 @@ static int run_hub(const char *hub_sock, const char *storage_sock)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s /run/plantpi/hub.sock /run/plantpi/storage.sock\n", argv[0]);
+    if (argc != 3 && argc != 4) {
+        fprintf(stderr, "usage: %s /run/plantpi/hub.sock /run/plantpi/storage.sock"
+                        " [/run/plantpi/hub.state]\n", argv[0]);
         return 2;
     }
-    return run_hub(argv[1], argv[2]);
+    return run_hub(argv[1], argv[2], argc == 4 ? argv[3] : NULL);
 }

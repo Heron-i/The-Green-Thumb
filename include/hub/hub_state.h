@@ -87,4 +87,13 @@ gt_status gt_hub_state_write(const char *path, const gt_hub_state *state);
  * *state is untouched on failure. */
 gt_status gt_hub_state_read(const char *path, gt_hub_state *state);
 
+/* Where the running hub saves its state, and whether saving is failing.
+ * hub_main owns it; the rx loop saves after every accepted message
+ * (hub_reader.c) and logs hub_state_write_error once per failing spell:
+ * write_failing is 1 from the first failed write until one succeeds. */
+typedef struct {
+    const char *path;            /* e.g. "/run/plantpi/hub.state" */
+    int         write_failing;   /* start at 0 */
+} gt_hub_state_file;
+
 #endif
