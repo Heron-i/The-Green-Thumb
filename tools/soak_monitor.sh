@@ -5,8 +5,10 @@
 #
 # Each line holds the time, NTP sync status, the service's state, the SoC
 # temperature and throttle flags, free disk space and the size of the log,
-# so soak_report.sh can check the CPU, memory, thermal, storage and
-# rollover targets afterwards. Values are raw: this script computes no
+# then, for each of the five processes, its PID, CPU ticks (cumulative
+# since it started) and memory (VmRSS, VmHWM), so soak_report.sh can check
+# the CPU, memory, thermal, storage and rollover targets afterwards. A
+# restarted process shows up as a new PID, with its ticks starting over. Values are raw: this script computes no
 # rates or pass/fail. A value it can't read (no vcgencmd in WSL, a process
 # not running) is left empty, and sampling goes on.
 #
@@ -76,6 +78,18 @@ shopt -s nullglob
 
 header="utc,epoch_s,uptime_s,clk_tck,ntp_sync,service,temp_c,throttled,disk_avail_kb,log_bytes,segments,newest_segment"
 
+# The five processes, as two lists in the same order: the short label used
+# in the column names, and the program name pgrep matches. The program
+# names are the supervisor's own and the four it starts
+# (src/supervisor/supervisor_options.c). supervisor_main is 15 characters,
+# the most the kernel keeps for a process name, so -x still matches it.
+process_labels=(sup storage hub light soil)
+process_names=(supervisor_main storage_main hub_main light_sensor soil_sensor)
+# Five columns per process: e.g. hub_pid,hub_utime,hub_stime,hub_rss_kb,hub_hwm_kb.
+for process_label in "${process_labels[@]}"; do
+    header="$header,${process_label}_pid,${process_label}_utime,${process_label}_stime,${process_label}_rss_kb,${process_label}_hwm_kb"
+done
+
 # "yes" or "no" from systemd's time service (O4); empty if timedatectl
 # can't answer (WSL without systemd).
 read_ntp_sync() {
@@ -123,6 +137,46 @@ read_disk_avail_kb() {
     df -Pk "$log_dir" 2>/dev/null | awk 'NR == 2 { print $4 }'
 }
 
+# Look up the process named $1 and set process_fields (a global array, so
+# no subshell is needed) to its five values: PID, utime and stime (CPU
+# ticks in user and kernel mode since it started, all threads included),
+# and VmRSS and VmHWM in kB (memory resident now, and the most it has
+# ever been).
+# pgrep -n picks the newest match: after a restart, that is the new child.
+# All five are empty if the process isn't running. If it exits between
+# pgrep and the reads, the PID stays and the rest are empty. The { ... }
+# 2>/dev/null around each read also hides the error from a "<" on a file
+# that has just gone.
+read_process_fields() {
+    local process_name="$1"
+    local pid stat_line after_name stat_fields status_key status_value
+    local utime="" stime="" rss_kb="" hwm_kb=""
+    pid="$(pgrep -n -x "$process_name")"
+    if [ -n "$pid" ]; then
+        # /proc/PID/stat is one line: "PID (name) state ppid ...". The name
+        # may hold spaces, so cut everything up to the last ") " first. In
+        # what's left, state is item 0, so utime (field 14 of the whole
+        # line) is item 11 and stime is item 12.
+        if { read -r stat_line < "/proc/$pid/stat"; } 2>/dev/null; then
+            after_name="${stat_line##*) }"
+            read -r -a stat_fields <<< "$after_name"
+            utime="${stat_fields[11]:-}"
+            stime="${stat_fields[12]:-}"
+        fi
+        # /proc/PID/status has one "Key: value unit" line per item. Each
+        # pass reads one line; only the two memory lines are kept.
+        {
+            while read -r status_key status_value _; do
+                case "$status_key" in
+                    VmRSS:) rss_kb="$status_value" ;;
+                    VmHWM:) hwm_kb="$status_value" ;;
+                esac
+            done < "/proc/$pid/status"
+        } 2>/dev/null
+    fi
+    process_fields=("$pid" "$utime" "$stime" "$rss_kb" "$hwm_kb")
+}
+
 # Append one sample to OUT_CSV. Fields are collected in an array (a bash
 # list), then joined with commas: setting IFS (the separator bash puts
 # between "${array[*]}" items) to "," inside ( ) changes it only there.
@@ -152,6 +206,12 @@ write_sample() {
         "$(read_temp_c)" "$(read_throttled)" "$(read_disk_avail_kb)"
         "$log_bytes" "${#segment_files[@]}" "$newest_segment"
     )
+    # Five values per process, in the header's order.
+    local process_name
+    for process_name in "${process_names[@]}"; do
+        read_process_fields "$process_name"
+        fields+=("${process_fields[@]}")
+    done
     (IFS=,; echo "${fields[*]}") >> "$out_csv" \
         || echo "soak_monitor: couldn't append to $out_csv" >&2
 }
