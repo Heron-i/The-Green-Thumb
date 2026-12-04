@@ -68,13 +68,15 @@ Progress (Lily; design and decisions in Sensor-Pipeline.md, "Mechanism E: superv
 `make asan` / `make memcheck` over E7–E9: ✅ clean 2026-12-03 (95/95 binaries, 0 Valgrind errors; one SRP child keeps glibc's 4 KB stdout buffer as "still reachable", harmless). **L1 complete (2026-12-03).** Lucas's C4 fault-isolation tests can start.
 
 ### L2. Light-sensor reliability on the Pi
-| Step | Closes |
-|---|---|
-| Disconnect the light sensor's SDA for 3–5 s, then reconnect | I2C failures detected and handled: a few `i2c_read_error`, no `sensor_offline` |
-| Disconnect the light sensor's VCC for 30 s, then reconnect | offline/recovery: 10 × `i2c_read_error` → `sensor_offline` → probes every 5 s → `sensor_reinit` → `sensor_online`, correct values right away; hub `sensor_timeout` → `sensor_resumed` |
-| **Jitter reporting in the light process:** only `light_probe` measures jitter today. Add a periodic `sample_stats` log line (p50 / p99 / max deviation) | the soak can show light p99 < 10 ms |
+| Step | Closes | Status |
+|---|---|---|
+| Disconnect the light sensor's SDA for 3–5 s, then reconnect | I2C failures detected and handled: a few `i2c_read_error`, no `sensor_offline` | ✅ 2026-12-03: `light_sensor` → `hub_listen`, SDA out 8 s: 8 × `i2c_read_error`, no `sensor_offline`, counters contiguous, values unchanged after reconnect |
+| Disconnect the light sensor's VCC for 30 s, then reconnect | offline/recovery: 10 × `i2c_read_error` → `sensor_offline` → probes every 5 s → `sensor_reinit` → `sensor_online`, correct values right away; hub `sensor_timeout` → `sensor_resumed` | ✅ 2026-12-03: whole connector unplugged (see note): exactly that sequence, values right after reinit and following a hand cover. Under the service: both pulls gave hub `sensor_timeout` → `sensor_resumed`, no `child_exit` or restart, `log_verify --sent 0..249` PASS `lost=0`, light 245 + soil 5 = 250 committed |
+| **Jitter reporting in the light process:** only `light_probe` measures jitter today. Add a periodic `sample_stats` log line (p50 / p99 / max deviation) | the soak can show light p99 < 10 ms | ☐ next (10 min windows, partial window at `light_stop`) |
 
 Pull wires at the sensor's end and keep them away from the 5 V pins (2 and 4). If the bus seems stuck, `i2cdetect -y 1` shows whether 0x23 and 0x36 still answer.
+
+**Pulling VCC alone doesn't cut the BH1750's power** (found 2026-12-03): the chip is back-powered through the SDA/SCL pull-ups and keeps reading. For a power-loss test, unplug the whole 4-pin STEMMA connector at the sensor. Plugging VCC back in caused one lone `i2c_read_error`.
 
 ### L3. IPC and hub reliability
 | Step | Closes |
@@ -165,9 +167,9 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 | Item | Status | Done | Missing |
 |---|---|---|---|
 | BH1750 readings stay valid during extended operation | ◐ | ≈25 min of Pi runs with 0 failed reads; values follow a hand cover; p99 jitter 110 µs | A run of hours; cover check at start and end (Phase 5) |
-| I2C failures are detected and handled | ◐ | LSR-06–09 (retry, budget, short read, reuse after outage), LLP-04 | A real I2C fault on the Pi (L2) |
-| Offline detection and recovery work | ◐ | SHR-03, SHS-02/03, LLP-05–07, LSI-01 | Unplug / replug on the Pi; correct values right after reinit (L2) |
-| Sensor failures produce logs or GAP records | ◐ | Logs tested (LLP-04–07); overflow GAP shown on the Pi (204, all accounted for) | Logs seen on the Pi; the PF-24 hub GAP (L3) |
+| I2C failures are detected and handled | ✅ | LSR-06–09 (retry, budget, short read, reuse after outage), LLP-04; on the Pi 2026-12-03 (L2): SDA pulled, `i2c_read_error` per failed read, sensor stays online under 10 failures | — |
+| Offline detection and recovery work | ✅ | SHR-03, SHS-02/03, LLP-05–07, LSI-01; on the Pi 2026-12-03 (L2): unplug → `sensor_offline` → 5 s probes → `sensor_reinit` → `sensor_online`, correct values right away, hub `sensor_timeout` / `sensor_resumed` | — |
+| Sensor failures produce logs or GAP records | ◐ | Logs tested (LLP-04–07) and seen on the Pi (L2, 2026-12-03); overflow GAP shown on the Pi (204, all accounted for) | The PF-24 hub GAP (L3): the L2 service run lost ≈53 light slots with `gaps=0` |
 
 ### IPC and hub reliability
 | Item | Status | Done | Missing |
