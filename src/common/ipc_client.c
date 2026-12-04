@@ -170,10 +170,14 @@ static void push_gap(gt_ipc_client *client)
  * the next accepted reading, so the hub sees old data, then the GAP, then
  * new data. The first refusal of a run starts the gap (its sensor, its
  * counter) and reports GT_IPC_EV_OVERFLOW; later ones only add to the
- * count. Every refusal is counted in stats.refused. */
+ * count. The count is in readings, not messages: a DATA is 1 reading, and
+ * a sensor's own GAP (skipped slots, PF-24) is `value` readings, so a
+ * refused GAP {66, 5} adds 5 and the overflow GAP still covers every
+ * counter. stats.refused counts readings the same way. */
 static gt_status enqueue_reading(gt_ipc_client *client, const gt_msg *message,
                                  const uint8_t frame[GT_MSG_SIZE], unsigned *events)
 {
+    uint32_t readings = message->type == GT_MSG_GAP ? message->value : 1u;
     if (client->gap_pending && GT_IPC_RING_SLOTS - client->count >= 2) {
         push_gap(client);
     }
@@ -189,8 +193,8 @@ static gt_status enqueue_reading(gt_ipc_client *client, const gt_msg *message,
         client->gap_count = 0;
         *events |= GT_IPC_EV_OVERFLOW;
     }
-    client->gap_count++;
-    client->stats.refused++;
+    client->gap_count += readings;
+    client->stats.refused += readings;
     return GT_ERR_FULL;
 }
 
