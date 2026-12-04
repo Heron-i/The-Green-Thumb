@@ -6,9 +6,10 @@
  * sensor_online, sensor_reinit), send each good reading as one DATA
  * message with a counter the hub can check, flag light_saturated, pump the
  * client and log its events (ipc_disconnect, ipc_reconnect, ipc_overflow),
- * and keep the 1000 ms schedule anchored (sample_overrun). Time is passed
- * in, so nothing waits. Run under make test / asan / memcheck.
- * Implements LLP-01 through LLP-12.
+ * keep the 1000 ms schedule anchored (sample_overrun), and send one GAP for
+ * every run of skipped slots just before the next reading (PF-24). Time is
+ * passed in, so nothing waits. Run under make test / asan / memcheck.
+ * Implements LLP-01 through LLP-15.
  *
  * What these tests cannot prove: 1 Hz on a real clock and real jitter
  * (the main sleeps; that is checked on the Pi), or a real BH1750 and hub
@@ -130,8 +131,8 @@ static gt_msg sent_message(size_t sent_index)
 
 /* ---- LLP-01: a due tick reads and sends DATA counter 0 ----
  * The first tick is due at start: it reads 300 and the hub gets one DATA
- * message for the light sensor with counter 0, value 300 and seq 0 (the
- * hub stamps seq). The next reading is due one period later. A clean first
+ * message for the light sensor with counter 0, value 300 and read_ms 0.
+ * The next reading is due one period later. A clean first
  * connect and a good read log nothing. */
 static void test_llp01_due_tick_sends_data(void)
 {
@@ -147,7 +148,7 @@ static void test_llp01_due_tick_sends_data(void)
     CHECK_EQ(message.sensor_id, GT_SENSOR_LIGHT);
     CHECK_EQ(message.counter, 0);
     CHECK_EQ(message.value, 300);
-    CHECK_EQ(message.seq, 0);
+    CHECK_EQ(message.read_ms, 0);
     CHECK_EQ(rig.book.count, 0);
 
     stop_rig();
@@ -207,8 +208,10 @@ static void test_llp03_not_due_still_pumps(void)
 /* ---- LLP-04: a failed read logs i2c_read_error, sends nothing ----
  * Nothing is scripted, so the read fails after the driver's retries. The
  * tick logs one i2c_read_error at WARN (one line per failed read, not per
- * attempt) and nothing else, sends no message and leaves the counter at
- * 0. The next good reading is then counter 0, so the hub sees no gap. */
+ * attempt) and nothing else, and sends no message; the counter is still
+ * 0. The slot is not forgotten (PF-24): the next good reading goes out
+ * behind a GAP {counter 0, 1 reading, read_ms 0} and carries counter 1, so
+ * the lost slot shows in the log. */
 static void test_llp04_failed_read_logs_error(void)
 {
     start_rig(0);
@@ -221,8 +224,15 @@ static void test_llp04_failed_read_logs_error(void)
 
     push_reading(300);
     CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_PERIOD_MS, NULL), GT_OK);
-    CHECK_EQ(rig.hub.n_sent, 1);
-    CHECK_EQ(sent_message(0).counter, 0);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    gt_msg gap = sent_message(0);
+    CHECK_EQ(gap.type, GT_MSG_GAP);
+    CHECK_EQ(gap.counter, 0);
+    CHECK_EQ(gap.value, 1);
+    CHECK_EQ(gap.read_ms, 0);
+    CHECK_EQ(sent_message(1).type, GT_MSG_DATA);
+    CHECK_EQ(sent_message(1).counter, 1);
+    CHECK_EQ(sent_message(1).value, 300);
 
     stop_rig();
 }
@@ -283,8 +293,11 @@ static void test_llp05_tenth_failure_goes_offline(void)
  * Offline, the probe's read succeeds, but a replugged chip has lost its
  * mode, so that first value (0) is stale. The loop re-runs the chip's init
  * (3 more commands after open's 3), logs sensor_reinit at INFO, reads
- * again, and only that fresh value (500) is sent, as counter 0. Then it
- * logs sensor_online at INFO, after sensor_reinit. */
+ * again, and only that fresh value (500) is sent. Then it logs
+ * sensor_online at INFO, after sensor_reinit. The 14 slots the spell cost
+ * (10 failed reads at 0..9000, 4 offline ticks at 10000..13000) go out
+ * first as one GAP {counter 0, 14 readings} (PF-24), so the fresh value
+ * carries counter 14. */
 static void test_llp06_probe_reinits_then_online(void)
 {
     start_rig(0);
@@ -296,9 +309,12 @@ static void test_llp06_probe_reinits_then_online(void)
     CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, NULL), GT_OK);
     CHECK_EQ(rig.bus.write_calls, 3 + 3);
     CHECK_EQ(rig.loop.health.state, GT_HEALTH_ONLINE);
-    CHECK_EQ(rig.hub.n_sent, 1);
-    CHECK_EQ(sent_message(0).value, 500);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    CHECK_EQ(sent_message(0).type, GT_MSG_GAP);
     CHECK_EQ(sent_message(0).counter, 0);
+    CHECK_EQ(sent_message(0).value, 14);
+    CHECK_EQ(sent_message(1).value, 500);
+    CHECK_EQ(sent_message(1).counter, 14);
     CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sensor_reinit"), 1);
     CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sensor_online"), 1);
     CHECK(rig.book.count >= 2);
@@ -499,6 +515,99 @@ static void test_llp12_null_args_rejected(void)
     stop_rig();
 }
 
+/* ---- LLP-13: each DATA carries the tick's time as read_ms ----
+ * The hub works out each reading's real time from read_ms (PF-23), so the
+ * loop must send the monotonic ms of the tick that read it. Two readings
+ * at 5000 and 6000 ms carry exactly those. read_ms keeps only the low 32
+ * bits: a reading at 2^32 + 7 ms (49.7 days of uptime) carries 7. */
+static void test_llp13_data_carries_read_ms(void)
+{
+    start_rig(5000);
+    push_reading(300);
+    push_reading(310);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000 + GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    CHECK_EQ(sent_message(0).read_ms, 5000);
+    CHECK_EQ(sent_message(1).read_ms, 5000 + GT_LIGHT_PERIOD_MS);
+    stop_rig();
+
+    const uint64_t past_wrap_ms = (1ull << 32) + 7u;
+    start_rig(past_wrap_ms);
+    push_reading(320);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, past_wrap_ms, NULL), GT_OK);
+    CHECK_EQ(sent_message(0).read_ms, 7);
+    stop_rig();
+}
+
+/* ---- LLP-14: an overrun's skipped slots go out as one GAP ----
+ * As in LLP-09: DATA 0 at 0 ms, then the 1000 ms reading is only ticked at
+ * 3500, which reads it (counter 1) and skips the 2000 and 3000 slots. The
+ * next reading, at 4000, goes out behind GAP {counter 2, 2 readings,
+ * read_ms 2000, the first skipped slot} and carries counter 4: four slots
+ * since DATA 0, every one accounted for. */
+static void test_llp14_overrun_sends_gap(void)
+{
+    start_rig(0);
+    push_reading(100);
+    push_reading(200);
+    push_reading(300);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 3500, NULL), GT_OK);
+    CHECK_EQ(rig.hub.n_sent, 2);
+    CHECK_EQ(sent_message(1).counter, 1);
+
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 4 * GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(rig.hub.n_sent, 4);
+    gt_msg gap = sent_message(2);
+    CHECK_EQ(gap.type, GT_MSG_GAP);
+    CHECK_EQ(gap.counter, 2);
+    CHECK_EQ(gap.value, 2);
+    CHECK_EQ(gap.read_ms, 2 * GT_LIGHT_PERIOD_MS);
+    CHECK_EQ(sent_message(3).type, GT_MSG_DATA);
+    CHECK_EQ(sent_message(3).counter, 4);
+    CHECK_EQ(sent_message(3).value, 300);
+
+    stop_rig();
+}
+
+/* ---- LLP-15: an offline spell after data gives one GAP ----
+ * DATA 0 goes out at 0 ms. Then 10 reads fail (1000..10000, offline at
+ * the 10th), the 4 offline ticks at 11000..14000 read nothing, and the
+ * probe at 15000 is good. Nothing is sent during the spell; then one GAP
+ * {counter 1, 14 readings, read_ms 1000} and DATA counter 15. The loop's
+ * counter is 16 = 2 DATA + 14 GAP readings: the rule the soak checks
+ * against light_stop counter= (SoakTargets.md). */
+static void test_llp15_offline_spell_one_gap(void)
+{
+    start_rig(0);
+    push_reading(50);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
+    /* Invariant: ticks 1..fail_index-1 each failed one read. */
+    for (int fail_index = 1; fail_index <= GT_HEALTH_OFFLINE_AFTER; fail_index++) {
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, (uint64_t)fail_index * GT_LIGHT_PERIOD_MS, NULL),
+                 GT_OK);
+    }
+    const uint64_t probe_at_ms = GT_HEALTH_OFFLINE_AFTER * GT_LIGHT_PERIOD_MS + GT_HEALTH_RETRY_MS;
+    tick_until(probe_at_ms);
+    CHECK_EQ(rig.hub.n_sent, 1);
+
+    push_reading(0);     /* the stale probe read */
+    push_reading(600);   /* the fresh read after reinit */
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, NULL), GT_OK);
+    CHECK_EQ(rig.hub.n_sent, 3);
+    gt_msg gap = sent_message(1);
+    CHECK_EQ(gap.type, GT_MSG_GAP);
+    CHECK_EQ(gap.counter, 1);
+    CHECK_EQ(gap.value, 14);
+    CHECK_EQ(gap.read_ms, GT_LIGHT_PERIOD_MS);
+    CHECK_EQ(sent_message(2).counter, 15);
+    CHECK_EQ(sent_message(2).value, 600);
+    CHECK_EQ(rig.loop.counter, 16);
+
+    stop_rig();
+}
+
 static const test_case_t tests[] = {
     {"LLP-01", "a due tick reads and sends DATA counter 0", test_llp01_due_tick_sends_data},
     {"LLP-02", "the counter goes up one per reading", test_llp02_counter_counts_up},
@@ -512,6 +621,9 @@ static const test_case_t tests[] = {
     {"LLP-10", "hub down: one disconnect, one reconnect", test_llp10_hub_down_logs_ipc_events},
     {"LLP-11", "a full ring logs ipc_overflow refused=N", test_llp11_full_ring_logs_overflow},
     {"LLP-12", "NULL args give GT_ERR_INVAL", test_llp12_null_args_rejected},
+    {"LLP-13", "each DATA carries the tick's time as read_ms", test_llp13_data_carries_read_ms},
+    {"LLP-14", "an overrun's skipped slots go out as one GAP", test_llp14_overrun_sends_gap},
+    {"LLP-15", "an offline spell after data gives one GAP", test_llp15_offline_spell_one_gap},
 };
 
 int main(void)

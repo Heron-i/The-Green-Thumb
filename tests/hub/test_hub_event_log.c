@@ -7,7 +7,7 @@
  * the test then reads back. gt_hub_log_sender_report reads a real sender's
  * stats, so HEL-12 and HEL-13 open one over tests/fake_sock.h; it is never
  * pumped, so pushed records stay queued.
- * Implements HEL-01 through HEL-14. */
+ * Implements HEL-01 through HEL-15. */
 #include <stdbool.h>
 #include <string.h>
 
@@ -75,7 +75,7 @@ static void check_line(size_t line_index, gt_log_level level, const char *event,
 static gt_msg data_message(uint8_t sensor_id, uint32_t counter, uint32_t value)
 {
     gt_msg message = { .type = GT_MSG_DATA, .sensor_id = sensor_id, .counter = counter,
-                       .seq = 0, .value = value };
+                       .read_ms = 0, .value = value };
     return message;
 }
 
@@ -257,6 +257,21 @@ static void test_hel14_duplicate_clients(void)
     check_line(1, GT_LOG_WARN, "sensor_duplicate_client", "sensor=soil");
 }
 
+/* ---- HEL-15: an impossible read time logs counter and read_ms ----
+ * The record was kept with the receive time (HAC-16); the line says which
+ * reading it was and the read_ms it carried, so the bad clock value can be
+ * traced back to the sensor. */
+static void test_hel15_read_time_invalid_fields(void)
+{
+    gt_hub_serve_ctx config = fresh_config();
+    gt_msg message = data_message(GT_SENSOR_LIGHT, 7, 300);
+    message.read_ms = 5005;
+    gt_hub_result result = { .events = GT_HUB_EV_READ_TIME_INVALID };
+    gt_hub_log_hub_events(&config, &result, &message);
+    CHECK_EQ(book.count, 1);
+    check_line(0, GT_LOG_WARN, "reading_time_invalid", "sensor=light counter=7 read_ms=5005");
+}
+
 static const test_case_t tests[] = {
     { "HEL-01", "sensor ids map to their log names",       test_hel01_sensor_names },
     { "HEL-02", "a seq gap logs expected and got",         test_hel02_seq_gap_fields },
@@ -272,6 +287,7 @@ static const test_case_t tests[] = {
     { "HEL-12", "the sender report reads the sender's stats", test_hel12_sender_report_reads_stats },
     { "HEL-13", "a sender report with no events logs nothing", test_hel13_sender_report_no_events },
     { "HEL-14", "one duplicate-client line per marked one", test_hel14_duplicate_clients },
+    { "HEL-15", "a bad read time logs counter and read_ms", test_hel15_read_time_invalid_fields },
 };
 
 int main(void)

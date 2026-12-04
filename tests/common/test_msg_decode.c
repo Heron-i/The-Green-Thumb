@@ -24,9 +24,9 @@ static void test_msd01_round_trip(void)
 {
     const gt_msg originals[] = {
         { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-          .counter = 0, .seq = 0, .value = 0 },
+          .counter = 0, .read_ms = 0, .value = 0 },
         { .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_SOIL,
-          .counter = UINT32_MAX, .seq = UINT32_MAX, .value = UINT32_MAX },
+          .counter = UINT32_MAX, .read_ms = UINT32_MAX, .value = UINT32_MAX },
     };
     size_t original_count = sizeof originals / sizeof originals[0];
 
@@ -40,18 +40,18 @@ static void test_msd01_round_trip(void)
         CHECK_EQ(decoded.type, original->type);
         CHECK_EQ(decoded.sensor_id, original->sensor_id);
         CHECK_EQ(decoded.counter, original->counter);
-        CHECK_EQ(decoded.seq, original->seq);
+        CHECK_EQ(decoded.read_ms, original->read_ms);
         CHECK_EQ(decoded.value, original->value);
     }
 }
 
 /* A valid light DATA message written out by hand from the ipc.h layout:
- * counter 0x04030201, seq 0x08070605, value 0x0C0B0A09. MSD-03..06 copy
+ * counter 0x04030201, read_ms 0x08070605, value 0x0C0B0A09. MSD-03..06 copy
  * it and break one byte. */
 static const uint8_t VALID_WIRE[GT_MSG_SIZE] = {
     GT_MSG_MAGIC, GT_MSG_VERSION, GT_MSG_DATA, GT_SENSOR_LIGHT,
     0x01, 0x02, 0x03, 0x04,    /* counter, lowest byte first */
-    0x05, 0x06, 0x07, 0x08,    /* seq */
+    0x05, 0x06, 0x07, 0x08,    /* read_ms */
     0x09, 0x0A, 0x0B, 0x0C,    /* value */
 };
 
@@ -66,7 +66,7 @@ static void test_msd02_hand_built_bytes(void)
     CHECK_EQ(decoded.type, GT_MSG_DATA);
     CHECK_EQ(decoded.sensor_id, GT_SENSOR_LIGHT);
     CHECK_EQ(decoded.counter, 0x04030201u);
-    CHECK_EQ(decoded.seq, 0x08070605u);
+    CHECK_EQ(decoded.read_ms, 0x08070605u);
     CHECK_EQ(decoded.value, 0x0C0B0A09u);
 }
 

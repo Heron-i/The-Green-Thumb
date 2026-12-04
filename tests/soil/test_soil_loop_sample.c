@@ -4,9 +4,10 @@
  * Purpose: prove the first tick opens the seesaw and sends a reading, that
  * readings follow the period exactly (one per slot, however often tick is
  * called), that missed slots are skipped with sample_overrun instead of
- * read in a burst, and that a failed read sends nothing and doesn't use up
- * a counter. Runs against fake_i2c and fake_sock. Run under make test /
- * asan / memcheck. Implements SLS-01 through SLS-04.
+ * read in a burst, and that a failed read sends nothing then. Skipped and
+ * failed slots still use a counter: they go out as one GAP just before the
+ * next reading (PF-24). Runs against fake_i2c and fake_sock. Run under
+ * make test / asan / memcheck. Implements SLS-01 through SLS-05.
  *
  * What these tests cannot prove: real timing jitter. That's the 100 ms
  * tick in src/soil/soil_sensor_main.c, measured on the Pi. */
@@ -17,8 +18,7 @@
 #include "soil_loop_harness.h"
 
 /* ---- SLS-01: first tick opens, reads, sends the reading ----
- * The hub gets {DATA, SOIL, counter 0, seq 0, raw}: seq is 0 because only
- * the hub stamps it. */
+ * The hub gets {DATA, SOIL, counter 0, read_ms 0, raw}. */
 static void test_sls01_first_tick_sends_reading(void)
 {
     soil_harness harness;
@@ -34,7 +34,7 @@ static void test_sls01_first_tick_sends_reading(void)
     CHECK_EQ(message.type, GT_MSG_DATA);
     CHECK_EQ(message.sensor_id, GT_SENSOR_SOIL);
     CHECK_EQ(message.counter, 0);
-    CHECK_EQ(message.seq, 0);
+    CHECK_EQ(message.read_ms, 0);
     CHECK_EQ(message.value, 400);
     CHECK_EQ(harness.logs.count, 0);
 
@@ -75,7 +75,9 @@ static void test_sls02_one_reading_per_period(void)
 /* ---- SLS-03: missed slots are skipped, not read in a burst ----
  * The process stalls from 0 to 190 s: the 60 s and 120 s slots are gone.
  * One reading is taken for the 180 s slot, sample_overrun logs
- * skipped=2, and the schedule stays anchored (next reading at 240 s). */
+ * skipped=2, and the schedule stays anchored (next reading at 240 s). The
+ * two lost slots go out first as GAP {counter 1, 2 readings, read_ms
+ * 60000} (PF-24), so the 180 s reading is counter 3 and the 240 s one 4. */
 static void test_sls03_overrun_skips_missed_slots(void)
 {
     soil_harness harness;
@@ -86,27 +88,35 @@ static void test_sls03_overrun_skips_missed_slots(void)
 
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 0), GT_OK);
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 190000), GT_OK);
-    CHECK_EQ(harness.sock.n_sent, 2);
+    CHECK_EQ(harness.sock.n_sent, 3);
     CHECK_EQ(harness_count(&harness, "sample_overrun"), 1);
     int overrun = harness_find(&harness, "sample_overrun");
     CHECK(overrun >= 0 && strcmp(harness.logs.fields[overrun], "skipped=2") == 0);
 
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 239999), GT_OK);
-    CHECK_EQ(harness.sock.n_sent, 2);
-    CHECK_EQ(gt_soil_loop_tick(harness.loop, 240000), GT_OK);
     CHECK_EQ(harness.sock.n_sent, 3);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, 240000), GT_OK);
+    CHECK_EQ(harness.sock.n_sent, 4);
 
     gt_msg message;
+    CHECK_EQ(harness_sent(&harness, 1, &message), GT_OK);
+    CHECK_EQ(message.type, GT_MSG_GAP);
+    CHECK_EQ(message.counter, 1);
+    CHECK_EQ(message.value, 2);
+    CHECK_EQ(message.read_ms, HARNESS_PERIOD_MS);
     CHECK_EQ(harness_sent(&harness, 2, &message), GT_OK);
-    CHECK_EQ(message.counter, 2);   /* skipped slots use no counter */
+    CHECK_EQ(message.counter, 3);   /* skipped slots use counters 1 and 2 */
+    CHECK_EQ(harness_sent(&harness, 3, &message), GT_OK);
+    CHECK_EQ(message.counter, 4);
 
     gt_soil_loop_destroy(harness.loop);
 }
 
 /* ---- SLS-04: a failed read sends nothing, keeps the counter ----
- * Slot 1's read fails: i2c_read_error is logged and nothing is sent. Slot
- * 2's reading is counter 1, so the hub sees no counter gap for a reading
- * that never existed. */
+ * Slot 1's read fails: i2c_read_error is logged and nothing is sent, and
+ * the counter doesn't move yet. Slot 2's reading goes out behind GAP
+ * {counter 1, 1 reading} for the lost slot (PF-24) and is counter 2, so
+ * the hub sees the loss as a GAP, not as a counter jump. */
 static void test_sls04_failed_read_sends_nothing(void)
 {
     soil_harness harness;
@@ -119,12 +129,40 @@ static void test_sls04_failed_read_sends_nothing(void)
     CHECK_EQ(harness.sock.n_sent, 1);
     CHECK_EQ(harness_count(&harness, GT_HEALTH_I2C_READ_ERROR), 1);
 
+    CHECK_EQ(gt_soil_loop_counter(harness.loop), 1);
+
     harness_push_raw(&harness, 450);
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 2 * HARNESS_PERIOD_MS), GT_OK);
+    CHECK_EQ(harness.sock.n_sent, 3);
     gt_msg message;
     CHECK_EQ(harness_sent(&harness, 1, &message), GT_OK);
+    CHECK_EQ(message.type, GT_MSG_GAP);
     CHECK_EQ(message.counter, 1);
+    CHECK_EQ(message.value, 1);
+    CHECK_EQ(harness_sent(&harness, 2, &message), GT_OK);
+    CHECK_EQ(message.counter, 2);
     CHECK_EQ(message.value, 450);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
+/* ---- SLS-05: each DATA carries the read's time as read_ms ----
+ * The soil main ticks every 100 ms, so a reading is taken on the first
+ * tick at or after its slot, not exactly on it. read_ms is the time of
+ * that tick, when the read really happened (PF-23): 60050 for the reading
+ * due at 60000. */
+static void test_sls05_data_carries_read_ms(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    harness_push_raw(&harness, 400);
+    harness_push_raw(&harness, 410);
+
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, 0), GT_OK);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, HARNESS_PERIOD_MS + 50), GT_OK);
+    gt_msg message;
+    CHECK_EQ(harness_sent(&harness, 1, &message), GT_OK);
+    CHECK_EQ(message.read_ms, HARNESS_PERIOD_MS + 50);
 
     gt_soil_loop_destroy(harness.loop);
 }
@@ -137,6 +175,8 @@ static const test_case_t tests[] = {
      test_sls03_overrun_skips_missed_slots},
     {"SLS-04", "failed read sends nothing, keeps counter",
      test_sls04_failed_read_sends_nothing},
+    {"SLS-05", "each DATA carries the read's time as read_ms",
+     test_sls05_data_carries_read_ms},
 };
 
 int main(void)

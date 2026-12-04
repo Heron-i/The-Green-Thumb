@@ -32,11 +32,11 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-17 | Lily's Status section edited; "storage is done" overclaims | Sensor-Pipeline.md | Low | Resolved (2026-10-27) |
 | PF-18 | The log sink was chosen by one side | Sensor-Pipeline.md | Low | Resolved in docs (2026-10-27) |
 | PF-19 | The Code map is out of date | Sensor-Pipeline.md | Low | Resolved (2026-10-27) |
-| PF-20 | Smaller storage edge cases | DESIGN.md | Low | Resolved (2026-10-27); the 1970 wait still needs an on-Pi check |
+| PF-20 | Smaller storage edge cases | DESIGN.md | Low | Resolved (2026-10-27); clock wait seen on the Pi 2026-12-04 |
 | PF-21 | Records from before a restart across midnight go into the next day's segment | DESIGN.md | Medium | Open (found 2026-10-28, after this review) |
 | PF-22 | Deleting the run directory defeats the one-listener lock | Both docs | Low | Open (seen on the Pi 2026-11-30) |
-| PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Decided 2026-11-30: fix (before the soak, SoakTargets.md D4) |
-| PF-24 | A sensor offline spell leaves no GAP record in the log | DESIGN.md | Medium | Decided 2026-11-30: the hub writes a GAP (before the soak, SoakTargets.md D4) |
+| PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
+| PF-24 | A sensor offline spell leaves no GAP record in the log | DESIGN.md | Medium | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
 | PF-25 | Every test binary recompiled the whole library, so test runs took minutes | Tooling (confirmed by timing) | Medium | Resolved (2026-12-02): library compiled once; the slow `/mnt/c` checkout is still open |
 
 Resolved since the first pass: `storage_main.c` now exists, `seq_resume` is documented in DESIGN.md, and DESIGN.md's memory budget now matches the single pending buffer (see *What meets the plans*).
@@ -284,6 +284,7 @@ Storage itself was correct: the feed's output file later held `seq_resume: last=
   - **The 1970 file (decided 2026-10-27):** on an empty log with an unsynced clock, `storage_main` now waits up to 120 s for the clock before open names the first segment. It logs `clock_wait max_s=120`, then `clock_wait_done waited_s=N synced=0|1`. The hub's 1024-record queue covers the wait. "Empty log" comes from the new `gt_storage_log_empty` / `_ops`, which uses the same listing open uses (SOP-16, red then green).
   - **Still possible:** with no network for the whole 120 s, it still starts a 1970 file. That stays a documented limit in `storage.h` and DESIGN.md.
   - **Not tested yet:** the wait itself has not been seen running, because WSL's clock is always synced. It needs a check on the Pi with the network unplugged.
+  - **Seen on the Pi (2026-12-04, SoakTargets.md O3):** booted with Wi-Fi off and an empty `/var/lib/plantpi`. Storage logged `clock_wait max_s=120`, then `clock_wait_done waited_s=120 synced=0` exactly 2 minutes later. All four children started during the wait, with no `hub_queue_full`. The first segment was `log-20261204.bin`, not 1970: `systemd-timesyncd` puts back the time it saved about once a minute, so the "still possible" 1970 file needs a Pi that never had network time.
   - **Doc follow-up (2026-10-27):** Sensor-Pipeline.md's *Not done yet (Mechanism D)* still listed "the 1970 file" as unfixed, saying a proper fix meant `storage_main` waiting for the clock. That wait now exists, so the bullet was reworded to the open item: the on-Pi check of the clock wait.
 
 ## Found after the review
@@ -324,6 +325,12 @@ Seen on the Pi 2026-11-30, during rung 4.
 - **Why it matters:** light exposure over the day is exactly what analysis will add up, and the blur lands on the periods when something went wrong. Normal operation is unaffected (receive time ≈ read time).
 - **Candidate fix (not chosen):** the sensor already sends 0 in the 16 B message's `seq` field (offset 8), and the hub never uses it on hop 1. The sensor could send "ms since this reading was taken" there, and the hub would stamp `receive time − age`. That keeps the 16 B size. It needs a DESIGN.md and wire-format decision first.
 - **Decided (2026-11-30): fix it** before the soak ([SoakTargets.md](SoakTargets.md) D4). Still to do: settle the wire format (the age field's meaning changes DESIGN.md's message table), then test first.
+- **Fixed (2026-12-04, Lily):**
+  - Offset 8 is now `read_ms`: when the reading was taken, as `CLOCK_MONOTONIC` in ms, low 32 bits. Message version 2, so a mixed old/new build is rejected instead of being given wrong times.
+  - The hub stamps receive time − (its monotonic ms − `read_ms`), in 32-bit arithmetic so the 49.7-day wrap is harmless. This also covers the frozen-hub case, which "age at send time" would have missed.
+  - An impossible age (≥ 2³¹ ms, or before 1970) keeps the receive time and logs `reading_time_invalid`.
+  - Tests: HAC-14–18, HEV, HEL-15, LLP-13, SLS-05, IOV-06. DESIGN.md's message and record tables are updated.
+  - **Still to do:** an on-Pi check that freezes the hub for 60 s; its readings should be stored 1 s apart.
 
 ### PF-24: A sensor offline spell leaves no GAP record in the log
 Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
@@ -335,6 +342,15 @@ Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
   - Where the GAP's count comes from: the hub's estimate from elapsed time over the sensor's period, or the sensor reporting how many slots it skipped when it comes back.
   - How it sits with the `sensor_restart` decision (Sensor-Pipeline.md), which writes no GAP because the hub can't know the count.
   - Tests first in `HAC` / `HTO` style.
+- **Fixed (2026-12-04, Lily):**
+  - **The count comes from the sensor, not a hub estimate.** Each loop counts the slots it skipped (failed read, offline, sensor not open, `sample_overrun`) in a shared tracker (`missed_slots.c`). Just before the next good reading it sends one GAP message covering them, and the hub stores it like a ring-overflow GAP.
+    - This is exact, catches single failed reads and short spells the hub's 3 s / 180 s timeouts miss, and keeps `*_stop counter=` = DATA + GAP readings.
+    - The hub estimate would have done none of these.
+  - **`sensor_restart` is unchanged:** skipped slots not yet reported die with the process, like its ring.
+  - **Limit:** a spell is only logged once a reading succeeds, so a sensor still offline when the process stops leaves no GAP for that spell. The counter hasn't moved past those slots either.
+  - **Client fix:** a GAP the full ring refuses now adds its whole count to the overflow GAP (IOV-07).
+  - **Tests:** MSL-01–07, LLP-14/15 and SLH-05 are new. LLP-04/06, SLS-03/04, SLN-02 and SLH-03/04 were changed to the new counters, approved by Lily.
+  - **Still to do:** an on-Pi check that unplugs the light sensor for about 30 s; expect one GAP of about 30.
 
 ### PF-25: Every test binary recompiled the whole library, so test runs took minutes
 Found 2026-12-02 during the folder refactor, when building the 24 storage tests ran past a 10-minute limit.
@@ -381,7 +397,7 @@ Found 2026-12-02 during the folder refactor, when building the 24 storage tests 
 5. ~~**Clean up the docs:** PF-15 (restore "raw count"), PF-17 (Status ownership and file scope), PF-19 (Code map).~~ **Done** (PF-15 2026-10-26; PF-17 and PF-19 2026-10-27). Who owns each Status section is left to the team (PF-17).
 
 ## Still open
-The remaining "Still to do" lines from the findings above, gathered in one place (as of 2026-11-30). Everything else is resolved.
+The remaining "Still to do" lines from the findings above, gathered in one place (as of 2026-12-04). Everything else is resolved.
 
 | Finding | What's left | Needs |
 |---|---|---|
@@ -390,9 +406,8 @@ The remaining "Still to do" lines from the findings above, gathered in one place
 | PF-10 | Storage heartbeat from the rx thread (confirmed 2026-12-01) | Built with `sup.sock` (Mechanism E, E7) |
 | PF-11 | The real-process check (`storage_main -n 1 -t 1` + `storage_feed SOCK 50 10` → about 50 `storage_commit records=1` lines), then the (N, T) experiment | WSL for the check; the Pi for the experiment |
 | PF-12 | A recorded `storage_faults.sh sigterm` / `kill9` run with the `--sent` settle check | WSL |
-| PF-20 | Seeing the 120 s clock wait run | The Pi with the network unplugged |
 | PF-21 | Restart across midnight puts old records in the new day's segment | Decide the case, then fix test first |
 | PF-22 | A second storage (or hub) can start if the run directory is deleted under the first | Choose where the lock lives, then fix test first (LCK pattern) |
-| PF-23 | Readings delayed before the hub carry the hub's late receive time | Decided: fix. Settle the wire format, then test first |
-| PF-24 | A sensor offline spell leaves no GAP record | Decided: the hub writes a GAP. Settle where the count comes from, then test first |
+| PF-23 | Fixed in code (2026-12-04): the on-Pi check that freezes the hub | The Pi, after rebuilding |
+| PF-24 | Fixed in code (2026-12-04): the on-Pi check that unplugs the light sensor | The Pi, after rebuilding |
 | PF-25 | Builds on the `/mnt/c` OneDrive checkout are still slow (serial cold build about 355 s, against 22 s on CI) | Team decision: clone into WSL's own disk; meanwhile `make -j4` |

@@ -28,7 +28,7 @@
 static unsigned message_at(gt_hub *hub, uint8_t sensor_id, uint32_t counter, uint64_t mono_ms)
 {
     const gt_msg message = { .type = GT_MSG_DATA, .sensor_id = sensor_id,
-                             .counter = counter, .seq = 0, .value = 100 };
+                             .counter = counter, .read_ms = 0, .value = 100 };
     const gt_hub_clock now = { .wall_us = 1700000000000000ull + mono_ms * 1000u,
                                .mono_ms = mono_ms };
     gt_hub_result result;

@@ -60,7 +60,7 @@ gt_status gt_msg_encode(const gt_msg *message, uint8_t out[GT_MSG_SIZE])
     out[2] = message->type;
     out[3] = message->sensor_id;
     put_u32_le(&out[4], message->counter);
-    put_u32_le(&out[8], message->seq);
+    put_u32_le(&out[8], message->read_ms);
     put_u32_le(&out[12], message->value);
     return GT_OK;
 }
@@ -82,7 +82,7 @@ gt_status gt_msg_decode(const uint8_t in[GT_MSG_SIZE], gt_msg *message)
     message->type = in[2];
     message->sensor_id = in[3];
     message->counter = get_u32_le(&in[4]);
-    message->seq = get_u32_le(&in[8]);
+    message->read_ms = get_u32_le(&in[8]);
     message->value = get_u32_le(&in[12]);
     return GT_OK;
 }

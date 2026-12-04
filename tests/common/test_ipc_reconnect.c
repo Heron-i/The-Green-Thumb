@@ -29,12 +29,12 @@ static gt_ipc_client *open_on(fake_sock *fake)
     return gt_ipc_client_open_ops(fake_sock_ops(fake), fake);
 }
 
-/* A light DATA reading; seq is 0 because only the hub stamps it. */
+/* A light DATA reading; read_ms is 0: these tests don't look at the time. */
 static gt_msg light_reading(uint32_t counter, uint32_t raw)
 {
     gt_msg message = {
         .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = counter, .seq = 0, .value = raw,
+        .counter = counter, .read_ms = 0, .value = raw,
     };
     return message;
 }

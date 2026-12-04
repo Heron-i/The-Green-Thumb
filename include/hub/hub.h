@@ -32,6 +32,13 @@
 #define GT_HUB_LIGHT_TIMEOUT_MS 3000u
 #define GT_HUB_SOIL_TIMEOUT_MS  180000u
 
+/* A DATA's age (monotonic now - read_ms, PF-23) must be below this: 2^31
+ * ms, about 24.8 days. read_ms is only 32 bits, so a read_ms just ahead of
+ * the hub's clock (impossible) comes out as an age near 2^32; this limit
+ * splits the two halves of the range. No real reading waits that long:
+ * the 64-slot ring holds about an hour of soil readings at most. */
+#define GT_HUB_READ_AGE_LIMIT_MS 0x80000000u
+
 /* Event flags, one bit each, ORed together in gt_hub_result.events (the
  * same pattern as GT_IPC_EV_* in ipc.h). The caller logs the name in
  * brackets. */
@@ -50,6 +57,11 @@
                                           * sensor_timeout line the rx loop
                                           * logs for each bit
                                           * gt_hub_check_timeouts returns */
+#define GT_HUB_EV_READ_TIME_INVALID 0x80u /* a DATA's read_ms can't be right (from
+                                           * the future, or before 1970 once the
+                                           * age is taken off): the record keeps
+                                           * the receive time instead
+                                           * (reading_time_invalid) */
 
 /* How the rx loop logs one GT_HUB_EV_* flag (DESIGN.md failure-mode table,
  * Hub rows). A NEW_CLIENT is logged as sensor_connected. A typedef of an
@@ -93,12 +105,16 @@ gt_hub   *gt_hub_create(uint64_t now_ms);
 /* Check one decoded message that arrived on connection `conn_id` and fill
  * *result. conn_id is a number the rx loop gives each accepted connection,
  * counting up (not the fd, which the kernel reuses after close).
- *   - DATA: record = {DATA, sensor, value, timestamp_us = now->wall_us,
- *     seq 0}.
+ *   - DATA: record = {DATA, sensor, value, timestamp_us = the time it was
+ *     read, seq 0}. That is now->wall_us minus the reading's age, now->mono_ms
+ *     - message->read_ms in 32-bit arithmetic (PF-23). An age of
+ *     GT_HUB_READ_AGE_LIMIT_MS or more, or one larger than now->wall_us,
+ *     can't be right: the record keeps now->wall_us and the result gets
+ *     GT_HUB_EV_READ_TIME_INVALID.
  *   - GAP (counters counter..counter+value-1 were refused by the sensor):
- *     record = {GAP, sensor, value, timestamp_us = this sensor's last DATA
- *     receive time, the earliest the gap could have started; now->wall_us
- *     if there was none}.
+ *     record = {GAP, sensor, value, timestamp_us = the time this sensor's
+ *     last DATA was read, the earliest the gap could have started;
+ *     now->wall_us if there was none}. A GAP's own read_ms is not used.
  *   - Same connection, counter below the expected one: dropped, has_record
  *     0, GT_HUB_EV_DUPLICATE. Above it: queued, GT_HUB_EV_SEQ_GAP.
  *   - A new conn_id for the sensor: GT_HUB_EV_NEW_CLIENT, plus

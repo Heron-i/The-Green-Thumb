@@ -190,7 +190,7 @@ static int connect_sensor(const hub_proc *running)
 static void send_reading(int sensor_fd, uint8_t sensor_id, uint32_t counter, uint32_t value)
 {
     const gt_msg message = { .type = GT_MSG_DATA, .sensor_id = sensor_id, .counter = counter,
-                             .seq = 0, .value = value };
+                             .read_ms = 0, .value = value };
     uint8_t frame[GT_MSG_SIZE];
     CHECK_EQ(gt_msg_encode(&message, frame), GT_OK);
     CHECK(send(sensor_fd, frame, sizeof frame, 0) == (ssize_t)sizeof frame);

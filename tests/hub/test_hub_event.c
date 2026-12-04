@@ -31,6 +31,7 @@ static void test_hev01_names_and_levels(void)
         { GT_HUB_EV_SENSOR_RESTART,  "sensor_restart",   GT_LOG_WARN },
         { GT_HUB_EV_RESUMED,         "sensor_resumed",   GT_LOG_INFO },
         { GT_HUB_EV_TIMEOUT,         "sensor_timeout",   GT_LOG_WARN },
+        { GT_HUB_EV_READ_TIME_INVALID, "reading_time_invalid", GT_LOG_WARN },
     };
 
     /* Invariant: expected[0..row_index-1] each described as listed. */
@@ -56,12 +57,13 @@ static void test_hev02_zero_or_two_bits(void)
 }
 
 /* ---- HEV-03: an unknown bit or a NULL out is rejected ----
- * 0x80 is the first bit hub.h doesn't define. */
+ * 0x100 is the first bit hub.h doesn't define (0x80 became
+ * GT_HUB_EV_READ_TIME_INVALID with PF-23). */
 static void test_hev03_unknown_or_null(void)
 {
     gt_hub_event event = { "untouched", GT_LOG_ERROR, NULL };
 
-    CHECK_EQ(gt_hub_event_describe(0x80u, &event), GT_ERR_INVAL);
+    CHECK_EQ(gt_hub_event_describe(0x100u, &event), GT_ERR_INVAL);
     CHECK(strcmp(event.name, "untouched") == 0);
     CHECK_EQ(gt_hub_event_describe(GT_HUB_EV_SEQ_GAP, NULL), GT_ERR_INVAL);
 }

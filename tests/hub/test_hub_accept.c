@@ -2,12 +2,13 @@
  *
  * Purpose: prove what the hub does with each decoded sensor message before
  * it is queued for storage (DESIGN.md Hub rows; Sensor-Pipeline.md Hub
- * contract and Hub steps). The record keeps the receive time and leaves
- * seq at 0 for the sender (PF-01); out-of-range values, duplicates,
- * counter jumps, new connections and sensor restarts are each reported
- * with their own event. Pure logic with the clocks passed in: no sockets,
- * no waiting. Run under make test / asan / memcheck.
- * Implements HAC-01 through HAC-13.
+ * contract and Hub steps). The record keeps the time the reading was
+ * taken (receive time minus the age read_ms gives, PF-23) and leaves seq
+ * at 0 for the sender (PF-01); out-of-range values, duplicates, counter
+ * jumps, new connections, sensor restarts and impossible reading times
+ * are each reported with their own event. Pure logic with the clocks
+ * passed in: no sockets, no waiting. Run under make test / asan / memcheck.
+ * Implements HAC-01 through HAC-18.
  *
  * What these tests cannot prove: that the rx loop logs the events and
  * closes the older connection (HRX does), or that the sender stamps seq
@@ -22,12 +23,11 @@
 #define WALL_START_US 1700000000000000ull
 #define MONO_START_MS 5000ull
 
-/* A message as gt_msg_decode would hand it over (seq is always 0 from a
- * sensor). */
+/* A message as gt_msg_decode would hand it over, with read_ms 0. */
 static gt_msg make_msg(uint8_t type, uint8_t sensor_id, uint32_t counter, uint32_t value)
 {
     gt_msg message = { .type = type, .sensor_id = sensor_id, .counter = counter,
-                       .seq = 0, .value = value };
+                       .read_ms = 0, .value = value };
     return message;
 }
 
@@ -37,6 +37,18 @@ static gt_hub_clock clock_at(uint64_t step_ms)
     gt_hub_clock now = { .wall_us = WALL_START_US + step_ms * 1000u,
                          .mono_ms = MONO_START_MS + step_ms };
     return now;
+}
+
+/* Accept `message` as if it was read the moment it arrived (age 0), as in
+ * normal operation: a copy gets read_ms = the arrival's monotonic time, cut
+ * to 32 bits like a sensor does. HAC-01..12 use this so their times are the
+ * receive time; HAC-14..18 set read_ms themselves. */
+static gt_status accept_on_arrival(gt_hub *hub, uint32_t conn_id, const gt_msg *message,
+                                   const gt_hub_clock *now, gt_hub_result *result)
+{
+    gt_msg read_on_arrival = *message;
+    read_on_arrival.read_ms = (uint32_t)now->mono_ms;
+    return gt_hub_accept(hub, conn_id, &read_on_arrival, now, result);
 }
 
 /* ---- HAC-01: first DATA becomes an unstamped record ----
@@ -51,7 +63,7 @@ static void test_hac01_first_data_record(void)
     const gt_hub_clock now = clock_at(0);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &message, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &message, &now, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.record.type, GT_REC_DATA);
     CHECK_EQ(result.record.sensor_id, GT_SENSOR_LIGHT);
@@ -75,8 +87,8 @@ static void test_hac02_next_counter_quiet(void)
     const gt_hub_clock second_at = clock_at(1000);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &first, &first_at, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 1, &second, &second_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &first, &first_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &second, &second_at, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.events, 0);
     CHECK_EQ(result.record.value, 101);
@@ -96,9 +108,9 @@ static void test_hac03_light_range(void)
     const gt_hub_clock now = clock_at(0);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &at_max, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &at_max, &now, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
-    CHECK_EQ(gt_hub_accept(hub, 1, &over_max, &now, &result), GT_ERR_CORRUPT);
+    CHECK_EQ(accept_on_arrival(hub, 1, &over_max, &now, &result), GT_ERR_CORRUPT);
     CHECK_EQ(result.has_record, 0);
     CHECK_EQ(result.events, GT_HUB_EV_READING_INVALID);
     gt_hub_destroy(hub);
@@ -116,10 +128,10 @@ static void test_hac04_soil_range(void)
     const gt_hub_clock now = clock_at(0);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &open_air, &now, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 1, &at_max, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &open_air, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &at_max, &now, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
-    CHECK_EQ(gt_hub_accept(hub, 1, &error_code, &now, &result), GT_ERR_CORRUPT);
+    CHECK_EQ(accept_on_arrival(hub, 1, &error_code, &now, &result), GT_ERR_CORRUPT);
     CHECK_EQ(result.has_record, 0);
     CHECK_EQ(result.events, GT_HUB_EV_READING_INVALID);
     gt_hub_destroy(hub);
@@ -137,9 +149,9 @@ static void test_hac05_duplicate_dropped(void)
     const gt_hub_clock now = clock_at(0);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &ten, &now, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 1, &eleven, &now, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 1, &eleven, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &ten, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &eleven, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &eleven, &now, &result), GT_OK);
     CHECK_EQ(result.has_record, 0);
     CHECK_EQ(result.events, GT_HUB_EV_DUPLICATE);
     CHECK_EQ(result.expected_counter, 12);
@@ -160,13 +172,13 @@ static void test_hac06_counter_jump(void)
     const gt_hub_clock now = clock_at(0);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &before, &now, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 1, &jumped, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &before, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &jumped, &now, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.record.value, 2);
     CHECK_EQ(result.events, GT_HUB_EV_SEQ_GAP);
     CHECK_EQ(result.expected_counter, 43);
-    CHECK_EQ(gt_hub_accept(hub, 1, &after, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &after, &now, &result), GT_OK);
     CHECK_EQ(result.events, 0);
     gt_hub_destroy(hub);
 }
@@ -187,8 +199,8 @@ static void test_hac07_gap_message_time(void)
     const gt_hub_clock gap_at = clock_at(90000);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &last_data, &last_data_at, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 1, &gap, &gap_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &last_data, &last_data_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &gap, &gap_at, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.record.type, GT_REC_GAP);
     CHECK_EQ(result.record.sensor_id, GT_SENSOR_LIGHT);
@@ -196,7 +208,7 @@ static void test_hac07_gap_message_time(void)
     CHECK_EQ(result.record.seq, 0);
     CHECK(result.record.timestamp_us == last_data_at.wall_us);
     CHECK_EQ(result.events, 0);
-    CHECK_EQ(gt_hub_accept(hub, 1, &next_data, &gap_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &next_data, &gap_at, &result), GT_OK);
     CHECK_EQ(result.events, 0);
     gt_hub_destroy(hub);
 }
@@ -215,8 +227,8 @@ static void test_hac08_gap_without_data(void)
     const gt_hub_clock gap_at = clock_at(2000);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &soil_data, &soil_at, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 2, &light_gap, &gap_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &soil_data, &soil_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 2, &light_gap, &gap_at, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.record.type, GT_REC_GAP);
     CHECK(result.record.timestamp_us == gap_at.wall_us);
@@ -236,8 +248,8 @@ static void test_hac09_reconnect_continues(void)
     const gt_hub_clock now = clock_at(0);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &on_old, &now, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 2, &on_new, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &on_old, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 2, &on_new, &now, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.events, GT_HUB_EV_NEW_CLIENT);
     gt_hub_destroy(hub);
@@ -258,8 +270,8 @@ static void test_hac10_counter_reset_restart(void)
     const gt_hub_clock restart_at = clock_at(4000);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &before_crash, &crash_at, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 2, &after_restart, &restart_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &before_crash, &crash_at, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 2, &after_restart, &restart_at, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.record.type, GT_REC_DATA);
     CHECK(result.record.timestamp_us == restart_at.wall_us);
@@ -280,9 +292,9 @@ static void test_hac11_invalid_moves_counter(void)
     const gt_hub_clock now = clock_at(0);
     gt_hub_result result;
 
-    CHECK_EQ(gt_hub_accept(hub, 1, &good, &now, &result), GT_OK);
-    CHECK_EQ(gt_hub_accept(hub, 1, &invalid, &now, &result), GT_ERR_CORRUPT);
-    CHECK_EQ(gt_hub_accept(hub, 1, &next, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &good, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &invalid, &now, &result), GT_ERR_CORRUPT);
+    CHECK_EQ(accept_on_arrival(hub, 1, &next, &now, &result), GT_OK);
     CHECK_EQ(result.has_record, 1);
     CHECK_EQ(result.events, 0);
     gt_hub_destroy(hub);
@@ -311,8 +323,8 @@ static void test_hac12_sensors_separate(void)
      * exactly the event they should bring. */
     for (size_t arrival_index = 0; arrival_index < sizeof arrivals / sizeof arrivals[0];
          arrival_index++) {
-        CHECK_EQ(gt_hub_accept(hub, conn_of[arrival_index], &arrivals[arrival_index], &now,
-                               &result), GT_OK);
+        CHECK_EQ(accept_on_arrival(hub, conn_of[arrival_index], &arrivals[arrival_index], &now,
+                                   &result), GT_OK);
         CHECK_EQ(result.has_record, 1);
         CHECK_EQ(result.events, expected_events[arrival_index]);
     }
@@ -354,6 +366,113 @@ static void test_hac13_bad_args(void)
     gt_hub_destroy(NULL);
 }
 
+/* ---- HAC-14: a delayed DATA is stamped when it was read ----
+ * The light process read counter 0 at monotonic 7000 ms, but the reading
+ * waited in its ring (hub down) and arrived at 15000 ms: 8 s late. The
+ * record's time is the read time, 8 s before the receive time, not the
+ * receive time itself (PF-23). */
+static void test_hac14_delayed_data_read_time(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    gt_msg message = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 0, 300);
+    const gt_hub_clock read_at = clock_at(2000);
+    const gt_hub_clock arrived_at = clock_at(10000);
+    message.read_ms = (uint32_t)read_at.mono_ms;
+    gt_hub_result result;
+
+    CHECK_EQ(gt_hub_accept(hub, 1, &message, &arrived_at, &result), GT_OK);
+    CHECK_EQ(result.has_record, 1);
+    CHECK(result.record.timestamp_us == read_at.wall_us);
+    CHECK_EQ(result.events, GT_HUB_EV_NEW_CLIENT);
+    gt_hub_destroy(hub);
+}
+
+/* ---- HAC-15: read_ms across the 32-bit wrap still works ----
+ * read_ms keeps only the low 32 bits of the monotonic ms, so it wraps to 0
+ * every 49.7 days. Read 256 ms before the wrap (0xFFFFFF00) and received
+ * 100 ms after it (2^32 + 100): the age is still 356 ms, because the hub
+ * subtracts in 32-bit unsigned arithmetic, which wraps the same way. */
+static void test_hac15_read_ms_wraps(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    gt_msg message = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 0, 300);
+    message.read_ms = 0xFFFFFF00u;
+    const gt_hub_clock arrived_at = { .wall_us = WALL_START_US,
+                                      .mono_ms = (1ull << 32) + 100u };
+    gt_hub_result result;
+
+    CHECK_EQ(gt_hub_accept(hub, 1, &message, &arrived_at, &result), GT_OK);
+    CHECK(result.record.timestamp_us == WALL_START_US - 356u * 1000u);
+    CHECK_EQ(result.events, GT_HUB_EV_NEW_CLIENT);
+    gt_hub_destroy(hub);
+}
+
+/* ---- HAC-16: a read_ms from the future uses receive time ----
+ * read_ms is 5 ms *after* the hub's own clock, which no real reading can
+ * be. 32-bit subtraction turns that into an age of about 49.7 days; any
+ * age of 2^31 ms (24.8 days) or more is treated as impossible. The
+ * reading is still real data, so it is queued, but with the receive time,
+ * and reported as reading_time_invalid. */
+static void test_hac16_future_read_ms(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    gt_msg message = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 0, 300);
+    const gt_hub_clock arrived_at = clock_at(0);
+    message.read_ms = (uint32_t)(arrived_at.mono_ms + 5u);
+    gt_hub_result result;
+
+    CHECK_EQ(gt_hub_accept(hub, 1, &message, &arrived_at, &result), GT_OK);
+    CHECK_EQ(result.has_record, 1);
+    CHECK(result.record.timestamp_us == arrived_at.wall_us);
+    CHECK_EQ(result.events, GT_HUB_EV_NEW_CLIENT | GT_HUB_EV_READ_TIME_INVALID);
+    gt_hub_destroy(hub);
+}
+
+/* ---- HAC-17: GAP starts at the delayed DATA's read time ----
+ * DATA 64 was read at 2000 ms but arrived at 60000 ms; then GAP{65, 26}
+ * arrives. The GAP starts at DATA 64's read time, the corrected time HAC-14
+ * stores, not its late arrival. A GAP's own read_ms is not used (its time
+ * comes from the last DATA, HAC-07), so even an impossible one raises no
+ * reading_time_invalid. */
+static void test_hac17_gap_after_delayed_data(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    gt_msg last_data = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 64, 10);
+    gt_msg gap = make_msg(GT_MSG_GAP, GT_SENSOR_LIGHT, 65, 26);
+    const gt_hub_clock read_at = clock_at(2000);
+    const gt_hub_clock data_arrived_at = clock_at(60000);
+    const gt_hub_clock gap_arrived_at = clock_at(61000);
+    last_data.read_ms = (uint32_t)read_at.mono_ms;
+    gap.read_ms = (uint32_t)(gap_arrived_at.mono_ms + 5u);
+    gt_hub_result result;
+
+    CHECK_EQ(gt_hub_accept(hub, 1, &last_data, &data_arrived_at, &result), GT_OK);
+    CHECK_EQ(gt_hub_accept(hub, 1, &gap, &gap_arrived_at, &result), GT_OK);
+    CHECK_EQ(result.record.type, GT_REC_GAP);
+    CHECK(result.record.timestamp_us == read_at.wall_us);
+    CHECK_EQ(result.events, 0);
+    gt_hub_destroy(hub);
+}
+
+/* ---- HAC-18: an age before the epoch uses receive time ----
+ * After a boot with no network time the wall clock can be near 1970. A
+ * 3 s age from a wall time of 1 s would go below 0 and wrap round to a
+ * huge unsigned time, so the hub keeps the receive time instead and
+ * reports reading_time_invalid. */
+static void test_hac18_age_before_epoch(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    gt_msg message = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 0, 300);
+    const gt_hub_clock arrived_at = { .wall_us = 1000000u, .mono_ms = MONO_START_MS + 3000u };
+    message.read_ms = (uint32_t)MONO_START_MS;
+    gt_hub_result result;
+
+    CHECK_EQ(gt_hub_accept(hub, 1, &message, &arrived_at, &result), GT_OK);
+    CHECK(result.record.timestamp_us == arrived_at.wall_us);
+    CHECK_EQ(result.events, GT_HUB_EV_NEW_CLIENT | GT_HUB_EV_READ_TIME_INVALID);
+    gt_hub_destroy(hub);
+}
+
 static const test_case_t tests[] = {
     {"HAC-01", "first DATA becomes an unstamped record", test_hac01_first_data_record},
     {"HAC-02", "next counter on the same conn is quiet", test_hac02_next_counter_quiet},
@@ -368,6 +487,11 @@ static const test_case_t tests[] = {
     {"HAC-11", "an invalid reading still moves the counter", test_hac11_invalid_moves_counter},
     {"HAC-12", "light and soil are tracked separately", test_hac12_sensors_separate},
     {"HAC-13", "bad arguments are rejected, result untouched", test_hac13_bad_args},
+    {"HAC-14", "a delayed DATA is stamped when it was read", test_hac14_delayed_data_read_time},
+    {"HAC-15", "read_ms across the 32-bit wrap still works", test_hac15_read_ms_wraps},
+    {"HAC-16", "a read_ms from the future uses receive time", test_hac16_future_read_ms},
+    {"HAC-17", "GAP starts at the delayed DATA's read time", test_hac17_gap_after_delayed_data},
+    {"HAC-18", "an age before the epoch uses receive time", test_hac18_age_before_epoch},
 };
 
 int main(void)

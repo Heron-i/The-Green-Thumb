@@ -53,6 +53,7 @@ gt_status gt_light_loop_init(gt_light_loop *loop, const gt_light_loop_ctx *ctx, 
     gt_health_init(&loop->health);
     loop->counter = 0;
     loop->next_due_ms = now_ms;
+    gt_missed_init(&loop->missed);
     return GT_OK;
 }
 
@@ -105,23 +106,41 @@ static int take_reading(gt_light_loop *loop, uint64_t now_ms, uint32_t *raw_out)
     return status == GT_OK;
 }
 
-/* Send `raw` as one DATA message with the next counter, logging
- * light_saturated first for a clipped value. The counter moves on when the
- * client took the reading (OK) and when it refused it (FULL): a refused
- * reading is counted into the client's GAP, which covers its counter.
+/* Hand one message to the client and move the counter past the readings
+ * it stands for: 1 for a DATA, `value` for a GAP. The counter moves when
+ * the client took it (OK) and when it refused it (FULL): a refused message
+ * is counted into the client's overflow GAP, which covers its counters.
  * Returns the client's GT_IPC_EV_* flags. */
+static unsigned hand_to_client(gt_light_loop *loop, const gt_msg *message, uint64_t now_ms)
+{
+    unsigned events = 0;
+    gt_status status = gt_ipc_client_send(loop->ctx.client, message, now_ms, &events);
+    if (status == GT_OK || status == GT_ERR_FULL) {
+        loop->counter += message->type == GT_MSG_GAP ? message->value : 1u;
+    }
+    return events;
+}
+
+/* Send `raw` as one DATA message with the next counter and read_ms = the
+ * tick's monotonic time cut to 32 bits (when it was read, PF-23), logging
+ * light_saturated first for a clipped value. Any slots skipped since the
+ * last reading go first, as one GAP starting at the current counter
+ * (PF-24), so the hub sees GAP then DATA and every counter is covered.
+ * Returns the client's GT_IPC_EV_* flags from both sends. */
 static unsigned send_reading(gt_light_loop *loop, uint32_t raw, uint64_t now_ms)
 {
     if (raw == LIGHT_SATURATED_RAW) {
         log_event(loop, GT_LOG_INFO, "light_saturated", NULL);
     }
-    const gt_msg message = { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-                             .counter = loop->counter, .seq = 0, .value = raw };
     unsigned events = 0;
-    gt_status status = gt_ipc_client_send(loop->ctx.client, &message, now_ms, &events);
-    if (status == GT_OK || status == GT_ERR_FULL) {
-        loop->counter++;
+    gt_msg gap;
+    if (gt_missed_take_gap(&loop->missed, GT_SENSOR_LIGHT, loop->counter, &gap)) {
+        events |= hand_to_client(loop, &gap, now_ms);
     }
+    const gt_msg message = { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
+                             .counter = loop->counter, .read_ms = (uint32_t)now_ms,
+                             .value = raw };
+    events |= hand_to_client(loop, &message, now_ms);
     return events;
 }
 
@@ -155,8 +174,9 @@ static void log_ipc_events(const gt_light_loop *loop, unsigned events)
 /* After a due tick, move the due time on by one period. If now_ms is
  * already at or past that too, the tick ran late (a slow bus, a stalled
  * process): skip every slot it missed rather than reading them in a burst,
- * keep the due time on the original grid, and log sample_overrun
- * skipped=N. */
+ * keep the due time on the original grid, log sample_overrun skipped=N,
+ * and add those slots to the missed tracker (the first one was due at the
+ * new next_due_ms, before the skip moves it on). */
 static void advance_schedule(gt_light_loop *loop, uint64_t now_ms)
 {
     loop->next_due_ms += GT_LIGHT_PERIOD_MS;
@@ -164,6 +184,8 @@ static void advance_schedule(gt_light_loop *loop, uint64_t now_ms)
         return;
     }
     uint64_t skipped = (now_ms - loop->next_due_ms) / GT_LIGHT_PERIOD_MS + 1;
+    gt_missed_add(&loop->missed, skipped > UINT32_MAX ? UINT32_MAX : (uint32_t)skipped,
+                  loop->next_due_ms);
     loop->next_due_ms += skipped * GT_LIGHT_PERIOD_MS;
     char fields[32];
     snprintf(fields, sizeof fields, "skipped=%llu", (unsigned long long)skipped);
@@ -188,6 +210,11 @@ gt_status gt_light_loop_tick(gt_light_loop *loop, uint64_t now_ms, uint64_t *nex
     if (have_value) {
         events = send_reading(loop, raw, now_ms);
     } else {
+        if (due) {
+            /* A due slot with no value (failed read, or offline with no
+             * probe due) is a skipped slot: it goes out in the next GAP. */
+            gt_missed_add(&loop->missed, 1, loop->next_due_ms);
+        }
         gt_ipc_client_pump(loop->ctx.client, now_ms, &events);
     }
     log_ipc_events(loop, events);

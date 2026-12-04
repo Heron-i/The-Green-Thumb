@@ -29,13 +29,18 @@ typedef enum {
  *   off 2  type       GT_MSG_DATA / GT_MSG_GAP
  *   off 3  sensor_id  GT_SENSOR_LIGHT / GT_SENSOR_SOIL (ALL is not valid here)
  *   off 4  counter    u32
- *   off 8  seq        u32
+ *   off 8  read_ms    u32
  *   off 12 value      u32
  * Magic and version are written by encode and checked by decode, so they
- * are not struct fields. */
+ * are not struct fields.
+ *
+ * Version 2 (PF-23, 2026-12-04): offset 8 used to be an unused `seq` (0
+ * from every sensor) and is now read_ms. The version changed with it, so a
+ * hub and a sensor built from different versions reject each other's
+ * messages (ipc_bad_message) instead of giving readings wrong times. */
 #define GT_MSG_SIZE    16
 #define GT_MSG_MAGIC   0xA6   /* distinct from the on-disk record's 0xA7 */
-#define GT_MSG_VERSION 1
+#define GT_MSG_VERSION 2
 
 /* Same values as gt_rec_type in log_record.h. */
 #define GT_MSG_DATA 0x01
@@ -45,7 +50,11 @@ typedef struct {
     uint8_t  type;        /* GT_MSG_DATA or GT_MSG_GAP */
     uint8_t  sensor_id;   /* gt_sensor_id */
     uint32_t counter;     /* sensor-side counter; GAP: first refused counter */
-    uint32_t seq;         /* hub-assigned; 0 before the hub stamps it */
+    uint32_t read_ms;     /* when the reading was taken: CLOCK_MONOTONIC in ms,
+                           * cut to its low 32 bits (it wraps every 49.7 days).
+                           * Every process on the Pi reads the same monotonic
+                           * clock, so the hub can tell how long a reading
+                           * waited before reaching it (PF-23) */
     uint32_t value;       /* DATA: raw count; GAP: refused-reading count */
 } gt_msg;
 

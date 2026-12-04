@@ -6,6 +6,7 @@
 #include "gt_log.h"
 #include "ipc.h"
 #include "light_sensor.h"
+#include "missed_slots.h"
 #include "sensor_health.h"
 
 /* The light process's loop (DESIGN.md "light_sensor process": main thread,
@@ -23,18 +24,25 @@
  *      i2c_read_error on every failed read, sensor_offline /
  *      sensor_online on a transition.
  *   3. A good value is sent as one DATA message. 0xFFFF is still sent (it
- *      is real data) and also logs light_saturated.
+ *      is real data) and also logs light_saturated. If slots were skipped
+ *      since the last reading, one GAP message covering them goes first.
+ *      A due tick with no value (failed read, or offline with no probe
+ *      due) is a skipped slot.
  *   4. With nothing sent, pump the client so its ring still drains. Log
  *      the client's events: ipc_disconnect, ipc_reconnect, ipc_overflow.
  *   5. Move the due time on by one period. If `now` is already past it,
  *      skip the missed slots instead of reading in a burst, keeping the
- *      schedule anchored, and log sample_overrun skipped=N.
+ *      schedule anchored, and log sample_overrun skipped=N. Those slots
+ *      are skipped slots too.
  *
- * The counter: each message carries the sensor-side counter, which goes up
- * once per reading handed to the client, sent or refused (a refused
- * reading is counted into the client's GAP, which the hub expects to cover
- * those counters). A failed read makes no message, so it uses no counter
- * and the hub sees no sensor_seq_gap. */
+ * The counter counts slots (PF-24, SoakTargets.md D4): each message carries
+ * the sensor-side counter, which goes up once per reading handed to the
+ * client, sent or refused (a refused reading is counted into the client's
+ * overflow GAP), and by N for a GAP of N skipped slots. So "light_stop
+ * counter = DATA + GAP readings" in the log, and the hub sees no
+ * sensor_seq_gap. Skipped slots are only sent with the next good reading:
+ * any still pending when the process stops or dies never reach the log
+ * (the counter hasn't moved past them either). */
 
 #define GT_LIGHT_PERIOD_MS 1000   /* one reading per second (DESIGN.md "At what rate") */
 
@@ -61,10 +69,11 @@ typedef struct {
     gt_health         health;        /* online/offline tracking */
     uint32_t          counter;       /* the counter the next message will carry */
     uint64_t          next_due_ms;   /* monotonic ms when the next reading is due */
+    gt_missed_slots   missed;        /* slots skipped since the last reading (PF-24) */
 } gt_light_loop;
 
 /* Set up `loop` for `ctx` (copied in) with the sensor online, the counter
- * at 0 and the first reading due at now_ms. GT_ERR_INVAL for a NULL loop,
+ * at 0, no skipped slots and the first reading due at now_ms. GT_ERR_INVAL for a NULL loop,
  * ctx, sensor, client or log, and *loop is untouched. */
 gt_status gt_light_loop_init(gt_light_loop *loop, const gt_light_loop_ctx *ctx, uint64_t now_ms);
 

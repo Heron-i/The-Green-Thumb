@@ -11,7 +11,7 @@
  * reading, so the hub sees old data, then the GAP, then new data, and
  * every counter is either delivered or covered by the GAP. Time is passed
  * in as now_ms and the hub is tests/fake_sock.h, so nothing sleeps. Run
- * under make test / asan / memcheck. Implements IOV-01 through IOV-05.
+ * under make test / asan / memcheck. Implements IOV-01 through IOV-07.
  * Reconnecting is test_ipc_reconnect.c; sending to a reachable hub is
  * test_ipc_send.c. */
 #include <stdint.h>
@@ -28,12 +28,12 @@ static gt_ipc_client *open_on(fake_sock *fake)
     return gt_ipc_client_open_ops(fake_sock_ops(fake), fake);
 }
 
-/* A light DATA reading; seq is 0 because only the hub stamps it. */
+/* A light DATA reading; read_ms is 0: these tests don't look at the time. */
 static gt_msg light_reading(uint32_t counter, uint32_t raw)
 {
     gt_msg message = {
         .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = counter, .seq = 0, .value = raw,
+        .counter = counter, .read_ms = 0, .value = raw,
     };
     return message;
 }
@@ -147,7 +147,7 @@ static void test_iov03_drain_order_data_gap_new(void)
     }
     gt_msg gap = {
         .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = GT_IPC_RING_SLOTS + 1, .seq = 0, .value = 2,
+        .counter = GT_IPC_RING_SLOTS + 1, .read_ms = 0, .value = 2,
     };
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS, &gap));
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS + 1, &after));
@@ -190,7 +190,7 @@ static void test_iov04_one_free_slot_same_gap(void)
     CHECK_EQ(fake.n_sent, GT_IPC_RING_SLOTS + 2);
     gt_msg gap = {
         .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = GT_IPC_RING_SLOTS + 1, .seq = 0, .value = 2,
+        .counter = GT_IPC_RING_SLOTS + 1, .read_ms = 0, .value = 2,
     };
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS, &gap));
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS + 1, &after));
@@ -238,7 +238,7 @@ static void test_iov05_second_overflow_second_gap(void)
     CHECK_EQ(fake.n_sent, second_gap_index + 2);
     gt_msg second_gap = {
         .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = second_refused, .seq = 0, .value = 3,
+        .counter = second_refused, .read_ms = 0, .value = 3,
     };
     CHECK(sent_frame_is(&fake, second_gap_index, &second_gap));
     CHECK(sent_frame_is(&fake, second_gap_index + 1, &after));
@@ -250,12 +250,85 @@ static void test_iov05_second_overflow_second_gap(void)
     gt_ipc_client_close(client);
 }
 
+/* ---- IOV-06: the GAP carries the first refused reading's read_ms ----
+ * The GAP's read_ms says when the gap began: the read time of the first
+ * reading the full ring refused (65, read at 700 ms), not the second
+ * (66, at 800 ms) or the time the GAP is queued (900 ms). The hub doesn't
+ * use a GAP's read_ms today (a GAP starts at the last DATA, HAC-07), but
+ * the message should still be true. */
+static void test_iov06_gap_carries_first_read_ms(void)
+{
+    fake_sock fake;
+    gt_ipc_client *client = open_on(&fake);
+    fake.fail_connects = 1;
+    CHECK_EQ(send_readings(client, 1, GT_IPC_RING_SLOTS, 0), GT_IPC_RING_SLOTS);
+
+    gt_msg first_refused = light_reading(GT_IPC_RING_SLOTS + 1, 5000);
+    first_refused.read_ms = 700;
+    gt_msg second_refused = light_reading(GT_IPC_RING_SLOTS + 2, 5001);
+    second_refused.read_ms = 800;
+    CHECK_EQ(gt_ipc_client_send(client, &first_refused, 0, NULL), GT_ERR_FULL);
+    CHECK_EQ(gt_ipc_client_send(client, &second_refused, 0, NULL), GT_ERR_FULL);
+
+    gt_msg after = light_reading(GT_IPC_RING_SLOTS + 3, 7000);
+    after.read_ms = 900;
+    CHECK_EQ(gt_ipc_client_send(client, &after, 100, NULL), GT_OK);
+    gt_msg gap = {
+        .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
+        .counter = GT_IPC_RING_SLOTS + 1, .read_ms = 700, .value = 2,
+    };
+    CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS, &gap));
+    CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS + 1, &after));
+
+    gt_ipc_client_close(client);
+}
+
+/* ---- IOV-07: a refused GAP adds its count to the gap ----
+ * A sensor's own GAP message stands for several readings: {66, 5} says
+ * counters 66-70 were skipped (PF-24). If the full ring refuses it, the
+ * overflow GAP must cover all 5 of them, not 1. Here DATA 65 and then the
+ * GAP {66, 5} are refused, so when the hub is back the client sends one
+ * GAP {65, 6} and then DATA 71: every counter from 65 to 70 is covered and
+ * the hub sees no sensor_seq_gap. stats.refused counts readings, so 6. */
+static void test_iov07_refused_gap_counts_its_span(void)
+{
+    fake_sock fake;
+    gt_ipc_client *client = open_on(&fake);
+    fake.fail_connects = 1;
+    CHECK_EQ(send_readings(client, 1, GT_IPC_RING_SLOTS, 0), GT_IPC_RING_SLOTS);
+
+    gt_msg refused_data = light_reading(GT_IPC_RING_SLOTS + 1, 5000);
+    gt_msg skip_gap = {
+        .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
+        .counter = GT_IPC_RING_SLOTS + 2, .read_ms = 0, .value = 5,
+    };
+    CHECK_EQ(gt_ipc_client_send(client, &refused_data, 0, NULL), GT_ERR_FULL);
+    CHECK_EQ(gt_ipc_client_send(client, &skip_gap, 0, NULL), GT_ERR_FULL);
+
+    gt_msg after = light_reading(GT_IPC_RING_SLOTS + 7, 7000);
+    CHECK_EQ(gt_ipc_client_send(client, &after, 100, NULL), GT_OK);
+    gt_msg overflow_gap = {
+        .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
+        .counter = GT_IPC_RING_SLOTS + 1, .read_ms = 0, .value = 6,
+    };
+    CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS, &overflow_gap));
+    CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS + 1, &after));
+
+    gt_ipc_stats stats;
+    CHECK_EQ(gt_ipc_client_stats(client, &stats), GT_OK);
+    CHECK_EQ(stats.refused, 6);
+
+    gt_ipc_client_close(client);
+}
+
 static const test_case_t tests[] = {
     {"IOV-01", "64 buffered OK, the 65th is FULL+OVERFLOW", test_iov01_ring_full_refuses},
     {"IOV-02", "OVERFLOW once per run, every refusal counted", test_iov02_overflow_once_per_run},
     {"IOV-03", "drain order is 64 data, GAP, new reading", test_iov03_drain_order_data_gap_new},
     {"IOV-04", "1 free slot: refused into the same gap", test_iov04_one_free_slot_same_gap},
     {"IOV-05", "a second overflow gives a second GAP", test_iov05_second_overflow_second_gap},
+    {"IOV-06", "the GAP carries the first refused read_ms", test_iov06_gap_carries_first_read_ms},
+    {"IOV-07", "a refused GAP adds its count to the gap", test_iov07_refused_gap_counts_its_span},
 };
 
 int main(void)
