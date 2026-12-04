@@ -442,7 +442,7 @@ We also compare fsync count, write latency and CPU at (N, T) = (1, 1 s), (64, 10
 
 | Measurement | Method | Target |
 |---|---|---|
-| CPU time per process (utime + stime) | Sample `/proc/<pid>/stat` every 10 s during the 72 h soak and during each stress step | < 2% of one core in total at the real load |
+| CPU time per process (utime + stime) | Sample `/proc/<pid>/stat` every 60 s during the 72 h soak (`tools/soak_monitor.sh`) and during each stress step. The counts are cumulative, so the average CPU over any span is exact at any sampling interval | < 2% of one core in total at the real load |
 | SoC temperature and throttling | `vcgencmd measure_temp` and `vcgencmd get_throttled` every 60 s during the soak | No throttling events (see *Constraints → Pi CPU / RAM*) |
 
 ### Memory usage 
