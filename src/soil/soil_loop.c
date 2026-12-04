@@ -17,7 +17,11 @@
  *   - a sensor that can't be opened at startup logs i2c_open_error and
  *     sensor_offline, and the open is retried every 5 s instead of exiting;
  *   - a tick that finds whole periods have passed logs sample_overrun and
- *     skips those slots instead of reading in a burst. */
+ *     skips those slots instead of reading in a burst;
+ *   - every slot that took no reading (failed read, offline, sensor not
+ *     open yet, or skipped by an overrun) is counted, and goes out as one
+ *     GAP message just before the next reading (PF-24), so the log shows
+ *     the loss and the counter counts slots. */
 #include "soil_loop.h"
 
 #include <inttypes.h>
@@ -25,6 +29,7 @@
 #include <stdlib.h>
 
 #include "ipc_sock.h"
+#include "missed_slots.h"
 #include "sensor_health.h"
 #include "soil_sensor.h"
 
@@ -37,6 +42,7 @@ struct gt_soil_loop {
     uint64_t         next_open_ms;  /* when to retry a failed open */
     int              open_failed;   /* sensor_offline was logged for a failed open */
     uint32_t         counter;       /* sensor-side counter of the next reading */
+    gt_missed_slots  missed;        /* slots skipped since the last reading (PF-24) */
 };
 
 /* Pass one event to the caller's log callback; NULL fields become "". */
@@ -97,6 +103,7 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
     loop->next_due_ms = now_ms;
     loop->next_open_ms = now_ms;
     gt_health_init(&loop->health);
+    gt_missed_init(&loop->missed);
     return loop;
 }
 
@@ -144,13 +151,28 @@ static void probe_offline(gt_soil_loop *loop, uint64_t now_ms)
     log_health_event(loop, gt_health_record(&loop->health, status, now_ms));
 }
 
-/* Read the sensor and send the reading as {DATA, SOIL, counter, read_ms,
- * raw}, where read_ms is this tick's monotonic time cut to 32 bits (when
- * the read happened, PF-23). A
- * failed read logs i2c_read_error and uses no counter, so the hub sees no
- * gap for a reading that never existed. A reading the client refuses
- * (ring full) still uses its counter: the client's GAP covers it. */
-static void take_reading(gt_soil_loop *loop, uint64_t now_ms)
+/* Hand one message to the client, move the counter past the readings it
+ * stands for (1 for a DATA, `value` for a GAP) and log the client's
+ * events. The counter moves when the client took it (OK) and when it
+ * refused it (FULL): a refused message is counted into the client's
+ * overflow GAP, which covers its counters. */
+static void hand_to_client(gt_soil_loop *loop, const gt_msg *message, uint64_t now_ms)
+{
+    unsigned events = 0;
+    gt_status sent = gt_ipc_client_send(loop->client, message, now_ms, &events);
+    if (sent == GT_OK || sent == GT_ERR_FULL) {
+        loop->counter += message->type == GT_MSG_GAP ? message->value : 1u;
+    }
+    log_ipc_events(loop, events);
+}
+
+/* Read the sensor for the slot due at slot_ms and send the reading as
+ * {DATA, SOIL, counter, read_ms, raw}, where read_ms is this tick's
+ * monotonic time cut to 32 bits (when the read happened, PF-23). Any slots
+ * skipped since the last reading go first, as one GAP starting at the
+ * current counter (PF-24). A failed read logs i2c_read_error and sends
+ * nothing now; its slot joins the next GAP. */
+static void take_reading(gt_soil_loop *loop, uint64_t now_ms, uint64_t slot_ms)
 {
     uint32_t raw = 0;
     gt_status status = gt_soil_read(loop->sensor, &raw);
@@ -159,25 +181,27 @@ static void take_reading(gt_soil_loop *loop, uint64_t now_ms)
     }
     log_health_event(loop, gt_health_record(&loop->health, status, now_ms));
     if (status != GT_OK) {
+        gt_missed_add(&loop->missed, 1, slot_ms);
         return;
     }
 
+    gt_msg gap;
+    if (gt_missed_take_gap(&loop->missed, GT_SENSOR_SOIL, loop->counter, &gap)) {
+        hand_to_client(loop, &gap, now_ms);
+    }
     gt_msg message = {
         .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_SOIL,
         .counter = loop->counter, .read_ms = (uint32_t)now_ms, .value = raw,
     };
-    unsigned events = 0;
-    gt_status sent = gt_ipc_client_send(loop->client, &message, now_ms, &events);
-    if (sent == GT_OK || sent == GT_ERR_FULL) {
-        loop->counter++;
-    }
-    log_ipc_events(loop, events);
+    hand_to_client(loop, &message, now_ms);
 }
 
 /* If a reading is due, advance the schedule by one period (after skipping
  * any whole periods already missed) and take it, unless the sensor is
  * closed or offline. The schedule stays anchored to the create time, so a
- * late tick never shifts later readings. */
+ * late tick never shifts later readings. The overrun's skipped slots, and
+ * this slot if the sensor is closed or offline, are added to the missed
+ * tracker with the time the first of them was due. */
 static void sample_if_due(gt_soil_loop *loop, uint64_t now_ms)
 {
     if (now_ms < loop->next_due_ms) {
@@ -190,12 +214,17 @@ static void sample_if_due(gt_soil_loop *loop, uint64_t now_ms)
         char fields[32];
         snprintf(fields, sizeof fields, "skipped=%" PRIu64, skipped);
         log_event(loop, GT_LOG_WARN, "sample_overrun", fields);
+        gt_missed_add(&loop->missed, skipped > UINT32_MAX ? UINT32_MAX : (uint32_t)skipped,
+                      loop->next_due_ms);
         loop->next_due_ms += skipped * period_ms;
     }
+    uint64_t slot_ms = loop->next_due_ms;
     loop->next_due_ms += period_ms;
 
     if (loop->sensor != NULL && loop->health.state == GT_HEALTH_ONLINE) {
-        take_reading(loop, now_ms);
+        take_reading(loop, now_ms, slot_ms);
+    } else {
+        gt_missed_add(&loop->missed, 1, slot_ms);
     }
 }
 

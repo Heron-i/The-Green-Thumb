@@ -4,9 +4,10 @@
  * Purpose: prove the first tick opens the seesaw and sends a reading, that
  * readings follow the period exactly (one per slot, however often tick is
  * called), that missed slots are skipped with sample_overrun instead of
- * read in a burst, and that a failed read sends nothing and doesn't use up
- * a counter. Runs against fake_i2c and fake_sock. Run under make test /
- * asan / memcheck. Implements SLS-01 through SLS-05.
+ * read in a burst, and that a failed read sends nothing then. Skipped and
+ * failed slots still use a counter: they go out as one GAP just before the
+ * next reading (PF-24). Runs against fake_i2c and fake_sock. Run under
+ * make test / asan / memcheck. Implements SLS-01 through SLS-05.
  *
  * What these tests cannot prove: real timing jitter. That's the 100 ms
  * tick in src/soil/soil_sensor_main.c, measured on the Pi. */
@@ -74,7 +75,9 @@ static void test_sls02_one_reading_per_period(void)
 /* ---- SLS-03: missed slots are skipped, not read in a burst ----
  * The process stalls from 0 to 190 s: the 60 s and 120 s slots are gone.
  * One reading is taken for the 180 s slot, sample_overrun logs
- * skipped=2, and the schedule stays anchored (next reading at 240 s). */
+ * skipped=2, and the schedule stays anchored (next reading at 240 s). The
+ * two lost slots go out first as GAP {counter 1, 2 readings, read_ms
+ * 60000} (PF-24), so the 180 s reading is counter 3 and the 240 s one 4. */
 static void test_sls03_overrun_skips_missed_slots(void)
 {
     soil_harness harness;
@@ -85,27 +88,35 @@ static void test_sls03_overrun_skips_missed_slots(void)
 
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 0), GT_OK);
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 190000), GT_OK);
-    CHECK_EQ(harness.sock.n_sent, 2);
+    CHECK_EQ(harness.sock.n_sent, 3);
     CHECK_EQ(harness_count(&harness, "sample_overrun"), 1);
     int overrun = harness_find(&harness, "sample_overrun");
     CHECK(overrun >= 0 && strcmp(harness.logs.fields[overrun], "skipped=2") == 0);
 
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 239999), GT_OK);
-    CHECK_EQ(harness.sock.n_sent, 2);
-    CHECK_EQ(gt_soil_loop_tick(harness.loop, 240000), GT_OK);
     CHECK_EQ(harness.sock.n_sent, 3);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, 240000), GT_OK);
+    CHECK_EQ(harness.sock.n_sent, 4);
 
     gt_msg message;
+    CHECK_EQ(harness_sent(&harness, 1, &message), GT_OK);
+    CHECK_EQ(message.type, GT_MSG_GAP);
+    CHECK_EQ(message.counter, 1);
+    CHECK_EQ(message.value, 2);
+    CHECK_EQ(message.read_ms, HARNESS_PERIOD_MS);
     CHECK_EQ(harness_sent(&harness, 2, &message), GT_OK);
-    CHECK_EQ(message.counter, 2);   /* skipped slots use no counter */
+    CHECK_EQ(message.counter, 3);   /* skipped slots use counters 1 and 2 */
+    CHECK_EQ(harness_sent(&harness, 3, &message), GT_OK);
+    CHECK_EQ(message.counter, 4);
 
     gt_soil_loop_destroy(harness.loop);
 }
 
 /* ---- SLS-04: a failed read sends nothing, keeps the counter ----
- * Slot 1's read fails: i2c_read_error is logged and nothing is sent. Slot
- * 2's reading is counter 1, so the hub sees no counter gap for a reading
- * that never existed. */
+ * Slot 1's read fails: i2c_read_error is logged and nothing is sent, and
+ * the counter doesn't move yet. Slot 2's reading goes out behind GAP
+ * {counter 1, 1 reading} for the lost slot (PF-24) and is counter 2, so
+ * the hub sees the loss as a GAP, not as a counter jump. */
 static void test_sls04_failed_read_sends_nothing(void)
 {
     soil_harness harness;
@@ -118,11 +129,18 @@ static void test_sls04_failed_read_sends_nothing(void)
     CHECK_EQ(harness.sock.n_sent, 1);
     CHECK_EQ(harness_count(&harness, GT_HEALTH_I2C_READ_ERROR), 1);
 
+    CHECK_EQ(gt_soil_loop_counter(harness.loop), 1);
+
     harness_push_raw(&harness, 450);
     CHECK_EQ(gt_soil_loop_tick(harness.loop, 2 * HARNESS_PERIOD_MS), GT_OK);
+    CHECK_EQ(harness.sock.n_sent, 3);
     gt_msg message;
     CHECK_EQ(harness_sent(&harness, 1, &message), GT_OK);
+    CHECK_EQ(message.type, GT_MSG_GAP);
     CHECK_EQ(message.counter, 1);
+    CHECK_EQ(message.value, 1);
+    CHECK_EQ(harness_sent(&harness, 2, &message), GT_OK);
+    CHECK_EQ(message.counter, 2);
     CHECK_EQ(message.value, 450);
 
     gt_soil_loop_destroy(harness.loop);

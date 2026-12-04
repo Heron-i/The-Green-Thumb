@@ -53,14 +53,18 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
 /* One pass, meant to be called every ~100 ms. In order:
  *   - sensor not open: try to open it (at once, then every 5 s);
  *   - offline: probe with gt_soil_reinit every 5 s;
- *   - a reading due: read it and send it as {DATA, SOIL, counter, raw};
+ *   - a reading due: read it and send it as {DATA, SOIL, counter,
+ *     read_ms, raw}, behind one GAP for any slots skipped since the last
+ *     reading (failed read, offline, not open, overrun; PF-24);
  *   - pump the client, so buffered readings drain even with no new one.
  * GT_OK, or GT_ERR_INVAL for NULL. Failures are logged, never returned:
  * the process keeps running. */
 gt_status     gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms);
-/* The counter the next reading will carry: how many readings have been
- * handed to the client so far (sent or refused; a failed read uses none).
- * soil_stop logs it as counter=N. 0 for NULL. */
+/* The counter the next reading will carry: how many slots have been
+ * handed to the client so far, as DATA readings (sent or refused) or
+ * inside GAPs. A skipped slot moves it only once its GAP is sent, with the
+ * next reading. soil_stop logs it as counter=N, which then equals DATA +
+ * GAP readings in the log. 0 for NULL. */
 uint32_t      gt_soil_loop_counter(const gt_soil_loop *loop);
 /* Close the sensor (if open) and the client, and free the loop. NULL-safe. */
 void          gt_soil_loop_destroy(gt_soil_loop *loop);
