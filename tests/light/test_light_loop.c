@@ -8,9 +8,9 @@
  * client and log its events (ipc_disconnect, ipc_reconnect, ipc_overflow),
  * keep the 1000 ms schedule anchored (sample_overrun), and send one GAP for
  * every run of skipped slots just before the next reading (PF-24), and log
- * one sample_stats jitter line per 10 min window (L2). Time is passed in,
- * so nothing waits. Run under make test / asan / memcheck.
- * Implements LLP-01 through LLP-16.
+ * one sample_stats jitter line per 10 min window, plus the partial window
+ * at stop (L2). Time is passed in, so nothing waits. Run under make test /
+ * asan / memcheck. Implements LLP-01 through LLP-17.
  *
  * What these tests cannot prove: 1 Hz on a real clock and real jitter
  * (the main sleeps; that is checked on the Pi), or a real BH1750 and hub
@@ -656,6 +656,34 @@ static void test_llp16_sample_stats_per_window(void)
     stop_rig();
 }
 
+/* ---- LLP-17: finish logs the partial window, once ----
+ * A stop 3 reads into a window (95, 110 and 300 µs late) still reports
+ * them: finish logs one sample_stats line for those 3. A second finish
+ * has an empty window and logs nothing, and a NULL loop is a no-op. */
+static void test_llp17_finish_logs_partial_window(void)
+{
+    start_rig(0);
+    const uint64_t lateness_us[3] = { 95, 110, 300 };
+    /* Invariant: ticks 0..tick_index-1 each read once. */
+    for (size_t tick_index = 0; tick_index < 3; tick_index++) {
+        uint64_t now_ms = tick_index * GT_LIGHT_PERIOD_MS;
+        push_reading(100);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms) + lateness_us[tick_index],
+                                    NULL), GT_OK);
+    }
+
+    gt_light_loop_finish(&rig.loop, 2500);
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sample_stats"), 1);
+    const char *fields = logged_fields(&rig.book, "sample_stats");
+    CHECK(fields != NULL && strcmp(fields, "samples=3 p50_us=110 p99_us=300 max_us=300") == 0);
+
+    gt_light_loop_finish(&rig.loop, 2600);
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sample_stats"), 1);
+    gt_light_loop_finish(NULL, 2600);
+
+    stop_rig();
+}
+
 static const test_case_t tests[] = {
     {"LLP-01", "a due tick reads and sends DATA counter 0", test_llp01_due_tick_sends_data},
     {"LLP-02", "the counter goes up one per reading", test_llp02_counter_counts_up},
@@ -673,6 +701,7 @@ static const test_case_t tests[] = {
     {"LLP-14", "an overrun's skipped slots go out as one GAP", test_llp14_overrun_sends_gap},
     {"LLP-15", "an offline spell after data gives one GAP", test_llp15_offline_spell_one_gap},
     {"LLP-16", "one sample_stats line per 10 min window", test_llp16_sample_stats_per_window},
+    {"LLP-17", "finish logs the partial window, once", test_llp17_finish_logs_partial_window},
 };
 
 int main(void)

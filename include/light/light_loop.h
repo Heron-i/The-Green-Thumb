@@ -96,4 +96,10 @@ gt_status gt_light_loop_init(gt_light_loop *loop, const gt_light_loop_ctx *ctx, 
 gt_status gt_light_loop_tick(gt_light_loop *loop, uint64_t now_ms, uint64_t now_us,
                              uint64_t *next_due_out);
 
+/* At stop, before light_stop: log the open jitter window's sample_stats
+ * line now, so reads since the last full window are still reported.
+ * Nothing is logged for an empty window; the window restarts at now_ms,
+ * so a second call logs nothing. NULL is a no-op. */
+void gt_light_loop_finish(gt_light_loop *loop, uint64_t now_ms);
+
 #endif

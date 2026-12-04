@@ -201,6 +201,7 @@ static uint32_t run_loop(gt_light_sensor *sensor, gt_ipc_client *client)
         gt_light_loop_tick(&loop, now_us / 1000u, now_us, &next_due_ms);
         sleep_until_beating(next_due_ms);
     }
+    gt_light_loop_finish(&loop, mono_now_ms());   /* partial jitter window, before light_stop */
     return loop.counter;
 }
 

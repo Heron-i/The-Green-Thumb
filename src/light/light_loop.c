@@ -193,16 +193,29 @@ static void advance_schedule(gt_light_loop *loop, uint64_t now_ms)
     log_event(loop, GT_LOG_WARN, "sample_overrun", fields);
 }
 
-/* If the jitter window has ended, log its sample_stats line (none for a
- * window with no reads) and start the next window at now_ms. */
-static void log_stats_if_due(gt_light_loop *loop, uint64_t now_ms)
+/* Log the jitter window's sample_stats line (none for a window with no
+ * reads) and start the next window at now_ms. */
+static void log_stats_line(gt_light_loop *loop, uint64_t now_ms)
 {
-    if (!gt_sample_stats_window_due(&loop->jitter, now_ms)) {
-        return;
-    }
     char fields[96];
     if (gt_sample_stats_take_line(&loop->jitter, now_ms, fields, sizeof fields)) {
         log_event(loop, GT_LOG_INFO, "sample_stats", fields);
+    }
+}
+
+/* log_stats_line, but only once the window has ended. */
+static void log_stats_if_due(gt_light_loop *loop, uint64_t now_ms)
+{
+    if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
+        log_stats_line(loop, now_ms);
+    }
+}
+
+/* Log the partial window at stop (see light_loop.h). */
+void gt_light_loop_finish(gt_light_loop *loop, uint64_t now_ms)
+{
+    if (loop != NULL) {
+        log_stats_line(loop, now_ms);
     }
 }
 
