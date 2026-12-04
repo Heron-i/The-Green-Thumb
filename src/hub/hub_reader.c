@@ -51,7 +51,8 @@ static gt_hub_read_outcome receive_frame(const gt_hub_serve_ctx *config,
 }
 
 /* Judge a decoded message, log its events, close older duplicates for a
- * new client and push its record (if any) to the sender. */
+ * new client and push to the sender its jump GAP (if any), then its
+ * record (if any). */
 static gt_hub_read_outcome handle_message(const gt_hub_serve_ctx *config,
                                           gt_hub_conn_table *table, size_t connection_index,
                                           const gt_msg *message)
@@ -68,6 +69,12 @@ static gt_hub_read_outcome handle_message(const gt_hub_serve_ctx *config,
     gt_hub_log_hub_events(config, &accept_result, message);
     if (accept_result.events & GT_HUB_EV_NEW_CLIENT) {
         close_older_duplicates(config, table, connection_index);
+    }
+    /* A jump's GAP goes first, so seq order matches counter order (PF-26). */
+    if (accept_result.has_jump_gap) {
+        unsigned sender_events = 0;
+        gt_hub_sender_push(config->sender, &accept_result.jump_gap, &sender_events);
+        gt_hub_log_sender_report(config, sender_events);
     }
     if (accept_result.has_record) {
         unsigned sender_events = 0;

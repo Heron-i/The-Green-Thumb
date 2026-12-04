@@ -44,7 +44,9 @@
  * brackets. */
 #define GT_HUB_EV_READING_INVALID 0x01u  /* value out of range: reading_invalid */
 #define GT_HUB_EV_DUPLICATE       0x02u  /* counter already seen: ipc_duplicate */
-#define GT_HUB_EV_SEQ_GAP         0x04u  /* counter jumped ahead: sensor_seq_gap */
+#define GT_HUB_EV_SEQ_GAP         0x04u  /* counter jumped ahead: sensor_seq_gap,
+                                          * and the result carries a jump GAP
+                                          * for the missing counters (PF-26) */
 #define GT_HUB_EV_NEW_CLIENT      0x08u  /* first message on this connection for
                                           * this sensor; the rx loop closes any
                                           * older connection for it
@@ -88,6 +90,11 @@ typedef struct {
 typedef struct {
     gt_record record;            /* valid only when has_record is 1; seq is 0 */
     int       has_record;        /* 1: queue `record` for storage; 0: nothing to queue */
+    gt_record jump_gap;          /* valid only when has_jump_gap is 1: the GAP the
+                                  * hub made for a counter jump, covering the
+                                  * counters it expected but never got; seq is 0.
+                                  * Queue it BEFORE `record` */
+    int       has_jump_gap;      /* 1: queue `jump_gap` first; 0: no jump */
     unsigned  events;            /* GT_HUB_EV_* flags */
     uint32_t  expected_counter;  /* the counter the hub expected from this sensor
                                   * (for the sensor_seq_gap / ipc_duplicate lines) */
@@ -117,6 +124,12 @@ gt_hub   *gt_hub_create(uint64_t now_ms);
  *     now->wall_us if there was none}. A GAP's own read_ms is not used.
  *   - Same connection, counter below the expected one: dropped, has_record
  *     0, GT_HUB_EV_DUPLICATE. Above it: queued, GT_HUB_EV_SEQ_GAP.
+ *   - Any jump (counter above the expected one, same or new connection):
+ *     has_jump_gap 1 and jump_gap = {GAP, sensor, counter - expected, seq
+ *     0, timestamp_us as for a GAP message below}, to be queued before
+ *     `record` (PF-26). Made even when the message itself is rejected as
+ *     reading_invalid. A sensor's first message has nothing to compare, so
+ *     it never makes one.
  *   - A new conn_id for the sensor: GT_HUB_EV_NEW_CLIENT, plus
  *     GT_HUB_EV_SENSOR_RESTART if the counter went back (not a duplicate:
  *     the sensor process restarted) or GT_HUB_EV_SEQ_GAP if it jumped.

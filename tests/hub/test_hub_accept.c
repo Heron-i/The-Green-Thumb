@@ -6,9 +6,10 @@
  * taken (receive time minus the age read_ms gives, PF-23) and leaves seq
  * at 0 for the sender (PF-01); out-of-range values, duplicates, counter
  * jumps, new connections, sensor restarts and impossible reading times
- * are each reported with their own event. Pure logic with the clocks
- * passed in: no sockets, no waiting. Run under make test / asan / memcheck.
- * Implements HAC-01 through HAC-18.
+ * are each reported with their own event, and a counter jump also makes
+ * a GAP record for the counters that never arrived (PF-26). Pure logic
+ * with the clocks passed in: no sockets, no waiting. Run under make test /
+ * asan / memcheck. Implements HAC-01 through HAC-22.
  *
  * What these tests cannot prove: that the rx loop logs the events and
  * closes the older connection (HRX does), or that the sender stamps seq
@@ -473,6 +474,114 @@ static void test_hac18_age_before_epoch(void)
     gt_hub_destroy(hub);
 }
 
+/* ---- HAC-19: a jump on one conn also makes a GAP ----
+ * As in HAC-06, DATA 42 arrives at t0 and then DATA 50 at t1: counters
+ * 43-49 never reached the hub. Besides queuing 50, the hub now makes a GAP
+ * for them, so the loss shows in the stored log and not only on stderr:
+ * {GAP, light, 7 readings, seq 0}, stamped like a sensor's GAP with the
+ * last DATA's time (HAC-07), the earliest the hole could have started.
+ * The next counter, 51, makes no GAP. */
+static void test_hac19_jump_makes_gap(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    const gt_msg before = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 42, 1);
+    const gt_msg jumped = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 50, 2);
+    const gt_msg after = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 51, 3);
+    const gt_hub_clock before_at = clock_at(0);
+    const gt_hub_clock jumped_at = clock_at(8000);
+    gt_hub_result result;
+
+    CHECK_EQ(accept_on_arrival(hub, 1, &before, &before_at, &result), GT_OK);
+    CHECK_EQ(result.has_jump_gap, 0);
+    CHECK_EQ(accept_on_arrival(hub, 1, &jumped, &jumped_at, &result), GT_OK);
+    CHECK_EQ(result.has_jump_gap, 1);
+    CHECK_EQ(result.jump_gap.type, GT_REC_GAP);
+    CHECK_EQ(result.jump_gap.sensor_id, GT_SENSOR_LIGHT);
+    CHECK_EQ(result.jump_gap.value, 7);
+    CHECK_EQ(result.jump_gap.seq, 0);
+    CHECK(result.jump_gap.timestamp_us == before_at.wall_us);
+    CHECK_EQ(result.has_record, 1);
+    CHECK_EQ(result.record.type, GT_REC_DATA);
+    CHECK_EQ(result.record.value, 2);
+    CHECK_EQ(accept_on_arrival(hub, 1, &after, &jumped_at, &result), GT_OK);
+    CHECK_EQ(result.has_jump_gap, 0);
+    gt_hub_destroy(hub);
+}
+
+/* ---- HAC-20: a jump on a new conn makes a GAP ----
+ * The sensor reconnected to the same hub (HAC-09's case) but frames 21-24
+ * were lost with the old connection: 20 on conn 1, then 25 on conn 2.
+ * NEW_CLIENT and SEQ_GAP, and a GAP of 4 readings. */
+static void test_hac20_jump_on_new_conn(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    const gt_msg on_old = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 20, 1);
+    const gt_msg on_new = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 25, 2);
+    const gt_hub_clock now = clock_at(0);
+    gt_hub_result result;
+
+    CHECK_EQ(accept_on_arrival(hub, 1, &on_old, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 2, &on_new, &now, &result), GT_OK);
+    CHECK_EQ(result.events, GT_HUB_EV_NEW_CLIENT | GT_HUB_EV_SEQ_GAP);
+    CHECK_EQ(result.has_jump_gap, 1);
+    CHECK_EQ(result.jump_gap.value, 4);
+    CHECK_EQ(result.has_record, 1);
+    gt_hub_destroy(hub);
+}
+
+/* ---- HAC-21: no jump, no GAP ----
+ * None of these is a jump, so none makes a GAP: a sensor's first message
+ * at 500 (no baseline yet, so nothing to compare), a restart back to 0
+ * on a new conn (sensor_restart, still no GAP: the count is unknown), a
+ * resent 0 (a duplicate), and DATA 91 after a sensor's own GAP {1, 90}
+ * covered the hole already. */
+static void test_hac21_no_jump_no_gap(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    const gt_msg first = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 500, 1);
+    const gt_msg restarted = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 0, 2);
+    const gt_msg sensor_gap = make_msg(GT_MSG_GAP, GT_SENSOR_LIGHT, 1, 90);
+    const gt_msg after_gap = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 91, 3);
+    const gt_hub_clock now = clock_at(0);
+    gt_hub_result result;
+
+    CHECK_EQ(accept_on_arrival(hub, 1, &first, &now, &result), GT_OK);
+    CHECK_EQ(result.has_jump_gap, 0);
+    CHECK_EQ(accept_on_arrival(hub, 2, &restarted, &now, &result), GT_OK);
+    CHECK_EQ(result.events, GT_HUB_EV_NEW_CLIENT | GT_HUB_EV_SENSOR_RESTART);
+    CHECK_EQ(result.has_jump_gap, 0);
+    CHECK_EQ(accept_on_arrival(hub, 2, &restarted, &now, &result), GT_OK);
+    CHECK_EQ(result.events, GT_HUB_EV_DUPLICATE);
+    CHECK_EQ(result.has_jump_gap, 0);
+    CHECK_EQ(accept_on_arrival(hub, 2, &sensor_gap, &now, &result), GT_OK);
+    CHECK_EQ(result.has_jump_gap, 0);
+    CHECK_EQ(accept_on_arrival(hub, 2, &after_gap, &now, &result), GT_OK);
+    CHECK_EQ(result.events, 0);
+    CHECK_EQ(result.has_jump_gap, 0);
+    gt_hub_destroy(hub);
+}
+
+/* ---- HAC-22: an invalid reading that jumps keeps the GAP ----
+ * DATA 4, then an out-of-range DATA 8. The reading itself is rejected as
+ * before (reading_invalid, nothing queued for it), but counters 5-7 were
+ * still lost on the way, so the jump GAP of 3 is made all the same. */
+static void test_hac22_invalid_jump_keeps_gap(void)
+{
+    gt_hub *hub = gt_hub_create(MONO_START_MS);
+    const gt_msg good = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 4, 10);
+    const gt_msg invalid = make_msg(GT_MSG_DATA, GT_SENSOR_LIGHT, 8, GT_HUB_LIGHT_RAW_MAX + 1);
+    const gt_hub_clock now = clock_at(0);
+    gt_hub_result result;
+
+    CHECK_EQ(accept_on_arrival(hub, 1, &good, &now, &result), GT_OK);
+    CHECK_EQ(accept_on_arrival(hub, 1, &invalid, &now, &result), GT_ERR_CORRUPT);
+    CHECK_EQ(result.events, GT_HUB_EV_SEQ_GAP | GT_HUB_EV_READING_INVALID);
+    CHECK_EQ(result.has_record, 0);
+    CHECK_EQ(result.has_jump_gap, 1);
+    CHECK_EQ(result.jump_gap.value, 3);
+    gt_hub_destroy(hub);
+}
+
 static const test_case_t tests[] = {
     {"HAC-01", "first DATA becomes an unstamped record", test_hac01_first_data_record},
     {"HAC-02", "next counter on the same conn is quiet", test_hac02_next_counter_quiet},
@@ -492,6 +601,10 @@ static const test_case_t tests[] = {
     {"HAC-16", "a read_ms from the future uses receive time", test_hac16_future_read_ms},
     {"HAC-17", "GAP starts at the delayed DATA's read time", test_hac17_gap_after_delayed_data},
     {"HAC-18", "an age before the epoch uses receive time", test_hac18_age_before_epoch},
+    {"HAC-19", "a jump on one conn also makes a GAP", test_hac19_jump_makes_gap},
+    {"HAC-20", "a jump on a new conn makes a GAP", test_hac20_jump_on_new_conn},
+    {"HAC-21", "no jump, no GAP", test_hac21_no_jump_no_gap},
+    {"HAC-22", "an invalid reading that jumps keeps the GAP", test_hac22_invalid_jump_keeps_gap},
 };
 
 int main(void)

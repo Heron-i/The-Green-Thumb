@@ -2,7 +2,8 @@
  *
  * Purpose: decide what happens to each decoded sensor message before it is
  * queued for storage. Range-check the value (reading_invalid), compare the
- * sensor's counter with the one expected (ipc_duplicate, sensor_seq_gap),
+ * sensor's counter with the one expected (ipc_duplicate, sensor_seq_gap,
+ * and for a jump a GAP record for the counters that never arrived, PF-26),
  * notice a new connection and a restarted sensor, and build the record:
  * type, sensor, value and the time the reading was taken (the receive
  * time minus how long it waited on the way, PF-23), with seq left at 0 for
@@ -145,6 +146,25 @@ static void note_message(sensor_track *track, uint32_t conn_id, const gt_msg *me
     track->stale = 0;
 }
 
+/* The GAP for a counter jump (PF-26): the counters `track` expected up to
+ * the one that arrived never reached the hub, so they are lost. One GAP
+ * {sensor, counter - expected readings, seq 0} covers them, stamped like a
+ * sensor's own GAP: the last DATA's read time, the earliest the hole could
+ * have started, or the receive time if this sensor sent no DATA yet. Call
+ * it only for a jump (counter > expected), before note_message. */
+static gt_record make_jump_gap(const sensor_track *track, const gt_msg *message,
+                               const gt_hub_clock *now)
+{
+    gt_record gap;
+    memset(&gap, 0, sizeof gap);
+    gap.type = GT_REC_GAP;
+    gap.sensor_id = message->sensor_id;
+    gap.value = message->counter - track->expected_counter;
+    gap.seq = 0;   /* stamped by the sender at send(), like every record */
+    gap.timestamp_us = track->has_data ? track->last_data_us : now->wall_us;
+    return gap;
+}
+
 /* 1 if every pointer gt_hub_accept needs was given (none is NULL). */
 static int accept_args_present(const gt_hub *hub, const gt_msg *message,
                                const gt_hub_clock *now, const gt_hub_result *result)
@@ -172,6 +192,12 @@ gt_status gt_hub_accept(gt_hub *hub, uint32_t conn_id, const gt_msg *message,
     decided.last_seen_us = track->seen ? track->last_seen_us : 0;
     if (track->stale) {
         decided.events |= GT_HUB_EV_RESUMED;
+    }
+    /* A jump loses the counters before this message whatever it is, so the
+     * GAP is made even if the message itself is rejected below. */
+    if (decided.events & GT_HUB_EV_SEQ_GAP) {
+        decided.jump_gap = make_jump_gap(track, message, now);
+        decided.has_jump_gap = 1;
     }
     /* A GAP's time comes from the last DATA, so only a DATA's read_ms is used. */
     uint64_t data_time_us = message->type == GT_MSG_DATA

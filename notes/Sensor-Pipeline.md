@@ -121,7 +121,7 @@ In the worst case a read makes 1 try + 3 retries with 3 × 10 ms gaps, so it wai
 - **`gt_ipc_client_open` doesn't connect.** A hub that isn't up yet is not an error (DESIGN.md, Mechanism E: processes tolerate unavailable peers at startup). The first attempt happens on the first send or pump.
 - **GAP needs 2 free slots:** after an overflow, a new reading is accepted only when the ring can hold both the GAP and the reading. This keeps the order: old data, then the GAP, then new data. Otherwise the reading is refused and counted into the same gap.
 - **Close drops the buffer:** `gt_ipc_client_close` sends nothing more. Readings still in the ring are lost, and that's documented, not silent.
-- **Limitation (no app-level ack):** a message the kernel accepted but the hub never `recv()`d before dying is lost. The hub sees the jump in the counter as a `sensor_seq_gap`.
+- **Limitation (no app-level ack):** a message the kernel accepted but the hub never `recv()`d before dying is lost. The hub sees the jump in the counter as a `sensor_seq_gap` and, since PF-26, stores a GAP for it. A *new* hub has no earlier counter to compare with, so it can't see the jump (SoakTargets.md, path 3).
 - **`gt_ipc_client_open_ops` is declared in `ipc_sock.h`, not `ipc.h`** (Step 11). `ipc_sock.h` includes `ipc.h`, so putting it in `ipc.h` would make the two headers include each other. `gt_light_open_bus` sits next to its seam in `light_sensor.h` for the same reason.
 - **Ownership of the ctx:** once `ops` is non-NULL, the client owns the ctx and calls `destroy` exactly once, from `close` or straight away if the client can't be allocated. With NULL ops there's no `destroy` to call, so the caller keeps the ctx.
 - **`send` drains, pushes, then drains again** (Step 18). Draining before the push sends older frames first, which can free the slot the new reading needs, so a reading isn't refused when the hub could already have taken the backlog.
@@ -561,7 +561,7 @@ typedef struct { uint64_t wall_us; uint64_t mono_ms; } gt_hub_clock;
 - `result` holds the unstamped `gt_record`, `has_record`, the event flags, and the numbers the log lines need (`expected_counter`, `last_seen_us`).
 - Value out of range → `GT_ERR_CORRUPT` + `reading_invalid`, and nothing is queued.
 - Same connection, counter below the expected one → dropped (`ipc_duplicate`, no record).
-- Counter above the expected one → queued, and `sensor_seq_gap` is logged.
+- Counter above the expected one → queued, and `sensor_seq_gap` is logged. Since PF-26 (2026-12-04), a GAP record for the missing counters (`counter − expected`) is queued first, on the same or a new connection, stamped like a sensor's GAP.
 - A new `conn_id` for a sensor → `NEW_CLIENT`, and the rx loop closes any older connection for it (`sensor_duplicate_client`). If the counter went back, it's also `sensor_restart` (log only, *Decisions*).
 - A sensor's GAP message → a GAP record stamped with that sensor's last DATA receive time (the earliest the gap could have started, as in PF-07), or now if there is none. The next expected counter is `counter + value`.
 - The first message from a stale sensor → `sensor_resumed`.

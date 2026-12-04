@@ -38,6 +38,7 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
 | PF-24 | A sensor offline spell leaves no GAP record in the log | DESIGN.md | Medium | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
 | PF-25 | Every test binary recompiled the whole library, so test runs took minutes | Tooling (confirmed by timing) | Medium | Resolved (2026-12-02): library compiled once; the slow `/mnt/c` checkout is still open |
+| PF-26 | A counter jump the hub sees is only logged, never stored as a GAP | Sensor-Pipeline.md | Medium | Fixed in code (2026-12-04); no baseline after a hub restart yet |
 
 Resolved since the first pass: `storage_main.c` now exists, `seq_resume` is documented in DESIGN.md, and DESIGN.md's memory budget now matches the single pending buffer (see *What meets the plans*).
 
@@ -373,6 +374,21 @@ Found 2026-12-02 during the folder refactor, when building the 24 storage tests 
 - **Still open: the `/mnt/c` checkout is slow.** WSL2 reaches Windows files through a file server (9P), so every file lookup is a round trip. OneDrive also syncs every new build file, and Defender scans them. GitHub's runner builds on a native Linux disk and has none of this.
   - Use `make -j4` on `/mnt/c` until something changes.
   - The full fix is to clone the repo into WSL's own disk (e.g. `~/projects/`). That also stops OneDrive syncing a live `.git`.
+
+### PF-26: A counter jump the hub sees is only logged, never stored as a GAP
+Found 2026-12-04 while reviewing SoakTargets.md's "Paths that still lose readings" (paths 2–4).
+- **Sensor-Pipeline.md:** "a message lost in transit shows up as the jump in the counter (`sensor_seq_gap`)".
+- **What happened:** `gt_hub_accept` logged the jump and queued the reading, but wrote no record for the counters that never arrived.
+  - The log stores the hub's `seq`, not sensor counters, so `log_verify` still PASSed.
+  - The loss showed only on the hub's stderr.
+- **Fixed (2026-12-04, Lily):** every jump (counter > expected, on the same connection or a new one) now gives a GAP `{sensor, counter − expected}`. It is stamped like a sensor's own GAP and queued before the reading.
+  - It is made even when the reading itself is `reading_invalid`.
+  - Unchanged: a sensor's first message (no baseline), `sensor_restart` and duplicates.
+  - Tests: HAC-19–22, HRD-07.
+- **Still open:**
+  - A new hub has no baseline, so a jump after a hub restart (path 3) still goes unseen.
+  - A sensor restart (path 4) still writes no GAP.
+  - Steps 2–4 in SoakTargets.md (state kept in `/run/plantpi`) build on this fix, after the soak.
 
 ## What meets the plans
 

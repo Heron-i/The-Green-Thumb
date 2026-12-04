@@ -226,3 +226,11 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 2. The hub killed with records still in its queue (storage down at the same moment): DESIGN.md's "loss ≤ 1 batch". Doesn't arise in an undisturbed soak.
 3. Messages already in a killed hub's socket buffer: a new hub can't see the counter jump. Both Pi hub kills lost 0, by timing.
 4. A sensor process crashing: its ring dies; the hub logs `sensor_restart`, no GAP, by design.
+
+Plan for 2–4 (2026-12-04, Lily):
+- **Step 1 ✅ in code 2026-12-04 (PF-26):** the hub writes a GAP for every counter jump it sees, so a lost frame on a reconnect to the same hub is now stored. Before this, a jump was only logged.
+- **Steps 2–4, after the soak:** each process keeps a few bytes of state in `/run/plantpi` (tmpfs), which the supervisor clears when it starts.
+  - Step 2 (path 3): the hub saves each sensor's expected counter, so a new hub can see the jump.
+  - Step 3 (path 4): each sensor saves its counter and next due time, so a restarted sensor carries on counting and counts its downtime as missed slots. This reverses the 2026-10-27 `sensor_restart` decision and needs Lucas's agreement.
+  - Step 4 (path 2): the hub saves next `seq` + records still queued, so storage's `recovery_gap` counts what the lost queue held.
+  - A reboot still wipes `/run`, so those cases stay under "loss ≤ 1 batch".
