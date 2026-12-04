@@ -116,7 +116,7 @@ static unsigned send_reading(gt_light_loop *loop, uint32_t raw, uint64_t now_ms)
         log_event(loop, GT_LOG_INFO, "light_saturated", NULL);
     }
     const gt_msg message = { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-                             .counter = loop->counter, .seq = 0, .value = raw };
+                             .counter = loop->counter, .read_ms = 0, .value = raw };
     unsigned events = 0;
     gt_status status = gt_ipc_client_send(loop->ctx.client, &message, now_ms, &events);
     if (status == GT_OK || status == GT_ERR_FULL) {

@@ -152,7 +152,7 @@ static void push_gap(gt_ipc_client *client)
 {
     gt_msg gap = {
         .type = GT_MSG_GAP, .sensor_id = client->gap_sensor_id,
-        .counter = client->gap_first_counter, .seq = 0, .value = client->gap_count,
+        .counter = client->gap_first_counter, .read_ms = 0, .value = client->gap_count,
     };
     uint8_t frame[GT_MSG_SIZE];
     if (gt_msg_encode(&gap, frame) == GT_OK) {

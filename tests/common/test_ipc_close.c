@@ -52,7 +52,7 @@ static void test_icc03_close_with_buffered_sends_nothing(void)
     fake_sock_push_send_result(&fake, GT_ERR_FULL);
     gt_msg reading = {
         .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = 1, .seq = 0, .value = 100,
+        .counter = 1, .read_ms = 0, .value = 100,
     };
 
     CHECK_EQ(gt_ipc_client_send(client, &reading, 0, NULL), GT_OK);

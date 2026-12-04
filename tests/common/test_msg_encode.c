@@ -29,7 +29,7 @@ static void test_mse01_size_is_16(void)
 static void test_mse02_header_bytes(void)
 {
     gt_msg message = { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-                       .counter = 1, .seq = 0, .value = 300 };
+                       .counter = 1, .read_ms = 0, .value = 300 };
     uint8_t wire[GT_MSG_SIZE];
 
     CHECK_EQ(gt_msg_encode(&message, wire), GT_OK);
@@ -46,9 +46,9 @@ static void test_mse02_header_bytes(void)
 static void test_mse03_u32_fields_little_endian(void)
 {
     gt_msg message = { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-                       .counter = 0x04030201u, .seq = 0x08070605u, .value = 0x0C0B0A09u };
+                       .counter = 0x04030201u, .read_ms = 0x08070605u, .value = 0x0C0B0A09u };
     const uint8_t expected_body[12] = { 0x01, 0x02, 0x03, 0x04,    /* counter */
-                                        0x05, 0x06, 0x07, 0x08,    /* seq */
+                                        0x05, 0x06, 0x07, 0x08,    /* read_ms */
                                         0x09, 0x0A, 0x0B, 0x0C };  /* value */
     uint8_t wire[GT_MSG_SIZE];
 
@@ -62,7 +62,7 @@ static void test_mse03_u32_fields_little_endian(void)
 static void test_mse04_gap_encodes(void)
 {
     gt_msg gap = { .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_SOIL,
-                   .counter = 500, .seq = 0, .value = 12 };
+                   .counter = 500, .read_ms = 0, .value = 12 };
     uint8_t wire[GT_MSG_SIZE];
 
     CHECK_EQ(gt_msg_encode(&gap, wire), GT_OK);
@@ -82,7 +82,7 @@ static void test_mse05_unknown_type_rejected(void)
 
     for (size_t type_index = 0; type_index < sizeof unknown_types; type_index++) {
         gt_msg message = { .type = unknown_types[type_index], .sensor_id = GT_SENSOR_LIGHT,
-                           .counter = 1, .seq = 0, .value = 300 };
+                           .counter = 1, .read_ms = 0, .value = 300 };
         uint8_t wire[GT_MSG_SIZE];
         memset(wire, 0x5A, sizeof wire);
 
@@ -102,7 +102,7 @@ static void test_mse06_bad_sensor_id_rejected(void)
 
     for (size_t id_index = 0; id_index < sizeof bad_sensor_ids; id_index++) {
         gt_msg message = { .type = GT_MSG_DATA, .sensor_id = bad_sensor_ids[id_index],
-                           .counter = 1, .seq = 0, .value = 300 };
+                           .counter = 1, .read_ms = 0, .value = 300 };
         uint8_t wire[GT_MSG_SIZE];
         memset(wire, 0x5A, sizeof wire);
 
@@ -115,7 +115,7 @@ static void test_mse06_bad_sensor_id_rejected(void)
 static void test_mse07_null_args(void)
 {
     gt_msg message = { .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-                       .counter = 1, .seq = 0, .value = 300 };
+                       .counter = 1, .read_ms = 0, .value = 300 };
     uint8_t wire[GT_MSG_SIZE];
 
     CHECK_EQ(gt_msg_encode(NULL, wire), GT_ERR_INVAL);

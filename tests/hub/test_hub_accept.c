@@ -22,12 +22,11 @@
 #define WALL_START_US 1700000000000000ull
 #define MONO_START_MS 5000ull
 
-/* A message as gt_msg_decode would hand it over (seq is always 0 from a
- * sensor). */
+/* A message as gt_msg_decode would hand it over, with read_ms 0. */
 static gt_msg make_msg(uint8_t type, uint8_t sensor_id, uint32_t counter, uint32_t value)
 {
     gt_msg message = { .type = type, .sensor_id = sensor_id, .counter = counter,
-                       .seq = 0, .value = value };
+                       .read_ms = 0, .value = value };
     return message;
 }
 

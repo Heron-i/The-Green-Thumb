@@ -162,7 +162,7 @@ static void take_reading(gt_soil_loop *loop, uint64_t now_ms)
 
     gt_msg message = {
         .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_SOIL,
-        .counter = loop->counter, .seq = 0, .value = raw,
+        .counter = loop->counter, .read_ms = 0, .value = raw,
     };
     unsigned events = 0;
     gt_status sent = gt_ipc_client_send(loop->client, &message, now_ms, &events);

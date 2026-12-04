@@ -23,12 +23,12 @@
 #define RECV_BUF_SIZE (GT_MSG_SIZE + 1)
 
 /* A recv() buffer holding a valid light DATA message from the ipc.h layout
- * (counter 0x04030201, seq 0x08070605, value 0x0C0B0A09), plus one spare
+ * (counter 0x04030201, read_ms 0x08070605, value 0x0C0B0A09), plus one spare
  * byte. Each case passes a different `len` with these same bytes. */
 static const uint8_t VALID_BUF[RECV_BUF_SIZE] = {
     GT_MSG_MAGIC, GT_MSG_VERSION, GT_MSG_DATA, GT_SENSOR_LIGHT,
     0x01, 0x02, 0x03, 0x04,    /* counter, lowest byte first */
-    0x05, 0x06, 0x07, 0x08,    /* seq */
+    0x05, 0x06, 0x07, 0x08,    /* read_ms */
     0x09, 0x0A, 0x0B, 0x0C,    /* value */
     0xEE,                      /* spare byte: only read when len is 17 */
 };
@@ -43,7 +43,7 @@ static void test_ifd01_exact_size_decodes(void)
     CHECK_EQ(decoded.type, GT_MSG_DATA);
     CHECK_EQ(decoded.sensor_id, GT_SENSOR_LIGHT);
     CHECK_EQ(decoded.counter, 0x04030201u);
-    CHECK_EQ(decoded.seq, 0x08070605u);
+    CHECK_EQ(decoded.read_ms, 0x08070605u);
     CHECK_EQ(decoded.value, 0x0C0B0A09u);
 }
 

@@ -108,12 +108,12 @@ static void loopback_cleanup(loopback *fixture)
     rmdir(fixture->dir);
 }
 
-/* A DATA reading from `sensor_id`; seq is 0 because only the hub stamps it. */
+/* A DATA reading from `sensor_id`; read_ms is 0: these tests don't look at the time. */
 static gt_msg reading_from(uint8_t sensor_id, uint32_t counter, uint32_t raw)
 {
     gt_msg message = {
         .type = GT_MSG_DATA, .sensor_id = sensor_id,
-        .counter = counter, .seq = 0, .value = raw,
+        .counter = counter, .read_ms = 0, .value = raw,
     };
     return message;
 }
@@ -149,7 +149,7 @@ static void test_ipl01_listener_gets_one_frame(void)
     CHECK_EQ(received.type, reading.type);
     CHECK_EQ(received.sensor_id, reading.sensor_id);
     CHECK_EQ(received.counter, reading.counter);
-    CHECK_EQ(received.seq, reading.seq);
+    CHECK_EQ(received.read_ms, reading.read_ms);
     CHECK_EQ(received.value, reading.value);
 
     if (conn_fd >= 0) {

@@ -75,7 +75,7 @@ static void check_line(size_t line_index, gt_log_level level, const char *event,
 static gt_msg data_message(uint8_t sensor_id, uint32_t counter, uint32_t value)
 {
     gt_msg message = { .type = GT_MSG_DATA, .sensor_id = sensor_id, .counter = counter,
-                       .seq = 0, .value = value };
+                       .read_ms = 0, .value = value };
     return message;
 }
 

@@ -17,8 +17,7 @@
 #include "soil_loop_harness.h"
 
 /* ---- SLS-01: first tick opens, reads, sends the reading ----
- * The hub gets {DATA, SOIL, counter 0, seq 0, raw}: seq is 0 because only
- * the hub stamps it. */
+ * The hub gets {DATA, SOIL, counter 0, read_ms 0, raw}. */
 static void test_sls01_first_tick_sends_reading(void)
 {
     soil_harness harness;
@@ -34,7 +33,7 @@ static void test_sls01_first_tick_sends_reading(void)
     CHECK_EQ(message.type, GT_MSG_DATA);
     CHECK_EQ(message.sensor_id, GT_SENSOR_SOIL);
     CHECK_EQ(message.counter, 0);
-    CHECK_EQ(message.seq, 0);
+    CHECK_EQ(message.read_ms, 0);
     CHECK_EQ(message.value, 400);
     CHECK_EQ(harness.logs.count, 0);
 

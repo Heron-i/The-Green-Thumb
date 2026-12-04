@@ -130,8 +130,8 @@ static gt_msg sent_message(size_t sent_index)
 
 /* ---- LLP-01: a due tick reads and sends DATA counter 0 ----
  * The first tick is due at start: it reads 300 and the hub gets one DATA
- * message for the light sensor with counter 0, value 300 and seq 0 (the
- * hub stamps seq). The next reading is due one period later. A clean first
+ * message for the light sensor with counter 0, value 300 and read_ms 0.
+ * The next reading is due one period later. A clean first
  * connect and a good read log nothing. */
 static void test_llp01_due_tick_sends_data(void)
 {
@@ -147,7 +147,7 @@ static void test_llp01_due_tick_sends_data(void)
     CHECK_EQ(message.sensor_id, GT_SENSOR_LIGHT);
     CHECK_EQ(message.counter, 0);
     CHECK_EQ(message.value, 300);
-    CHECK_EQ(message.seq, 0);
+    CHECK_EQ(message.read_ms, 0);
     CHECK_EQ(rig.book.count, 0);
 
     stop_rig();

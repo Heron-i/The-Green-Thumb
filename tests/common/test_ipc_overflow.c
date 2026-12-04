@@ -28,12 +28,12 @@ static gt_ipc_client *open_on(fake_sock *fake)
     return gt_ipc_client_open_ops(fake_sock_ops(fake), fake);
 }
 
-/* A light DATA reading; seq is 0 because only the hub stamps it. */
+/* A light DATA reading; read_ms is 0: these tests don't look at the time. */
 static gt_msg light_reading(uint32_t counter, uint32_t raw)
 {
     gt_msg message = {
         .type = GT_MSG_DATA, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = counter, .seq = 0, .value = raw,
+        .counter = counter, .read_ms = 0, .value = raw,
     };
     return message;
 }
@@ -147,7 +147,7 @@ static void test_iov03_drain_order_data_gap_new(void)
     }
     gt_msg gap = {
         .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = GT_IPC_RING_SLOTS + 1, .seq = 0, .value = 2,
+        .counter = GT_IPC_RING_SLOTS + 1, .read_ms = 0, .value = 2,
     };
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS, &gap));
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS + 1, &after));
@@ -190,7 +190,7 @@ static void test_iov04_one_free_slot_same_gap(void)
     CHECK_EQ(fake.n_sent, GT_IPC_RING_SLOTS + 2);
     gt_msg gap = {
         .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = GT_IPC_RING_SLOTS + 1, .seq = 0, .value = 2,
+        .counter = GT_IPC_RING_SLOTS + 1, .read_ms = 0, .value = 2,
     };
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS, &gap));
     CHECK(sent_frame_is(&fake, GT_IPC_RING_SLOTS + 1, &after));
@@ -238,7 +238,7 @@ static void test_iov05_second_overflow_second_gap(void)
     CHECK_EQ(fake.n_sent, second_gap_index + 2);
     gt_msg second_gap = {
         .type = GT_MSG_GAP, .sensor_id = GT_SENSOR_LIGHT,
-        .counter = second_refused, .seq = 0, .value = 3,
+        .counter = second_refused, .read_ms = 0, .value = 3,
     };
     CHECK(sent_frame_is(&fake, second_gap_index, &second_gap));
     CHECK(sent_frame_is(&fake, second_gap_index + 1, &after));
