@@ -348,6 +348,7 @@ Raised 2026-11-30 while reviewing the light-sensor reliability checklist.
     - The hub estimate would have done none of these.
   - **`sensor_restart` is unchanged:** skipped slots not yet reported die with the process, like its ring.
   - **Limit:** a spell is only logged once a reading succeeds, so a sensor still offline when the process stops leaves no GAP for that spell. The counter hasn't moved past those slots either.
+    - **Light fixed (2026-12-04, Lily):** `gt_light_loop_finish` sends the pending GAP at a clean stop (LLP-18/19). The hub is still up then, because the supervisor stops children in reverse start order. A crash still loses them (rule 4). Soil: to go into Lucas's `gt_soil_loop_finish`.
   - **Client fix:** a GAP the full ring refuses now adds its whole count to the overflow GAP (IOV-07).
   - **Tests:** MSL-01–07, LLP-14/15 and SLH-05 are new. LLP-04/06, SLS-03/04, SLN-02 and SLH-03/04 were changed to the new counters, approved by Lily.
   - **Still to do:** an on-Pi check that unplugs the light sensor for about 30 s; expect one GAP of about 30.

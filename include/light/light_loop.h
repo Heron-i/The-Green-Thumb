@@ -99,7 +99,10 @@ gt_status gt_light_loop_tick(gt_light_loop *loop, uint64_t now_ms, uint64_t now_
 /* At stop, before light_stop: log the open jitter window's sample_stats
  * line now, so reads since the last full window are still reported.
  * Nothing is logged for an empty window; the window restarts at now_ms,
- * so a second call logs nothing. NULL is a no-op. */
+ * so a second call logs nothing. Then, if slots were skipped since the
+ * last reading (a stop while offline), send them as one GAP and move the
+ * counter past them, so light_stop counter= still equals DATA + GAP
+ * readings (PF-24). A second call sends nothing. NULL is a no-op. */
 void gt_light_loop_finish(gt_light_loop *loop, uint64_t now_ms);
 
 #endif
