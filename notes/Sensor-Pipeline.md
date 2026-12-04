@@ -706,6 +706,7 @@ _Update at the end of the day, when asked: tick the step table, and add one Log 
 | PF-23 | Reading times: message v2 `read_ms`, the hub stamps receive time − age | ✅ Code (2026-12-04): HAC 18, HEV 4, HEL 15, LLP-13, SLS-05, IOV-06; ☐ on-Pi frozen-hub check |
 | PF-24 | Skipped slots (failed read, offline, not open, overrun) sent as one GAP before the next reading | ✅ Code (2026-12-04): MSL 7, IOV-07, LLP 15, SLS 5, SLN 2, SLH 5; ☐ on-Pi unplug check |
 | L2 | Light jitter in the running process: `src/common/sample_stats.c`, a `sample_stats` line per 10 min window and at stop | ✅ Code (2026-12-04): SSA 5/5, SSW 3/3, SSF 6/6, LLP 17/17 (LLP-16/17 new); ☐ `make asan` / `make memcheck`; ☐ on-Pi check. Soil's copy is Lucas's (SoakTargets.md C2) |
+| L5 | `tools/soak_monitor.sh`: one CSV line per 60 s (time, NTP sync, service state, temperature, throttle flags, free disk, log size and segments; PID, CPU ticks, VmRSS, VmHWM for each of the five processes) | ✅ Code (2026-12-04): WSL checks M1–M2 (37 columns on every line; PIDs match `child_start`; hub `kill -9` → new `hub_pid` only); ☐ on-Pi `-i 10` check under the service |
 
 ### Not done yet
 Since 2026-10-28 every piece on the path light sensor → hub → storage is built and tested in WSL: the IPC client (Steps 10–24), the hub and its hop-2 sender (H1–H9), and the light process (H10). Lucas's soil process is built too (S0–S3). What's left, next item first:
@@ -713,6 +714,7 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
 - **PF-22** (found on the Pi 2026-11-30, Pipeline-Findings.md): the one-listener lock can be dodged by deleting the run directory.
 - **PF-23 and PF-24 on the Pi:** both are fixed in code (2026-12-04). They still need one run each on a fresh build: freeze the hub for 60 s, and unplug the light sensor for 30 s.
 - **Light `sample_stats` on the Pi** (built 2026-12-04): the same fresh build should log one line about every 10 min with p99 well under 10 ms, and one just before `light_stop`. The soil version is Lucas's (SoakTargets.md C2).
+- **`soak_monitor.sh` on the Pi** (built 2026-12-04): about 10 min at `-i 10` under the service. `temp_c`, `throttled` and `service=active` should be filled in, and the CSV should keep growing after the SSH session closes (*Mechanism E → Soak monitor*).
 - **Records from before a restart across midnight** land in the next day's segment (PF-21, Pipeline-Findings.md). PF-06 only fixed storage running through midnight.
 - **Storage:** disk full, the read-only file system, the heartbeat and the on-Pi power pulls are still open. See *Mechanism D: storage* at the end of this file, and its *Not done yet*.
 
@@ -802,14 +804,17 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
   - **On the Pi (SoakTargets O1/O3):**
     - After a reboot with Wi-Fi off, the clock came back seconds behind, from `systemd-timesyncd`'s saved time. `fake-hwclock` isn't installed.
     - The 120 s clock wait ran (`clock_wait_done waited_s=120 synced=0`), and the first segment was `log-20261204.bin`, not 1970.
+  - **`tools/soak_monitor.sh` (SoakTargets L5), in steps M1–M3:** appends one CSV line every 60 s (`-i` changes it; `--once` writes one line). Values are raw: cumulative CPU ticks rather than %, and an empty field for anything it can't read. It runs detached with `setsid nohup` and refuses a CSV inside the log directory. Checked in WSL against a running `supervisor_main`: 37 columns on every line, the five PIDs match `child_start`, and a hub `kill -9` shows as a new `hub_pid` only. The start/stop commands are in *Mechanism E → Soak monitor*. DESIGN.md's CPU row now samples every 60 s instead of 10 s; cumulative ticks make the average exact at any interval.
 
   Surprises:
   - **Why `read_ms` and not the planned "age at send":** the age would only cover a reading's wait in the sensor's ring. The 2026-11-30 frozen-hub readings waited in the kernel socket instead, and only an absolute time on the shared monotonic clock covers that.
   - **Soil and light send the skip GAP at different times:** soil skips slots and reads in the same tick, so its GAP goes out at once. Light sends it on the next reading.
   - **The Wi-Fi link:** the Pi gets internet over Wi-Fi (`wlan0`), not the PC's Ethernet, so SSH stays up with Wi-Fi off.
   - **Line endings:** Python edits on Windows had written CRLF into 16 files. They were converted back to LF; `.gitattributes` keeps `eol=lf`.
+  - **Bash redirect order:** `read x < missing_file 2>/dev/null` still prints the error, because the `<` fails before the `2>` applies. `soak_monitor.sh` checks `-r` first, or wraps the read in `{ ... } 2>/dev/null`. Otherwise every sample in WSL (no thermal zone) would add a line to `monitor.out`.
+  - **Executable bit:** git doesn't mark `tools/soak_monitor.sh` as executable on its own, so commit it with `git add --chmod=+x`.
 
-  Next: O2 across midnight UTC, then the PF-23/PF-24 and `sample_stats` Pi checks on a fresh build; `soak_monitor.sh` (L5).
+  Next: O2 across midnight UTC, then the PF-23/PF-24, `sample_stats` and `soak_monitor.sh` Pi checks on a fresh build.
 
 # Mechanism D: storage
 
@@ -1015,3 +1020,12 @@ Run from the repo directory on the Pi, as the user the service should run as (it
 Hand-run tests with `hub_main`, `storage_main` etc. must not run while the service does: the locks make a second copy exit with "already running" (`/run/plantpi` belongs to the service).
 
 **Decided with E9 (2026-12-02):** `OOMScoreAdjust=-500` for the whole service rather than storage alone (DESIGN.md's wording). Lowering one child's `oom_score_adj` needs root; the service runs as a normal user.
+
+### Soak monitor (SoakTargets L5)
+`tools/soak_monitor.sh [-i SECONDS] [--once] OUT_CSV [LOG_DIR]` appends one CSV line every 60 s for `soak_report.sh` to read. Each line holds the time (UTC, epoch, uptime), `clk_tck`, NTP sync (O4), the service's state, SoC temperature and `get_throttled` flags, free disk space (O5), the log's size, segment count and newest segment, then for each of `sup`, `storage`, `hub`, `light` and `soil` its PID, cumulative utime/stime ticks, VmRSS and VmHWM. Values are raw, with no rates or pass/fail; a value it can't read is left empty. A new PID means the process restarted. CPU % over any span is Δ(utime + stime) / `clk_tck` / Δ`uptime_s`.
+- The CSV must not go in `/var/lib/plantpi` (storage scans that directory; the script refuses). A restarted monitor appends to the same file without writing the header again.
+- Start (detached, so it survives the SSH session closing): `mkdir -p ~/soak` then `setsid nohup ~/The-Green-Thumb/tools/soak_monitor.sh ~/soak/monitor.csv > ~/soak/monitor.out 2>&1 < /dev/null &`
+- Check: `tail -n 3 ~/soak/monitor.csv`. Errors, if any, go to `~/soak/monitor.out`.
+- Stop: `pkill -f soak_monitor.sh`
+- `--once` writes one line and exits; `-i 10` is for short checks. It doesn't restart after a reboot (a reboot mid-soak is already a failure).
+- Checked in WSL 2026-12-04 (M1, M2): 37 columns on every line; against a running `supervisor_main`, the five PIDs match `child_start`, and a hub `kill -9` shows as a new `hub_pid` with the other four unchanged. **☐ On the Pi:** `-i 10` for about 10 min under the service: `temp_c`, `throttled` and `service=active` filled in, and the file still grows after the SSH session closes.
