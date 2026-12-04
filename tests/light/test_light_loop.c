@@ -7,9 +7,10 @@
  * message with a counter the hub can check, flag light_saturated, pump the
  * client and log its events (ipc_disconnect, ipc_reconnect, ipc_overflow),
  * keep the 1000 ms schedule anchored (sample_overrun), and send one GAP for
- * every run of skipped slots just before the next reading (PF-24). Time is
- * passed in, so nothing waits. Run under make test / asan / memcheck.
- * Implements LLP-01 through LLP-15.
+ * every run of skipped slots just before the next reading (PF-24), and log
+ * one sample_stats jitter line per 10 min window, plus the partial window
+ * at stop (L2). Time is passed in, so nothing waits. Run under make test /
+ * asan / memcheck. Implements LLP-01 through LLP-17.
  *
  * What these tests cannot prove: 1 Hz on a real clock and real jitter
  * (the main sleeps; that is checked on the Pi), or a real BH1750 and hub
@@ -120,6 +121,13 @@ static void push_reading(uint32_t raw)
     fake_i2c_push_read(&rig.bus, data, sizeof data);
 }
 
+/* A tick's time in µs, for the tick's now_us argument: exactly on the ms,
+ * so the read is 0 µs late unless a test adds lateness on purpose. */
+static uint64_t ms_to_us(uint64_t now_ms)
+{
+    return now_ms * 1000u;
+}
+
 /* Decode the sent_index-th message the hub got. */
 static gt_msg sent_message(size_t sent_index)
 {
@@ -140,7 +148,7 @@ static void test_llp01_due_tick_sends_data(void)
     push_reading(300);
 
     uint64_t next_due = 0;
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, &next_due), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), &next_due), GT_OK);
     CHECK_EQ(next_due, GT_LIGHT_PERIOD_MS);
     CHECK_EQ(rig.hub.n_sent, 1);
     gt_msg message = sent_message(0);
@@ -165,7 +173,7 @@ static void test_llp02_counter_counts_up(void)
     /* Invariant: ticks 0..reading_index-1 each read and sent one message. */
     for (size_t reading_index = 0; reading_index < 3; reading_index++) {
         push_reading(values[reading_index]);
-        CHECK_EQ(gt_light_loop_tick(&rig.loop, reading_index * GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, reading_index * GT_LIGHT_PERIOD_MS, ms_to_us(reading_index * GT_LIGHT_PERIOD_MS), NULL), GT_OK);
     }
 
     CHECK_EQ(rig.hub.n_sent, 3);
@@ -191,12 +199,12 @@ static void test_llp03_not_due_still_pumps(void)
     start_rig(0);
     rig.hub.fail_connects = 1;
     push_reading(300);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 0);
     int reads_before = rig.bus.read_calls;
 
     uint64_t next_due = 0;
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 500, &next_due), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 500, ms_to_us(500), &next_due), GT_OK);
     CHECK_EQ(rig.bus.read_calls, reads_before);
     CHECK_EQ(rig.hub.n_sent, 1);
     CHECK_EQ(sent_message(0).value, 300);
@@ -215,7 +223,7 @@ static void test_llp03_not_due_still_pumps(void)
 static void test_llp04_failed_read_logs_error(void)
 {
     start_rig(0);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
     CHECK_EQ(rig.bus.read_calls, 1 + GT_LIGHT_RETRIES);
     CHECK_EQ(rig.book.count, 1);
     CHECK_EQ(logged(&rig.book, GT_LOG_WARN, GT_HEALTH_I2C_READ_ERROR), 1);
@@ -223,7 +231,7 @@ static void test_llp04_failed_read_logs_error(void)
     CHECK_EQ(rig.loop.counter, 0);
 
     push_reading(300);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_PERIOD_MS, ms_to_us(GT_LIGHT_PERIOD_MS), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 2);
     gt_msg gap = sent_message(0);
     CHECK_EQ(gap.type, GT_MSG_GAP);
@@ -246,7 +254,7 @@ static uint64_t go_offline(void)
     /* Invariant: ticks 0..fail_index-1 each failed one read and logged it. */
     for (int fail_index = 0; fail_index < GT_HEALTH_OFFLINE_AFTER; fail_index++) {
         now_ms = (uint64_t)fail_index * GT_LIGHT_PERIOD_MS;
-        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, NULL), GT_OK);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms), NULL), GT_OK);
     }
     return now_ms + GT_HEALTH_RETRY_MS;
 }
@@ -258,7 +266,7 @@ static void tick_until(uint64_t probe_at_ms)
     /* Invariant: every period before now_ms has been ticked. */
     for (uint64_t now_ms = probe_at_ms - GT_HEALTH_RETRY_MS + GT_LIGHT_PERIOD_MS;
          now_ms < probe_at_ms; now_ms += GT_LIGHT_PERIOD_MS) {
-        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, NULL), GT_OK);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms), NULL), GT_OK);
     }
 }
 
@@ -280,7 +288,7 @@ static void test_llp05_tenth_failure_goes_offline(void)
     tick_until(probe_at_ms);
     CHECK_EQ(rig.bus.read_calls, reads_when_offline);
 
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, ms_to_us(probe_at_ms), NULL), GT_OK);
     CHECK(rig.bus.read_calls > reads_when_offline);
     CHECK_EQ(logged(&rig.book, GT_LOG_WARN, GT_HEALTH_I2C_READ_ERROR), GT_HEALTH_OFFLINE_AFTER + 1);
     CHECK_EQ(logged(&rig.book, GT_LOG_WARN, "sensor_offline"), 1);
@@ -306,7 +314,7 @@ static void test_llp06_probe_reinits_then_online(void)
     push_reading(0);     /* the stale probe read */
     push_reading(500);   /* the fresh read after reinit */
 
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, ms_to_us(probe_at_ms), NULL), GT_OK);
     CHECK_EQ(rig.bus.write_calls, 3 + 3);
     CHECK_EQ(rig.loop.health.state, GT_HEALTH_ONLINE);
     CHECK_EQ(rig.hub.n_sent, 2);
@@ -339,7 +347,7 @@ static void test_llp07_failed_reinit_stays_offline(void)
     rig.bus.fail_write_at = rig.bus.write_calls + 1;   /* reinit's POWER_ON */
     int reads_before = rig.bus.read_calls;
 
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, ms_to_us(probe_at_ms), NULL), GT_OK);
     CHECK_EQ(rig.bus.read_calls, reads_before + 1);
     CHECK_EQ(rig.loop.health.state, GT_HEALTH_OFFLINE);
     CHECK_EQ(rig.loop.health.next_probe_ms, probe_at_ms + GT_HEALTH_RETRY_MS);
@@ -360,7 +368,7 @@ static void test_llp08_saturated_sent_and_logged(void)
 {
     start_rig(0);
     push_reading(0xFFFF);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 1);
     CHECK_EQ(sent_message(0).value, 0xFFFF);
     CHECK_EQ(sent_message(0).counter, 0);
@@ -368,7 +376,7 @@ static void test_llp08_saturated_sent_and_logged(void)
     CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "light_saturated"), 1);
 
     push_reading(300);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_PERIOD_MS, ms_to_us(GT_LIGHT_PERIOD_MS), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 2);
     CHECK_EQ(rig.book.count, 1);
 
@@ -386,11 +394,11 @@ static void test_llp09_overrun_keeps_anchor(void)
     start_rig(0);
     push_reading(100);
     push_reading(200);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
     int reads_before = rig.bus.read_calls;
 
     uint64_t next_due = 0;
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 3500, &next_due), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 3500, ms_to_us(3500), &next_due), GT_OK);
     CHECK_EQ(rig.bus.read_calls, reads_before + 1);
     CHECK_EQ(rig.hub.n_sent, 2);
     CHECK_EQ(next_due, 4 * GT_LIGHT_PERIOD_MS);
@@ -417,7 +425,7 @@ static void test_llp10_hub_down_logs_ipc_events(void)
     /* Invariant: ticks 0..tick_index-1 each read one value and handed it to the client. */
     for (size_t tick_index = 0; tick_index < 3; tick_index++) {
         push_reading(values[tick_index]);
-        CHECK_EQ(gt_light_loop_tick(&rig.loop, tick_index * GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, tick_index * GT_LIGHT_PERIOD_MS, ms_to_us(tick_index * GT_LIGHT_PERIOD_MS), NULL), GT_OK);
     }
 
     CHECK_EQ(logged(&rig.book, GT_LOG_WARN, "ipc_disconnect"), 1);
@@ -451,7 +459,7 @@ static void test_llp11_full_ring_logs_overflow(void)
     for (size_t reading_index = 0; reading_index < readings_while_down; reading_index++) {
         now_ms = reading_index * GT_LIGHT_PERIOD_MS;
         push_reading((uint32_t)reading_index);
-        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, NULL), GT_OK);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms), NULL), GT_OK);
     }
     CHECK_EQ(logged(&rig.book, GT_LOG_WARN, "ipc_overflow"), 1);
     const char *fields = logged_fields(&rig.book, "ipc_overflow");
@@ -461,7 +469,7 @@ static void test_llp11_full_ring_logs_overflow(void)
 
     rig.hub.fail_connects = 0;
     push_reading(500);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms + GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms + GT_LIGHT_PERIOD_MS, ms_to_us(now_ms + GT_LIGHT_PERIOD_MS), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, GT_IPC_RING_SLOTS + 2);
     CHECK_EQ(sent_message(GT_IPC_RING_SLOTS - 1).counter, GT_IPC_RING_SLOTS - 1);
     gt_msg gap = sent_message(GT_IPC_RING_SLOTS);
@@ -509,7 +517,7 @@ static void test_llp12_null_args_rejected(void)
     check_init_rejects(&missing);
 
     uint64_t next_due = 0xDEADBEEFu;
-    CHECK_EQ(gt_light_loop_tick(NULL, 0, &next_due), GT_ERR_INVAL);
+    CHECK_EQ(gt_light_loop_tick(NULL, 0, ms_to_us(0), &next_due), GT_ERR_INVAL);
     CHECK_EQ(next_due, 0xDEADBEEFu);
 
     stop_rig();
@@ -525,8 +533,8 @@ static void test_llp13_data_carries_read_ms(void)
     start_rig(5000);
     push_reading(300);
     push_reading(310);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000, NULL), GT_OK);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000 + GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000, ms_to_us(5000), NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 5000 + GT_LIGHT_PERIOD_MS, ms_to_us(5000 + GT_LIGHT_PERIOD_MS), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 2);
     CHECK_EQ(sent_message(0).read_ms, 5000);
     CHECK_EQ(sent_message(1).read_ms, 5000 + GT_LIGHT_PERIOD_MS);
@@ -535,7 +543,7 @@ static void test_llp13_data_carries_read_ms(void)
     const uint64_t past_wrap_ms = (1ull << 32) + 7u;
     start_rig(past_wrap_ms);
     push_reading(320);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, past_wrap_ms, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, past_wrap_ms, ms_to_us(past_wrap_ms), NULL), GT_OK);
     CHECK_EQ(sent_message(0).read_ms, 7);
     stop_rig();
 }
@@ -552,12 +560,12 @@ static void test_llp14_overrun_sends_gap(void)
     push_reading(100);
     push_reading(200);
     push_reading(300);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 3500, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 3500, ms_to_us(3500), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 2);
     CHECK_EQ(sent_message(1).counter, 1);
 
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 4 * GT_LIGHT_PERIOD_MS, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 4 * GT_LIGHT_PERIOD_MS, ms_to_us(4 * GT_LIGHT_PERIOD_MS), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 4);
     gt_msg gap = sent_message(2);
     CHECK_EQ(gap.type, GT_MSG_GAP);
@@ -582,10 +590,10 @@ static void test_llp15_offline_spell_one_gap(void)
 {
     start_rig(0);
     push_reading(50);
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, 0, ms_to_us(0), NULL), GT_OK);
     /* Invariant: ticks 1..fail_index-1 each failed one read. */
     for (int fail_index = 1; fail_index <= GT_HEALTH_OFFLINE_AFTER; fail_index++) {
-        CHECK_EQ(gt_light_loop_tick(&rig.loop, (uint64_t)fail_index * GT_LIGHT_PERIOD_MS, NULL),
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, (uint64_t)fail_index * GT_LIGHT_PERIOD_MS, ms_to_us((uint64_t)fail_index * GT_LIGHT_PERIOD_MS), NULL),
                  GT_OK);
     }
     const uint64_t probe_at_ms = GT_HEALTH_OFFLINE_AFTER * GT_LIGHT_PERIOD_MS + GT_HEALTH_RETRY_MS;
@@ -594,7 +602,7 @@ static void test_llp15_offline_spell_one_gap(void)
 
     push_reading(0);     /* the stale probe read */
     push_reading(600);   /* the fresh read after reinit */
-    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, NULL), GT_OK);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, ms_to_us(probe_at_ms), NULL), GT_OK);
     CHECK_EQ(rig.hub.n_sent, 3);
     gt_msg gap = sent_message(1);
     CHECK_EQ(gap.type, GT_MSG_GAP);
@@ -604,6 +612,74 @@ static void test_llp15_offline_spell_one_gap(void)
     CHECK_EQ(sent_message(2).counter, 15);
     CHECK_EQ(sent_message(2).value, 600);
     CHECK_EQ(rig.loop.counter, 16);
+
+    stop_rig();
+}
+
+/* Script exactly one more good reading of `raw`, rewinding the fake's read
+ * script first: it holds only 128 readings, and LLP-16 needs 601. */
+static void push_only_reading(uint32_t raw)
+{
+    rig.bus.n_read_data = 0;
+    rig.bus.read_pos = 0;
+    push_reading(raw);
+}
+
+/* ---- LLP-16: one sample_stats line per 10 min window ----
+ * 600 reads at 0..599000 ms, each 110 µs late except the one at 300000 ms,
+ * 4000 µs late. No line while the window is open; the tick at 600000 ms
+ * (the window's end) logs exactly one, covering those 600 reads: p99 by
+ * nearest rank is the 594th smallest, still 110, and max_us is 4000. That
+ * tick's own read starts the next window. */
+static void test_llp16_sample_stats_per_window(void)
+{
+    start_rig(0);
+    const int reads_per_window = GT_LIGHT_STATS_WINDOW_MS / GT_LIGHT_PERIOD_MS;
+    /* Invariant: ticks 0..tick_index-1 each read once, and no line was logged. */
+    for (int tick_index = 0; tick_index < reads_per_window; tick_index++) {
+        uint64_t now_ms = (uint64_t)tick_index * GT_LIGHT_PERIOD_MS;
+        uint64_t lateness_us = tick_index == 300 ? 4000 : 110;
+        push_only_reading(100);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms) + lateness_us, NULL), GT_OK);
+    }
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sample_stats"), 0);
+
+    push_only_reading(100);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_STATS_WINDOW_MS,
+                                ms_to_us(GT_LIGHT_STATS_WINDOW_MS) + 110, NULL), GT_OK);
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sample_stats"), 1);
+    const char *fields = logged_fields(&rig.book, "sample_stats");
+    CHECK(fields != NULL && strcmp(fields, "samples=600 p50_us=110 p99_us=110 max_us=4000") == 0);
+    CHECK_EQ(rig.loop.jitter.count, 1);
+    CHECK_EQ(rig.loop.jitter.window_start_ms, GT_LIGHT_STATS_WINDOW_MS);
+
+    stop_rig();
+}
+
+/* ---- LLP-17: finish logs the partial window, once ----
+ * A stop 3 reads into a window (95, 110 and 300 µs late) still reports
+ * them: finish logs one sample_stats line for those 3. A second finish
+ * has an empty window and logs nothing, and a NULL loop is a no-op. */
+static void test_llp17_finish_logs_partial_window(void)
+{
+    start_rig(0);
+    const uint64_t lateness_us[3] = { 95, 110, 300 };
+    /* Invariant: ticks 0..tick_index-1 each read once. */
+    for (size_t tick_index = 0; tick_index < 3; tick_index++) {
+        uint64_t now_ms = tick_index * GT_LIGHT_PERIOD_MS;
+        push_reading(100);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms) + lateness_us[tick_index],
+                                    NULL), GT_OK);
+    }
+
+    gt_light_loop_finish(&rig.loop, 2500);
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sample_stats"), 1);
+    const char *fields = logged_fields(&rig.book, "sample_stats");
+    CHECK(fields != NULL && strcmp(fields, "samples=3 p50_us=110 p99_us=300 max_us=300") == 0);
+
+    gt_light_loop_finish(&rig.loop, 2600);
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "sample_stats"), 1);
+    gt_light_loop_finish(NULL, 2600);
 
     stop_rig();
 }
@@ -624,6 +700,8 @@ static const test_case_t tests[] = {
     {"LLP-13", "each DATA carries the tick's time as read_ms", test_llp13_data_carries_read_ms},
     {"LLP-14", "an overrun's skipped slots go out as one GAP", test_llp14_overrun_sends_gap},
     {"LLP-15", "an offline spell after data gives one GAP", test_llp15_offline_spell_one_gap},
+    {"LLP-16", "one sample_stats line per 10 min window", test_llp16_sample_stats_per_window},
+    {"LLP-17", "finish logs the partial window, once", test_llp17_finish_logs_partial_window},
 };
 
 int main(void)

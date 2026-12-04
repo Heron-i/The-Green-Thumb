@@ -60,6 +60,14 @@ static uint64_t mono_now_ms(void)
     return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
 }
 
+/* Monotonic time in µs, for the loop's jitter window. */
+static uint64_t mono_now_us(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
+}
+
 /* The log callback: one gt_log_format line on stderr, component "light". */
 static void write_log(void *log_ctx, gt_log_level level, const char *event, const char *fields)
 {
@@ -189,9 +197,11 @@ static uint32_t run_loop(gt_light_sensor *sensor, gt_ipc_client *client)
     uint64_t next_due_ms = 0;
     /* Invariant: every due time before next_due_ms has been ticked or skipped. */
     while (!stop_requested) {
-        gt_light_loop_tick(&loop, mono_now_ms(), &next_due_ms);
+        uint64_t now_us = mono_now_us();   /* one clock read: ms and µs agree */
+        gt_light_loop_tick(&loop, now_us / 1000u, now_us, &next_due_ms);
         sleep_until_beating(next_due_ms);
     }
+    gt_light_loop_finish(&loop, mono_now_ms());   /* partial jitter window, before light_stop */
     return loop.counter;
 }
 

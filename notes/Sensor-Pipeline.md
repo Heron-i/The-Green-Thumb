@@ -57,7 +57,8 @@ flowchart LR
 
 | Caller | Callee | Passes | Returns |
 |---|---|---|---|
-| `light_sensor_main` | `gt_light_loop_tick` | `now_ms` | `gt_status` + the next due time to sleep until |
+| `light_sensor_main` | `gt_light_loop_tick` | `now_ms` + `now_us` (one clock read; `now_us` feeds the jitter window) | `gt_status` + the next due time to sleep until |
+| light loop | `gt_sample_stats_add`, then `gt_sample_stats_take_line` once the 10 min window ends (and from `gt_light_loop_finish` at stop) | each read's lateness in µs | the `sample_stats` fields, logged through `gt_log_format` |
 | light loop | `gt_light_read` (`gt_light_reinit` first on a good offline probe) | — | `gt_status` + raw count |
 | light loop | `gt_health_record` | that status + `now_ms` | OFFLINE / ONLINE event |
 | light loop | `gt_ipc_client_send` / `_pump` | `gt_msg{DATA, LIGHT, counter, seq=0, raw}` + `now_ms` | `gt_status` + event flags |
@@ -704,14 +705,15 @@ _Update at the end of the day, when asked: tick the step table, and add one Log 
 | — | Hop-2 (hub→storage) format | ✅ Decided 2026-10-23: the 24 B record (see Decisions) |
 | PF-23 | Reading times: message v2 `read_ms`, the hub stamps receive time − age | ✅ Code (2026-12-04): HAC 18, HEV 4, HEL 15, LLP-13, SLS-05, IOV-06; ☐ on-Pi frozen-hub check |
 | PF-24 | Skipped slots (failed read, offline, not open, overrun) sent as one GAP before the next reading | ✅ Code (2026-12-04): MSL 7, IOV-07, LLP 15, SLS 5, SLN 2, SLH 5; ☐ on-Pi unplug check |
+| L2 | Light jitter in the running process: `src/common/sample_stats.c`, a `sample_stats` line per 10 min window and at stop | ✅ Code (2026-12-04): SSA 5/5, SSW 3/3, SSF 6/6, LLP 17/17 (LLP-16/17 new); ☐ `make asan` / `make memcheck`; ☐ on-Pi check. Soil's copy is Lucas's (SoakTargets.md C2) |
 
 ### Not done yet
 Since 2026-10-28 every piece on the path light sensor → hub → storage is built and tested in WSL: the IPC client (Steps 10–24), the hub and its hop-2 sender (H1–H9), and the light process (H10). Lucas's soil process is built too (S0–S3). What's left, next item first:
 - **On-Pi IPC ladder rung 5** (postponed 2026-11-30): the soil process joins the light process on one hub, with unplug/replug and `log_verify --sent`. It needs the soil sensor in a real plant. `light_probe` and rungs 3, 4 and 6 passed on 2026-11-30 (see the table above).
 - **PF-22** (found on the Pi 2026-11-30, Pipeline-Findings.md): the one-listener lock can be dodged by deleting the run directory.
 - **PF-23 and PF-24 on the Pi:** both are fixed in code (2026-12-04). They still need one run each on a fresh build: freeze the hub for 60 s, and unplug the light sensor for 30 s.
+- **Light `sample_stats` on the Pi** (built 2026-12-04): the same fresh build should log one line about every 10 min with p99 well under 10 ms, and one just before `light_stop`. The soil version is Lucas's (SoakTargets.md C2).
 - **Records from before a restart across midnight** land in the next day's segment (PF-21, Pipeline-Findings.md). PF-06 only fixed storage running through midnight.
-- **Heartbeats to `sup.sock`:** every `*_main.c` marks where it goes; it waits on Mechanism E (the supervisor, Lily; see *Mechanism E: supervisor*).
 - **Storage:** disk full, the read-only file system, the heartbeat and the on-Pi power pulls are still open. See *Mechanism D: storage* at the end of this file, and its *Not done yet*.
 
 ### Log
@@ -796,6 +798,7 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
   - **Tests:** `make test`, `make asan` and `make memcheck` pass on all 97 binaries.
     - The new cases are HAC-14–18, HEL-15, LLP-13–15, SLS-05, SLH-05, IOV-06/07 and MSL-01–07.
     - Approved changes to existing expected counters: LLP-04/06, SLS-03/04, SLN-02, SLH-03/04. HEV-03's unknown-bit probe moved to 0x100.
+  - **Light jitter (SoakTargets L2), test first:** a new shared module `src/common/sample_stats.c` keeps one window of read lateness in µs (a fixed 600-sample array; extra samples still count in `samples=` and `max_us`). The light loop logs `sample_stats samples=N p50_us= p99_us= max_us=` every 10 min, and `gt_light_loop_finish` logs the partial window just before `light_stop`. `gt_light_loop_tick` gained a `now_us` argument (the main reads the clock once); the 28 existing LLP calls got `ms_to_us(<same ms>)`, with their values unchanged. New cases SSA-01–05, SSW-01–03, SSF-01–06 and LLP-16/17, all passing in WSL; `make asan` / `make memcheck` not yet run on them. The soil copy went to Lucas in SoakTargets.md C2.
   - **On the Pi (SoakTargets O1/O3):**
     - After a reboot with Wi-Fi off, the clock came back seconds behind, from `systemd-timesyncd`'s saved time. `fake-hwclock` isn't installed.
     - The 120 s clock wait ran (`clock_wait_done waited_s=120 synced=0`), and the first segment was `log-20261204.bin`, not 1970.
@@ -806,7 +809,7 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
   - **The Wi-Fi link:** the Pi gets internet over Wi-Fi (`wlan0`), not the PC's Ethernet, so SSH stays up with Wi-Fi off.
   - **Line endings:** Python edits on Windows had written CRLF into 16 files. They were converted back to LF; `.gitattributes` keeps `eol=lf`.
 
-  Next: O2 across midnight UTC, then the PF-23/PF-24 Pi checks on a fresh build.
+  Next: O2 across midnight UTC, then the PF-23/PF-24 and `sample_stats` Pi checks on a fresh build; `soak_monitor.sh` (L5).
 
 # Mechanism D: storage
 
