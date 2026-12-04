@@ -12,6 +12,13 @@ Run `make` from WSL:
 - Sanitiziers: `make asan` Valgrind: `make memcheck`
 - A change is DONE only when all three pass. Always run them; show output.
 - `make light_probe`: on-Pi BH1750 bring-up tool; needs real I2C, so `make test` doesn't run it without established connection.
+- **Running the system on the Pi (systemd service, from `~/The-Green-Thumb`):**
+  - Build: `make supervisor` (supervisor plus its four children); `make log_verify` for the verifier.
+  - Install or reinstall the unit: `tools/install-service.sh` (`--check` only checks). Rerun it after any change to `tools/green-thumb.service`: systemd reads its own copy in `/etc/systemd/system/`, not the repo's. Never hand-type the old `sed | sudo tee` line.
+  - Start / stop: `sudo systemctl start green-thumb` / `sudo systemctl stop green-thumb` (an ordered stop needs `KillMode=mixed`). `enable` / `disable` set whether it starts at boot.
+  - Logs: `sudo journalctl -u green-thumb --no-pager -n 40` (always `--no-pager`, or the output opens in a pager; press `q` to leave one).
+  - After a stop: `./build/log_verify --sent 0..B /var/lib/plantpi`, with B the `last_seq` from the last `hub_stop` line (0 as the start assumes the run began with an empty `/var/lib/plantpi`; move old logs aside first).
+  - Commands given for the Pi contain no `$`: they get lost on the way to the Pi terminal, so write paths out in full.
 - Library `.c` files compile once into `build/obj/` (sanitizer builds: `build/asan/obj/`); tests and programs link those objects. `make -j` is safe for parallel builds; on the `/mnt/c` checkout `make -j4 test` builds far faster than serial.
 
 ## Layout

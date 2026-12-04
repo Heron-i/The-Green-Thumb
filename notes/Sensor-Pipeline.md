@@ -979,13 +979,13 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 | E7 | Beats wired into `hub_main`, `light_sensor_main`, `soil_sensor_main`, `storage_main` (rx thread + clock wait); poll / sleep ≤ 1 s | existing tests stay green |
 | E8 | `src/supervisor/supervisor_main.c` + `make supervisor`; event → log line wording in `src/supervisor/supervisor_log.c`. WSL end-to-end run (kill -9 hub, kill -STOP storage, SIGTERM shutdown) passed 2026-12-02 | `test_sup_log.c` (SLG) |
 | E9 | `tools/green-thumb.service` (`Type=notify`, `Restart=always`, `WatchdogSec=10`, `TimeoutStopSec=30`, `OOMScoreAdjust=-500`); READY / WATCHDOG / STOPPING to systemd from `supervisor_main` via `src/supervisor/sd_notify.c` (no libsystemd). WSL check with a stand-in NOTIFY_SOCKET passed 2026-12-02 | `test_sd_notify.c` (SNF) |
-| E10 | On the Pi: a supervised run of all four children, one `kill -9` and one `SIGSTOP`; then C4 | — |
+| E10 | On the Pi: a supervised run of all four children, one `kill -9` and one `SIGSTOP`; then C4. ✅ 2026-12-03: start order storage → hub → light → soil; hub `kill -9` → `cause=external`, restart 1.0 s later, seq resumed at 213; storage `SIGSTOP` → `heartbeat_timeout` → restart, `recovery_gap` covering 311–328 (18 readings uncommitted at the kill); `log_verify --sent 0..779` PASS, `lost=0`, over 2 segments. Found and fixed: `KillMode=mixed` (the default `control-group` SIGTERMed every child at once, skipping the ordered stop); `soil_stop` now logs `counter=` (SLN) | — |
 
 ### Install on the Pi (step E9)
-Run from the repo directory on the Pi, as the user the service should run as (it must be in group `i2c`; `light_probe` working shows it is). `@REPO@` and `@USER@` in the unit are filled from `$PWD` and `$USER`.
+Run from the repo directory on the Pi, as the user the service should run as (it must be in group `i2c`; `light_probe` working shows it is).
 1. Build: `make supervisor`
-2. Install the unit: `sed "s#@REPO@#$PWD#g; s#@USER@#$USER#g" tools/green-thumb.service | sudo tee /etc/systemd/system/green-thumb.service`
-3. Load and start it, and start it at every boot: `sudo systemctl daemon-reload && sudo systemctl enable --now green-thumb`
+2. Install the unit: `tools/install-service.sh`. It fills `@REPO@` and `@USER@` itself, checks the unit (no placeholder left, `supervisor_main` built, `KillMode=mixed`, user in group `i2c`) before touching `/etc/systemd/system`, then runs `daemon-reload` and prints the `User` and `KillMode` systemd now uses. It never starts the service. `--check` runs the checks only. Rerun it after any change to `tools/green-thumb.service`: systemd reads its own copy, not the repo's (added 2026-12-03, after the hand-typed `sed | tee` line lost its `$` signs and once emptied the installed unit).
+3. Start it, and start it at every boot: `sudo systemctl enable --now green-thumb`
 4. Check it: `systemctl status green-thumb` (should say `active (running)` once READY=1 arrives) and `journalctl -u green-thumb -f` (every process's log lines; Ctrl-C to leave)
 5. Stop it (ordered shutdown, storage last): `sudo systemctl stop green-thumb`. `sudo systemctl disable green-thumb` stops it starting at boot.
 

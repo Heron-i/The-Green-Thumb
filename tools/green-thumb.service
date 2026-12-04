@@ -5,10 +5,10 @@
 # and the light and soil sensors. This file makes the whole system survive
 # an SSH session closing, a supervisor crash or hang, and a reboot.
 #
-# @REPO@ and @USER@ are placeholders, filled in when it is installed (see
-# Sensor-Pipeline.md, "Mechanism E: supervisor", Install on the Pi):
-#   sed "s#@REPO@#$PWD#g; s#@USER@#$USER#g" tools/green-thumb.service \
-#       | sudo tee /etc/systemd/system/green-thumb.service
+# @REPO@ and @USER@ are placeholders, filled in when it is installed. Install
+# (or reinstall after editing this file) from the repo on the Pi with:
+#   tools/install-service.sh
+# (see Sensor-Pipeline.md, "Mechanism E: supervisor", Install on the Pi).
 
 [Unit]
 Description=Green Thumb plant monitor (supervisor, storage, hub, sensors)

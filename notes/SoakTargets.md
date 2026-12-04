@@ -20,7 +20,7 @@ The path from where Green Thumb stands on 2026-11-30 to **48 successful hours of
   - Rung 6 in effect (rungs 3–4 ran on the real hub and storage).
   - fsync on the Pi's SD card: 2.9–5.4 ms per commit.
 - **Soil:** driver, loop and process built (S0–S3); `soil_probe` PASS on the Pi (2026-10-28). Rung 5 not run (needs the plant).
-- **Supervisor (Mechanism E):** not built; `include/supervisor/supervisor.h` is a stub, and every `*_main.c` marks where its heartbeat goes. **Update 2026-12-02:** built and run end to end in WSL (steps E0–E9, see L1); the on-Pi run (E10) is set for 2026-12-03.
+- **Supervisor (Mechanism E):** not built; `include/supervisor/supervisor.h` is a stub, and every `*_main.c` marks where its heartbeat goes. **Update 2026-12-02:** built and run end to end in WSL (steps E0–E9, see L1); the on-Pi run (E10) is set for 2026-12-03. **Update 2026-12-03:** E10 passed on the Pi under systemd; L1 is complete.
 - **Not yet:** the longest continuous run is 10 min. No real hardware failure (I2C fault, unplug, storage kill) has been caused on the Pi yet.
 
 ## Soak targets
@@ -63,9 +63,9 @@ Progress (Lily; design and decisions in Sensor-Pipeline.md, "Mechanism E: superv
 | E7 | Beats from all four processes: loop hooks (HRX-07, SSV-08, FTK-13), stall from the flush thread; each main smoke-tested in WSL | ✅ 2026-12-02 |
 | E8 | `supervisor_main` (`make supervisor`) and log wording (SLG); WSL end-to-end run: start order, `kill -9` hub → restart, `kill -STOP` storage → `heartbeat_timeout` → restart, SIGTERM → ordered shutdown, `storage_stop clean=1` | ✅ 2026-12-02 |
 | E9 | systemd unit `tools/green-thumb.service` and READY / WATCHDOG / STOPPING (SNF); checked in WSL with a stand-in NOTIFY_SOCKET | ✅ 2026-12-02 (the unit itself is proven only on the Pi) |
-| E10 | **On the Pi:** install the service (Sensor-Pipeline.md, *Install on the Pi*), watch the four `child_start`s, `kill -9` the hub, `kill -STOP` storage, `systemctl stop`, then `log_verify --sent A..B` | ☐ **planned 2026-12-03** |
+| E10 | **On the Pi:** install the service (Sensor-Pipeline.md, *Install on the Pi*), watch the four `child_start`s, `kill -9` the hub, `kill -STOP` storage, `systemctl stop`, then `log_verify --sent A..B` | ✅ 2026-12-03: start order, hub restart 1.0 s, storage `heartbeat_timeout` → restart (GAP of 18), `log_verify --sent 0..779` PASS `lost=0`. Fixed on the way: `KillMode=mixed` (ordered stop), `soil_stop counter=`, `tools/install-service.sh` |
 
-`make asan` / `make memcheck` over E7–E9: ✅ clean 2026-12-03 (95/95 binaries, 0 Valgrind errors; one SRP child keeps glibc's 4 KB stdout buffer as "still reachable", harmless). Still open for L1: E10. After E10, Lucas's C4 fault-isolation tests can start.
+`make asan` / `make memcheck` over E7–E9: ✅ clean 2026-12-03 (95/95 binaries, 0 Valgrind errors; one SRP child keeps glibc's 4 KB stdout buffer as "still reachable", harmless). **L1 complete (2026-12-03).** Lucas's C4 fault-isolation tests can start.
 
 ### L2. Light-sensor reliability on the Pi
 | Step | Closes |
@@ -184,8 +184,8 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 |---|---|---|
 | Soil readings reach storage on the Pi (rung 5) | ☐ | The plant; C2 |
 | Soil unplug / replug handled | ◐ (SLH tests in WSL) | On the Pi, with the plant |
-| Supervisor starts, watches and restarts every process | ◐ (built and tested in WSL, E0–E9; end-to-end run with real processes 2026-12-02) | E10 on the Pi (2026-12-03); C4 (fault-isolation tests) |
-| Heartbeats from every process | ◐ (all four send them, seen in WSL smoke runs) | E10 on the Pi (2026-12-03) |
+| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop) | C4 (fault-isolation tests) |
+| Heartbeats from every process | ✅ (all four beat on the Pi under the supervisor, 2026-12-03; storage's stopped beats caught as `heartbeat_timeout`) | — |
 
 **Paths that still lose readings without a GAP:**
 1. A sensor read failure or offline spell: log lines only. **Being fixed (PF-24).**
