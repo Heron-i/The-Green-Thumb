@@ -35,6 +35,26 @@
  * 1) on every call with non-NULL args. */
 gt_status gt_listen_lock(const char *sock_path, int *lock_fd_out, int *already_running_out);
 
+/* Take the lock that guards a data directory: the same fcntl write lock,
+ * on "<dir_path>/.lock", without waiting (PF-22). A lock belongs to a
+ * file, not a path name, so a lock in the run directory is lost if that
+ * directory is deleted and made again. Storage therefore also takes this
+ * one, inside the log directory it writes: the lock lives with the data it
+ * protects, and two storages can never append to one segment. dir_path
+ * must already exist.
+ *   GT_OK        *lock_fd_out holds the lock: keep it open for the whole
+ *                run and close it last
+ *   GT_ERR_IO    *already_running_out is 1 if another process holds the
+ *                lock, or 0 if the lock file could not be opened (no such
+ *                directory, no permission)
+ *   GT_ERR_INVAL NULL args, or an empty dir_path or one too long (over
+ *                GT_DIR_LOCK_PATH_MAX characters)
+ * *lock_fd_out is untouched on failure; *already_running_out is set (0 or
+ * 1) on every call with non-NULL args. The one-process trap above applies
+ * here too: take it exactly once. */
+#define GT_DIR_LOCK_PATH_MAX 200
+gt_status gt_dir_lock(const char *dir_path, int *lock_fd_out, int *already_running_out);
+
 /* Call only while holding gt_listen_lock for sock_path: the lock proves no
  * other listener is alive, so a socket file already at sock_path is a
  * leftover from one that died, and is removed. Then make an AF_UNIX
