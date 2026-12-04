@@ -48,6 +48,9 @@ static void hub_event_fields(unsigned flag, const gt_hub_result *result, const g
     } else if (flag == GT_HUB_EV_DUPLICATE || flag == GT_HUB_EV_SEQ_GAP) {
         snprintf(fields->text, text_size, "sensor=%s expected=%lu got=%lu", sensor, expected,
                  counter);
+    } else if (flag == GT_HUB_EV_READ_TIME_INVALID) {
+        snprintf(fields->text, text_size, "sensor=%s counter=%lu read_ms=%lu", sensor, counter,
+                 (unsigned long)message->read_ms);
     } else if (flag == GT_HUB_EV_SENSOR_RESTART) {
         snprintf(fields->text, text_size, "sensor=%s last_seen_us=%llu first_us=%llu", sensor,
                  (unsigned long long)result->last_seen_us,

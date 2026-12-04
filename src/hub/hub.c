@@ -4,8 +4,9 @@
  * queued for storage. Range-check the value (reading_invalid), compare the
  * sensor's counter with the one expected (ipc_duplicate, sensor_seq_gap),
  * notice a new connection and a restarted sensor, and build the record:
- * type, sensor, value and receive time, with seq left at 0 for the hop-2
- * sender to stamp at send time (PF-01).
+ * type, sensor, value and the time the reading was taken (the receive
+ * time minus how long it waited on the way, PF-23), with seq left at 0 for
+ * the hop-2 sender to stamp at send time (PF-01).
  *
  * Pure logic, like sensor_health.c: both clocks are passed in, nothing is
  * logged, no system calls. The hub keeps one small tracker per sensor, so
@@ -22,7 +23,7 @@ typedef struct {
     uint32_t owner_conn;        /* conn_id that sent its latest message */
     uint32_t expected_counter;  /* the counter its next message should carry */
     int      has_data;          /* 1 once a DATA message has arrived */
-    uint64_t last_data_us;      /* wall-clock receive time of its latest DATA */
+    uint64_t last_data_us;      /* wall-clock time its latest DATA was read */
     uint64_t last_seen_us;      /* wall-clock receive time of its latest message */
     uint64_t last_seen_ms;      /* the same moment on the monotonic clock (timeouts) */
     int      stale;             /* 1 while timed out (set by gt_hub_check_timeouts) */
@@ -100,14 +101,34 @@ static unsigned counter_events(const sensor_track *track, uint32_t conn_id, uint
     return events;
 }
 
+/* The wall-clock time a DATA message was read (PF-23): the receive time
+ * minus the reading's age. The age is the hub's monotonic clock minus
+ * read_ms, both cut to 32 bits, so the subtraction wraps exactly as
+ * read_ms does and stays right across its 49.7-day wrap. An age that
+ * can't be real (read_ms ahead of the hub's clock, which wraps round to
+ * GT_HUB_READ_AGE_LIMIT_MS or more, or an age that would go before 1970)
+ * keeps the receive time and adds GT_HUB_EV_READ_TIME_INVALID to *events. */
+static uint64_t reading_time_us(const gt_msg *message, const gt_hub_clock *now,
+                                unsigned *events)
+{
+    uint32_t age_ms = (uint32_t)now->mono_ms - message->read_ms;
+    uint64_t age_us = (uint64_t)age_ms * 1000u;
+    if (age_ms >= GT_HUB_READ_AGE_LIMIT_MS || age_us > now->wall_us) {
+        *events |= GT_HUB_EV_READ_TIME_INVALID;
+        return now->wall_us;
+    }
+    return now->wall_us - age_us;
+}
+
 /* Remember a message once it has been judged: who sent it, when it
- * arrived (both clocks), and that the sensor is no longer stale. When
+ * arrived (both clocks), when a DATA was read (data_time_us, from
+ * reading_time_us), and that the sensor is no longer stale. When
  * move_counter is 1 the expected counter moves past the message: +1 for
  * DATA, or past the whole refused range counter..counter+value-1 for a
  * GAP. A duplicate passes 0, because its counter is behind the expected
  * one and must not pull it back. */
 static void note_message(sensor_track *track, uint32_t conn_id, const gt_msg *message,
-                         const gt_hub_clock *now, int move_counter)
+                         const gt_hub_clock *now, uint64_t data_time_us, int move_counter)
 {
     if (move_counter) {
         uint32_t span = message->type == GT_MSG_GAP ? message->value : 1u;
@@ -115,7 +136,7 @@ static void note_message(sensor_track *track, uint32_t conn_id, const gt_msg *me
     }
     if (message->type == GT_MSG_DATA) {
         track->has_data = 1;
-        track->last_data_us = now->wall_us;
+        track->last_data_us = data_time_us;
     }
     track->seen = 1;
     track->owner_conn = conn_id;
@@ -152,6 +173,10 @@ gt_status gt_hub_accept(gt_hub *hub, uint32_t conn_id, const gt_msg *message,
     if (track->stale) {
         decided.events |= GT_HUB_EV_RESUMED;
     }
+    /* A GAP's time comes from the last DATA, so only a DATA's read_ms is used. */
+    uint64_t data_time_us = message->type == GT_MSG_DATA
+                                ? reading_time_us(message, now, &decided.events)
+                                : now->wall_us;
 
     gt_status status = GT_OK;
     if (!value_in_range(message)) {
@@ -164,9 +189,10 @@ gt_status gt_hub_accept(gt_hub *hub, uint32_t conn_id, const gt_msg *message,
         decided.record.value = message->value;
         decided.record.seq = 0;                /* stamped by the sender at send() */
         int gap_has_start = message->type == GT_MSG_GAP && track->has_data;
-        decided.record.timestamp_us = gap_has_start ? track->last_data_us : now->wall_us;
+        decided.record.timestamp_us = gap_has_start ? track->last_data_us : data_time_us;
     }
-    note_message(track, conn_id, message, now, !(decided.events & GT_HUB_EV_DUPLICATE));
+    note_message(track, conn_id, message, now, data_time_us,
+                 !(decided.events & GT_HUB_EV_DUPLICATE));
     *result = decided;
     return status;
 }
@@ -209,6 +235,7 @@ static const gt_log_event_row HUB_EVENT_TABLE[] = {
     { GT_HUB_EV_SENSOR_RESTART,  { "sensor_restart",   GT_LOG_WARN, NULL } },
     { GT_HUB_EV_RESUMED,         { "sensor_resumed",   GT_LOG_INFO, NULL } },
     { GT_HUB_EV_TIMEOUT,         { "sensor_timeout",   GT_LOG_WARN, NULL } },
+    { GT_HUB_EV_READ_TIME_INVALID, { "reading_time_invalid", GT_LOG_WARN, NULL } },
 };
 
 /* The search itself is shared with hub_sender and storage (gt_log.c). */
