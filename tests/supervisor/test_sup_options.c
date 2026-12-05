@@ -7,7 +7,7 @@
  * child path is built from the right directory, with a too-long directory
  * name refused rather than cut short. Pure strings: no sockets, no
  * processes. Run under make test / asan / memcheck.
- * Implements SUO-01 through SUO-07.
+ * Implements SUO-01 through SUO-08.
  *
  * Rejected cases may print getopt's own message to stderr; that output is
  * expected.
@@ -176,6 +176,18 @@ static void test_suo07_directory_too_long(void)
     CHECK_EQ(gt_sup_build_paths(&options, &paths), 0);
 }
 
+/* ---- SUO-08: the hub's state file goes in RUN_DIR ----
+ * <run>/hub.state, next to the sockets on the same tmpfs (step 2). */
+static void test_suo08_hub_state_path(void)
+{
+    const gt_sup_options options = { .i2c_dev = "/dev/i2c-1", .bin_dir = "build",
+                                     .log_dir = "/var/lib/plantpi", .run_dir = "/run/plantpi" };
+    gt_sup_paths paths;
+
+    CHECK_EQ(gt_sup_build_paths(&options, &paths), 1);
+    CHECK(text_is(paths.hub_state, "/run/plantpi/hub.state"));
+}
+
 static const test_case_t tests[] = {
     { "SUO-01", "three directories alone give the defaults", test_suo01_defaults },
     { "SUO-02", "-i replaces the default I2C device", test_suo02_i2c_device },
@@ -184,6 +196,7 @@ static const test_case_t tests[] = {
     { "SUO-05", "not exactly three directories is rejected", test_suo05_directory_count },
     { "SUO-06", "each path is built from the right directory", test_suo06_paths_built },
     { "SUO-07", "a too-long directory name is refused", test_suo07_directory_too_long },
+    { "SUO-08", "the hub's state file goes in RUN_DIR", test_suo08_hub_state_path },
 };
 
 int main(void) { return RUN_TESTS(tests); }

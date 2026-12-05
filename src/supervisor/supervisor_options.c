@@ -69,6 +69,7 @@ int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths)
         { paths->sup_sock,        options->run_dir, "sup.sock" },
         { paths->storage_sock,    options->run_dir, "storage.sock" },
         { paths->hub_sock,        options->run_dir, "hub.sock" },
+        { paths->hub_state,       options->run_dir, "hub.state" },
         { paths->storage_program, options->bin_dir, "storage_main" },
         { paths->hub_program,     options->bin_dir, "hub_main" },
         { paths->light_program,   options->bin_dir, "light_sensor" },

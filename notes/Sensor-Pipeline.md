@@ -1019,6 +1019,33 @@ Run from the repo directory on the Pi, as the user the service should run as (it
 
 Hand-run tests with `hub_main`, `storage_main` etc. must not run while the service does: the locks make a second copy exit with "already running" (`/run/plantpi` belongs to the service).
 
+`/run/plantpi/hub.state` (56 bytes) appears once the hub has had a message. It's expected, and safe to delete while the service is stopped. The supervisor deletes it at every start anyway (`hub_state_cleared`).
+
+### Hub state across a hub restart (step 2, 2026-12-04)
+SoakTargets.md path 3: messages a sensor already handed to the kernel die with a killed hub's socket, and a new hub used to start with no counters, so it couldn't see the hole.
+- **What's saved:** after every accepted message the hub writes `<run>/hub.state` (`include/hub/hub_state.h`). The file is 56 bytes:
+  - magic `0xA9`, version 1;
+  - for light and soil: known, expected counter, has_data, last DATA read time, last receive time;
+  - a CRC-32.
+
+  It goes to `hub.state.tmp` and is renamed over the old file, so it's always whole. There's no fsync, because the file is on tmpfs. A failed write logs `hub_state_write_error` once and costs no data.
+- **Loading it:** `hub_main HUB_SOCK STORAGE_SOCK [STATE_PATH]` loads the file at start and logs one of these:
+  - `hub_state_loaded light_expected=N soil_expected=M`;
+  - `hub_state_invalid`;
+  - `hub_state_read_error`;
+  - nothing, if there was no file.
+
+  Each known sensor's first message is then judged against the saved counter on a new connection:
+  - a jump gives `sensor_seq_gap` and a stored GAP (PF-26);
+  - a counter that went back gives `sensor_restart`.
+- **Scope:** the supervisor passes `<run>/hub.state` and deletes any old copy right after taking its lock (`hub_state_cleared`, or `hub_state_clear_error`, which doesn't stop start-up). Only a hub restarted within one supervisor run carries on. A fresh start, or a reboot that wipes `/run`, behaves as before.
+- **Tests:** HSE-01–03, HSF-01–04, HAC-23–27, HRD-08–09, SUO-08, SUS-07–08.
+- **Seen in WSL (2026-12-05 UTC):** under `supervisor_main -x light -x soil` with a fake light sensor:
+  1. A stale file was cleared at start.
+  2. Light sent 0–4, then the hub was killed with `kill -9`. The supervisor restarted it 1 s later.
+  3. The new hub logged `hub_state_loaded light_expected=5`. Light then sent 8–9, and the hub logged `sensor_seq_gap expected=5 got=8`.
+  4. `log_verify --sent 0..7` gave PASS with `data=7 gaps=1 gap_readings=3`.
+
 **Decided with E9 (2026-12-02):** `OOMScoreAdjust=-500` for the whole service rather than storage alone (DESIGN.md's wording). Lowering one child's `oom_score_adj` needs root; the service runs as a normal user.
 
 ### Soak monitor (SoakTargets L5)

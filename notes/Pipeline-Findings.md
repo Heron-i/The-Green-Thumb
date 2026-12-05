@@ -38,7 +38,7 @@ Adversarial review of branch `Menu-Mechanism-D` (Lucas's Mechanism D storage wor
 | PF-23 | Readings delayed before the hub get the hub's late receive time | DESIGN.md | Low | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
 | PF-24 | A sensor offline spell leaves no GAP record in the log | DESIGN.md | Medium | Fixed in code and DESIGN.md (2026-12-04); on-Pi check pending |
 | PF-25 | Every test binary recompiled the whole library, so test runs took minutes | Tooling (confirmed by timing) | Medium | Resolved (2026-12-02): library compiled once; the slow `/mnt/c` checkout is still open |
-| PF-26 | A counter jump the hub sees is only logged, never stored as a GAP | Sensor-Pipeline.md | Medium | Fixed in code (2026-12-04); no baseline after a hub restart yet |
+| PF-26 | A counter jump the hub sees is only logged, never stored as a GAP | Sensor-Pipeline.md | Medium | Fixed in code (2026-12-04), with the hub-restart case (step 2, `hub.state`); paths 2 and 4 still open |
 
 Resolved since the first pass: `storage_main.c` now exists, `seq_resume` is documented in DESIGN.md, and DESIGN.md's memory budget now matches the single pending buffer (see *What meets the plans*).
 
@@ -385,10 +385,10 @@ Found 2026-12-04 while reviewing SoakTargets.md's "Paths that still lose reading
   - It is made even when the reading itself is `reading_invalid`.
   - Unchanged: a sensor's first message (no baseline), `sensor_restart` and duplicates.
   - Tests: HAC-19–22, HRD-07.
+- **Path 3 fixed too (2026-12-04, step 2):** a new hub loads each sensor's counter from `<run>/hub.state`, so a jump after a hub restart is now seen and stored. Details are in Sensor-Pipeline.md, *Hub state across a hub restart*.
 - **Still open:**
-  - A new hub has no baseline, so a jump after a hub restart (path 3) still goes unseen.
-  - A sensor restart (path 4) still writes no GAP.
-  - Steps 2–4 in SoakTargets.md (state kept in `/run/plantpi`) build on this fix, after the soak.
+  - A sensor restart (path 4, step 3) still writes no GAP.
+  - Records lost from a killed hub's queue (path 2, step 4) are still uncounted.
 
 ## What meets the plans
 

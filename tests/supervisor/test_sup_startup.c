@@ -1,15 +1,16 @@
 /* Unit tests for the supervisor's start-up descriptors
  * (src/supervisor/supervisor_startup.c): gt_sup_take_lock,
- * gt_sup_open_sup_sock, gt_sup_open_wake_pipes, gt_sup_drain_wake_pipe
- * and gt_sup_release_start_up.
+ * gt_sup_remove_stale_state, gt_sup_open_sup_sock, gt_sup_open_wake_pipes,
+ * gt_sup_drain_wake_pipe and gt_sup_release_start_up.
  *
  * Purpose: prove the wake pipes are non-blocking and close-on-exec and can
  * be emptied, that sup.sock replaces a dead supervisor's leftover file and
  * is named in GT_SUP_SOCK, that a failed lock leaves nothing open, and
- * that release is safe however far start-up got. Each test makes its own
+ * that release is safe however far start-up got, and that a previous
+ * run's hub.state is cleared (step 2). Each test makes its own
  * directory with mkdtemp under /tmp (Windows-mounted drives in WSL2 can't
  * hold sockets). Run under make test / asan / memcheck.
- * Implements SUS-01 through SUS-06.
+ * Implements SUS-01 through SUS-08.
  *
  * SUS-04 prints "can't lock" to stderr; that output is expected.
  *
@@ -194,6 +195,44 @@ static void test_sus06_release_closes_all(void)
     fixture_close(&fixture);
 }
 
+/* ---- SUS-07: a stale hub.state is removed ----
+ * A file left by a previous run is deleted (returns 1), so the new run's
+ * hub starts fresh. */
+static void test_sus07_stale_state_removed(void)
+{
+    startup_fixture fixture;
+    CHECK(fixture_open(&fixture));
+    char state_path[64];
+    snprintf(state_path, sizeof state_path, "%s/hub.state", fixture.dir);
+    FILE *stale = fopen(state_path, "w");
+    CHECK(stale != NULL);
+    if (stale != NULL) {
+        fclose(stale);
+    }
+
+    CHECK_EQ(gt_sup_remove_stale_state(state_path), 1);
+    CHECK(access(state_path, F_OK) != 0);
+    fixture_close(&fixture);
+}
+
+/* ---- SUS-08: no file is fine; one that can't go is -1 ----
+ * No hub.state (the usual fresh start) returns 0, not an error. A
+ * directory in its place can't be unlinked: -1, and it is left alone. */
+static void test_sus08_absent_or_unremovable(void)
+{
+    startup_fixture fixture;
+    CHECK(fixture_open(&fixture));
+    char state_path[64];
+    snprintf(state_path, sizeof state_path, "%s/hub.state", fixture.dir);
+
+    CHECK_EQ(gt_sup_remove_stale_state(state_path), 0);
+    CHECK_EQ(mkdir(state_path, 0700), 0);
+    CHECK_EQ(gt_sup_remove_stale_state(state_path), -1);
+    CHECK_EQ(access(state_path, F_OK), 0);
+    rmdir(state_path);
+    fixture_close(&fixture);
+}
+
 static const test_case_t tests[] = {
     { "SUS-01", "every wake pipe end is non-blocking, cloexec", test_sus01_wake_pipe_flags },
     { "SUS-02", "drain empties a pipe holding many bytes", test_sus02_drain_empties },
@@ -201,6 +240,8 @@ static const test_case_t tests[] = {
     { "SUS-04", "a failed lock returns 0 and opens nothing", test_sus04_lock_fails_cleanly },
     { "SUS-05", "release with nothing open touches nothing", test_sus05_release_nothing_open },
     { "SUS-06", "release after full start-up closes all", test_sus06_release_closes_all },
+    { "SUS-07", "a stale hub.state is removed", test_sus07_stale_state_removed },
+    { "SUS-08", "no file is fine; one that can't go is -1", test_sus08_absent_or_unremovable },
 };
 
 int main(void) { return RUN_TESTS(tests); }
