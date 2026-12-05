@@ -29,7 +29,15 @@
  *
  * -n N and -t T_SECONDS set when a flush is due (default 64 records and
  * 60 s), so DESIGN.md's (N, T) experiment runs on one build (PF-11);
- * storage_start logs them as batch_n and batch_t_s.
+ * storage_start logs them as batch_n and batch_t_s. -c CAP shrinks the
+ * pending buffer below 1 MB for the small-test-cap outage run
+ * (SoakTargets.md C1); storage_start logs it as cap.
+ *
+ * Recovery timing (DESIGN.md Recovery time, SoakTargets.md C1):
+ * storage_start's recover_ms is the time from process start until open
+ * and its recovery returned, and one first_accept line gives the time
+ * from start (since_start_ms) and from recovery done (since_scan_ms) to
+ * the first record accepted, checked once per rx pass.
  *
  * Log lines go to stderr in gt_log_format's format, component "storage"
  * (the shared sink, PF-18). The heartbeat to sup.sock (Mechanism E, step
@@ -40,7 +48,7 @@
  * thread has gone without finishing a pass, so the supervisor can tell a
  * slow flush from a stuck one (heartbeat_stalled after 30 s).
  *
- * Usage: storage_main [-n N] [-t T_SECONDS] /var/lib/plantpi /run/plantpi/storage.sock */
+ * Usage: storage_main [-n N] [-t T_SECONDS] [-c CAP] /var/lib/plantpi /run/plantpi/storage.sock */
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -173,25 +181,67 @@ static int lock_log_dir(const char *log_dir)
     return dir_lock_fd;
 }
 
-/* Start-up step 2: open storage (recovery runs here), log what open found,
- * and set the clock and (N, T) before the flush thread starts. N and T
- * were range-checked by the caller, so set_batch can't fail (PF-11). The
- * log directory exists already (lock_log_dir made it). Returns NULL on
- * failure, already reported. */
+/* What the rx loop's per-pass hook needs: the heartbeat it beats, and the
+ * times for the one first_accept line (DESIGN.md Recovery time). Times are
+ * gt_monotonic_ms(): start_ms at the top of run_storage, scan_done_ms when
+ * open (and its recovery) returned. */
+typedef struct {
+    gt_storage_heartbeat *heartbeat;
+    gt_first_accept_watch watch;
+    uint64_t              start_ms;
+    uint64_t              scan_done_ms;
+} rx_pass_state;
+
+/* The rx loop's per-pass hook: the heartbeat (PF-10), then, until it has
+ * been logged once, a check for the first record accepted since start.
+ * Reading the stats takes storage's lock briefly, and stops after the
+ * first accept. */
+static void on_rx_pass(void *pass_ctx, uint64_t now_ms)
+{
+    rx_pass_state *pass_state = pass_ctx;
+    gt_storage_beat_on_pass(pass_state->heartbeat, now_ms);
+    if (pass_state->watch.done) {
+        return;
+    }
+    gt_storage_stats stats;
+    if (gt_storage_read_stats(pass_state->heartbeat->storage, &stats) == GT_OK
+        && gt_first_accept_due(&pass_state->watch, &stats)) {
+        gt_storage_log_first_accept(log_line, NULL,
+                                    (unsigned long)(now_ms - pass_state->start_ms),
+                                    (unsigned long)(now_ms - pass_state->scan_done_ms),
+                                    stats.last_accepted_seq);
+    }
+}
+
+/* Start-up step 2: open storage (recovery runs here) with a pending buffer
+ * of pending_capacity records, log what open found, and set the clock and
+ * (N, T) before the flush thread starts. N, T and the capacity were
+ * range-checked by the caller (N <= capacity), so set_batch can't fail
+ * (PF-11). The
+ * log directory exists already (lock_log_dir made it). Records when open
+ * returned in pass_state (storage_start's recover_ms, and the start of
+ * first_accept's since_scan_ms) and starts its first-accept watch.
+ * Returns NULL on failure, already reported. */
 static gt_storage *open_storage(const char *log_dir, unsigned long batch_records,
-                                unsigned long batch_age_s, gt_storage_heartbeat *heartbeat)
+                                unsigned long batch_age_s, unsigned long pending_capacity,
+                                gt_storage_heartbeat *heartbeat, rx_pass_state *pass_state)
 {
     gt_storage_wait_for_clock(log_dir, heartbeat);
     gt_storage *storage = NULL;
     gt_storage_open_info info;
-    gt_status status = gt_storage_open(log_dir, gt_wall_us(), &storage, &info);
+    gt_status status = gt_storage_open_cap(log_dir, gt_wall_us(), (size_t)pending_capacity,
+                                           &storage, &info);
     if (status != GT_OK) {
         char fields[48];
         snprintf(fields, sizeof fields, "status=%d", (int)status);
         log_line(NULL, GT_LOG_ERROR, "storage_open_error", fields);
         return NULL;
     }
-    gt_storage_log_open_info(log_line, NULL, &info, batch_records, batch_age_s);
+    pass_state->scan_done_ms = gt_monotonic_ms();
+    gt_first_accept_init(&pass_state->watch, &info);
+    gt_storage_log_open_info(log_line, NULL, &info, batch_records, batch_age_s,
+                             pending_capacity,
+                             (unsigned long)(pass_state->scan_done_ms - pass_state->start_ms));
     gt_storage_set_clock(storage, gt_monotonic_us);
     gt_storage_set_batch(storage, (size_t)batch_records, (unsigned)batch_age_s);
     return storage;
@@ -201,8 +251,14 @@ static gt_storage *open_storage(const char *log_dir, unsigned long batch_records
  * steps 1-4, the rx loop, then shutdown. Returns the exit code: 0 for a
  * clean stop, 1 for any failure. */
 static int run_storage(const char *log_dir, const char *sock_path,
-                       unsigned long batch_records, unsigned long batch_age_s)
+                       unsigned long batch_records, unsigned long batch_age_s,
+                       unsigned long pending_capacity)
 {
+    /* Process start for recover_ms and first_accept: taken before the
+     * lock, so the times include everything storage does before it can
+     * take data. */
+    rx_pass_state pass_state = { .heartbeat = NULL, .start_ms = gt_monotonic_ms() };
+
     /* 1. The lock, before anything touches the log. */
     int lock_fd = -1, already_running = 0;
     if (gt_listen_lock(sock_path, &lock_fd, &already_running) != GT_OK) {
@@ -224,9 +280,11 @@ static int run_storage(const char *log_dir, const char *sock_path,
         log_line(NULL, GT_LOG_WARN, "heartbeat_open_error", NULL);
     }
     gt_storage_beat_on_pass(&heartbeat, gt_monotonic_ms());
+    pass_state.heartbeat = &heartbeat;
 
     /* 2. Open storage; recovery runs here. */
-    gt_storage *storage = open_storage(log_dir, batch_records, batch_age_s, &heartbeat);
+    gt_storage *storage = open_storage(log_dir, batch_records, batch_age_s, pending_capacity,
+                                       &heartbeat, &pass_state);
     if (storage == NULL) {
         gt_hb_client_close(&heartbeat.client);
         close(dir_lock_fd);
@@ -258,7 +316,7 @@ static int run_storage(const char *log_dir, const char *sock_path,
     if (!flusher_running) {
         log_line(NULL, GT_LOG_ERROR, "flusher_start_error", NULL);
     }
-    gt_storage_serve_hooks hooks = { log_line, NULL, gt_storage_beat_on_pass, &heartbeat };
+    gt_storage_serve_hooks hooks = { log_line, NULL, on_rx_pass, &pass_state };
     if (flusher_running
         && gt_storage_serve_with_pass(storage, listen_fd, stop_pipe[0], &hooks) != GT_OK) {
         log_line(NULL, GT_LOG_ERROR, "rx_loop_error", NULL);
@@ -299,5 +357,6 @@ int main(int argc, char **argv)
         gt_storage_print_usage(stderr, argv[0]);
         return 2;
     }
-    return run_storage(args.log_dir, args.sock_path, args.batch_records, args.batch_age_s);
+    return run_storage(args.log_dir, args.sock_path, args.batch_records, args.batch_age_s,
+                       args.pending_capacity);
 }

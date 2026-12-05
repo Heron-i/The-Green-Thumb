@@ -15,6 +15,7 @@
 
 #include "log_record.h"
 #include "storage.h"
+#include "verify_read.h"
 
 #define CORRUPT_SUFFIX     ".corrupt"
 #define CORRUPT_SUFFIX_LEN 8
@@ -59,10 +60,10 @@ static gt_status count_corrupt(const gt_file_ops *ops, void *ctx, size_t *count_
     return GT_OK;
 }
 
-/* Read the whole segment `name` into a new malloc'd buffer (NULL for an
- * empty file); the caller frees it. The file is closed before returning. */
-static gt_status read_segment(const gt_file_ops *ops, void *ctx, const char *name,
-                              uint8_t **bytes_out, size_t *len_out)
+/* Read the whole segment `name` into a new malloc'd buffer (see
+ * verify_read.h; shared with log_dump.c). */
+gt_status gt_verify_read_segment(const gt_file_ops *ops, void *ctx, const char *name,
+                                 uint8_t **bytes_out, size_t *len_out)
 {
     int handle = -1;
     if (ops->open(ctx, name, 0, &handle) != GT_OK) {
@@ -207,7 +208,7 @@ gt_status gt_verify_dir_each(const gt_file_ops *ops, void *ctx, gt_verify_record
          segment_index++) {
         uint8_t *bytes = NULL;
         size_t len = 0;
-        status = read_segment(ops, ctx, segments[segment_index], &bytes, &len);
+        status = gt_verify_read_segment(ops, ctx, segments[segment_index], &bytes, &len);
         if (status == GT_OK) {
             report.segments++;
             check_segment(segments[segment_index], bytes, len, &stream, &report);

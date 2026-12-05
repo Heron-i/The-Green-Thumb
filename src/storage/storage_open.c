@@ -183,12 +183,21 @@ gt_status gt_storage_open_ops(const gt_storage_open_args *args, gt_storage **sto
 gt_status gt_storage_open(const char *dir, uint64_t now_us, gt_storage **storage_out,
                           gt_storage_open_info *info_out)
 {
+    return gt_storage_open_cap(dir, now_us, 0, storage_out, info_out);
+}
+
+/* The same over the real directory, with the pending buffer's size chosen
+ * by the caller (storage_main -c); 0 keeps the 1 MB default. */
+gt_status gt_storage_open_cap(const char *dir, uint64_t now_us, size_t pending_capacity,
+                              gt_storage **storage_out, gt_storage_open_info *info_out)
+{
     const gt_file_ops *ops = NULL;
     void *ctx = NULL;
     gt_status status = gt_file_ops_linux(dir, &ops, &ctx);
     if (status != GT_OK) {
         return status;
     }
-    gt_storage_open_args args = { .ops = ops, .ctx = ctx, .now_us = now_us, .pending_capacity = 0 };
+    gt_storage_open_args args = { .ops = ops, .ctx = ctx, .now_us = now_us,
+                                  .pending_capacity = pending_capacity };
     return gt_storage_open_ops(&args, storage_out, info_out);
 }

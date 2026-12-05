@@ -135,11 +135,12 @@ Pull wires at the sensor's end and keep them away from the 5 V pins (2 and 4). I
 
 ### C1. Mechanism D works
 From DESIGN.md's *Mechanism D* rows and *Data loss and corruption* table:
-- Injected `write()` / `fsync()` errors: 100% logged (`storage_write_error` / `fsync_error` + `storage_degraded`), 0 silent losses.
-- 20 SIGTERM restarts: 0 records lost.
-- 50 random storage `kill -9`s during logging: 0 corrupt records.
-- Recovery time: storage start → scan complete < 1 s; first accept < 1 s after that.
-- Storage outage longer than the queue (small test cap): 0 accepted readings lost; GAP count = refused count.
+- Injected `write()` / `fsync()` errors: 100% logged (`storage_write_error` / `fsync_error` + `storage_degraded`), 0 silent losses. **◐ Tooling 2026-12-04:** fault shim + `storage_faults.sh inject write|fsync 20`. ☐ WSL run · ☐ Pi run
+- 20 SIGTERM restarts: 0 records lost. **◐** Passed in WSL 2026-10-26 on older code; ☐ rerun `storage_faults.sh sigterm 20` in WSL and on the Pi
+- 50 random storage `kill -9`s during logging: 0 corrupt records. **◐** Passed in WSL 2026-10-26 on older code; ☐ rerun `KEEP=1 storage_faults.sh kill9 50` in WSL and on the Pi (also gives PF-05's torn-tail count)
+- Recovery time: storage start → scan complete < 1 s; first accept < 1 s after that. **◐ Code 2026-12-04:** `storage_start recover_ms=`, one `first_accept since_start_ms= since_scan_ms=` line, and `storage_faults.sh recovery 20` on a ~2.1 MB segment with a torn tail. ☐ WSL run · ☐ Pi run
+- Storage outage longer than the queue (small test cap): 0 accepted readings lost; GAP count = refused count. **◐ Code 2026-12-04:** `storage_main -c CAP` + `storage_faults.sh outage 200 15`. ☐ WSL run · ☐ Pi run
+- Plan and step log: the four C1 steps (`-c`, timing fields, fault shim, script modes) are written; still owed: `make test` / `asan` / `memcheck` in WSL, then the runs above, then their numbers in Sensor-Pipeline.md's *Status (Mechanism D)*.
 
 ### C2. Soil
 | Step | Closes |
@@ -266,7 +267,7 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 | Item | Status | Missing |
 |---|---|---|
 | Soil readings reach storage on the Pi (rung 5) | ☐ | The plant; C2 |
-| Soil unplug / replug handled | ◐ (SLH tests in WSL) | On the Pi, with the plant |
+| Soil unplug / replug handled | ◐ (SLH tests in WSL; pending GAP at stop SLS-08/09, 2026-12-04) | On the Pi, with the plant |
 | Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05) | C4 (fault-isolation tests) |
 | Heartbeats from every process | ✅ (all four beat on the Pi under the supervisor, 2026-12-03; storage's stopped beats caught as `heartbeat_timeout`) | — |
 

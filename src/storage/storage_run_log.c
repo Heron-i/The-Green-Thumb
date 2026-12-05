@@ -27,7 +27,8 @@ static void log_recovery(gt_storage_log_fn log, void *log_ctx, const char *name,
 
 void gt_storage_log_open_info(gt_storage_log_fn log, void *log_ctx,
                               const gt_storage_open_info *info,
-                              unsigned long batch_records, unsigned long batch_age_s)
+                              unsigned long batch_records, unsigned long batch_age_s,
+                              unsigned long pending_capacity, unsigned long recover_ms)
 {
     if (log == NULL) {
         return;
@@ -49,12 +50,15 @@ void gt_storage_log_open_info(gt_storage_log_fn log, void *log_ctx,
         log(log_ctx, GT_LOG_WARN, "recovery_unlisted", fields);
     }
     if (info->has_last) {
-        snprintf(fields, sizeof fields, "segment=%s created=%d last_seq=%lu batch_n=%lu batch_t_s=%lu",
+        snprintf(fields, sizeof fields, "segment=%s created=%d last_seq=%lu batch_n=%lu batch_t_s=%lu cap=%lu"
+                 " recover_ms=%lu",
                  info->active_name, info->created, (unsigned long)info->last_seq,
-                 batch_records, batch_age_s);
+                 batch_records, batch_age_s, pending_capacity, recover_ms);
     } else {
-        snprintf(fields, sizeof fields, "segment=%s created=%d last_seq=none batch_n=%lu batch_t_s=%lu",
-                 info->active_name, info->created, batch_records, batch_age_s);
+        snprintf(fields, sizeof fields, "segment=%s created=%d last_seq=none batch_n=%lu batch_t_s=%lu cap=%lu"
+                 " recover_ms=%lu",
+                 info->active_name, info->created, batch_records, batch_age_s,
+                 pending_capacity, recover_ms);
     }
     log(log_ctx, GT_LOG_INFO, "storage_start", fields);
 }
@@ -80,4 +84,39 @@ void gt_storage_log_stop(gt_storage_log_fn log, void *log_ctx, const gt_storage 
              shutdown_status == GT_OK, segment, last_seq,
              (unsigned long long)stats.committed_records, (unsigned long long)stats.refused);
     log(log_ctx, shutdown_status == GT_OK ? GT_LOG_INFO : GT_LOG_ERROR, "storage_stop", fields);
+}
+
+void gt_first_accept_init(gt_first_accept_watch *watch, const gt_storage_open_info *info)
+{
+    if (watch == NULL || info == NULL) {
+        return;
+    }
+    watch->has_open_last = info->has_last;
+    watch->open_last_seq = info->last_seq;
+    watch->done = 0;
+}
+
+int gt_first_accept_due(gt_first_accept_watch *watch, const gt_storage_stats *stats)
+{
+    if (watch == NULL || stats == NULL || watch->done || !stats->has_last_accepted) {
+        return 0;
+    }
+    if (watch->has_open_last && stats->last_accepted_seq == watch->open_last_seq) {
+        return 0;   /* still only what was on disk at open */
+    }
+    watch->done = 1;
+    return 1;
+}
+
+void gt_storage_log_first_accept(gt_storage_log_fn log, void *log_ctx,
+                                 unsigned long since_start_ms, unsigned long since_scan_ms,
+                                 uint32_t seq)
+{
+    if (log == NULL) {
+        return;
+    }
+    char fields[96];
+    snprintf(fields, sizeof fields, "since_start_ms=%lu since_scan_ms=%lu seq=%lu",
+             since_start_ms, since_scan_ms, (unsigned long)seq);
+    log(log_ctx, GT_LOG_INFO, "first_accept", fields);
 }

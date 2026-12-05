@@ -838,8 +838,9 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
 - **`include/storage/storage_server.h`:** the storage process's two loops. **`src/storage/storage_server.c`:** `gt_storage_serve` (the `poll()` rx loop). **`src/storage/storage_flusher.c`:** the flush thread (`gt_flusher_tick`, `gt_flusher_run`).
 - **`include/common/listen_sock.h`, `src/common/listen_sock.c`:** the one-listener lock and bind, moved out of `hub_listen_main.c` (Decisions: one listener per socket). `hub_listen` now calls it.
 - **`include/verify/log_verify.h`, `src/verify/log_verify.c`:** the offline verifier, `gt_verify_dir_ops`, and `gt_verify_sent`, which compares a passing report with the sender's range A..B (PF-12).
-- **Process mains:** `src/storage/storage_main.c` (the storage process: `storage_main [-n N] [-t T_SECONDS] DIR SOCK`), `src/storage/storage_feed_main.c` (load generator standing in for the hub: `storage_feed [-r] SOCK COUNT [RATE_HZ]`; with `-r` it keeps running across storage restarts, reconnects, and picks its next `seq` with `gt_next_seq` like a running hub), `src/verify/log_verify_main.c` (the `log_verify` tool: `log_verify [--sent A..B] DIR`). Makefile targets `storage_main`, `storage_feed`, `log_verify`.
-- **`tools/storage_faults.sh`:** automated `kill9` / `sigterm` rounds against the real process, driven by one `storage_feed -r` for the whole run.
+- **Process mains:** `src/storage/storage_main.c` (the storage process: `storage_main [-n N] [-t T_SECONDS] [-c CAP] DIR SOCK`; `-c` shrinks the pending buffer below 1 MB for the small-test-cap outage run, N ≤ CAP, and `storage_start` logs `cap=` and `recover_ms=`, then one `first_accept` line once the first record arrives, C1 2026-12-04), `src/storage/storage_feed_main.c` (load generator standing in for the hub: `storage_feed [-r] SOCK COUNT [RATE_HZ]`; with `-r` it keeps running across storage restarts, reconnects, and picks its next `seq` with `gt_next_seq` like a running hub), `src/verify/log_verify_main.c` (the `log_verify` tool: `log_verify [--sent A..B] DIR`). Makefile targets `storage_main`, `storage_feed`, `log_verify`.
+- **`tools/storage_faults.sh`:** automated `kill9` / `sigterm` rounds against the real process, driven by one `storage_feed -r` for the whole run. Since C1 (2026-12-04) it also has `inject write|fsync ROUNDS`, `outage CAP SECONDS` and `recovery ROUNDS` (one per SoakTargets.md C1 target, described in the script's header), `KEEP=1` to keep the work directory on a pass, and a count of `kill9` recovery passes that cut a torn tail (PF-05).
+- **`tools/fault_shim/storage_fault_shim.c`** (`make fault_shim` → `build/storage_fault_shim.so`): an `LD_PRELOAD` library that fails `pwrite` / `fsync` on segment files only, either every Kth call (`GT_FAULT_MODE`, `GT_FAULT_EVERY`, optionally a torn write with `GT_FAULT_TORN=1`) or while a flag file exists (`GT_FAULT_FILE`, the outage switch), and logs each injected failure to `GT_FAULT_LOG`. Storage's own code is unchanged. Linux only, not part of `make test`.
 
 ## Decisions (Mechanism D)
 - **One pending buffer** (2026-10-26). The 64-record batch and the 1 MB outage queue are the same buffer: records stay in it until a flush succeeds. A flush writes everything pending.
@@ -901,6 +902,11 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
 | — | `make test`, `make asan`, `make memcheck` (WSL + GitHub CI) | ✅ green at every step |
 | — | `storage_faults.sh sigterm 20` / `kill9 50` | ✅ sigterm 20: 0 failed checks, 0 GAP readings, 1773/1773 committed · kill9 50: 0 failed checks, 0 corrupt files, 18742 sent = 13249 committed + 5493 GAP-covered (recorded 2026-10-26, WSL2) |
 | — | 20 power pulls on the Pi | ☐ Not run |
+| C1 | `storage_main -c`, `recover_ms`, `first_accept` (SAR-09–14, SLB-10, SPL-09–12); fault shim; `storage_faults.sh` `inject` / `outage` / `recovery` modes | ◐ Code 2026-12-04; Mac-only checks of the changed tests (ASan + UBSan) passed. ☐ `make test` / `asan` / `memcheck` in WSL |
+| C1 | Rerun on current code: `sigterm 20`, `KEEP=1 kill9 50` (with the torn-tail count) | ☐ WSL · ☐ Pi |
+| C1 | `inject write 20`, `inject fsync 20` | ☐ WSL · ☐ Pi |
+| C1 | `outage 200 15` | ☐ WSL · ☐ Pi |
+| C1 | `recovery 20` (p50 / max of `recover_ms` and `since_scan_ms`) | ☐ WSL · ☐ Pi |
 
 ## Verification (Mechanism D)
 - **Every step:** `make test && make asan && make memcheck` in WSL; GitHub CI runs the same.
@@ -913,6 +919,7 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
   6. Feed at 10 Hz and `kill -9` storage mid-feed.
   7. Restart: `unclean_shutdown` and `recovery_event`; the reply is the last committed `seq`.
 - **Fault rounds:** `tools/storage_faults.sh sigterm 20` and `tools/storage_faults.sh kill9 50`. Target: `0 failed checks`.
+  - **C1 additions (2026-12-04):** `make fault_shim` first, then `tools/storage_faults.sh inject write 20`, `inject fsync 20`, `outage 200 15` and `recovery 20`. Target for each: `0 failed checks`. Run with the network clock synced: on an empty log storage otherwise waits up to 120 s before it starts.
   - **One feed for the whole run:** `storage_feed -r` acts as a hub that keeps running while storage restarts, so a `kill -9` loss must show up as a GAP (PF-03), not as reused `seq`s.
   - **Each round:**
     1. Start storage and wait for its `storage_start` line. The socket file can't be trusted, because a `kill -9` leaves the old one behind.

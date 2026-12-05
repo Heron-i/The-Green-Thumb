@@ -59,7 +59,20 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
  *     reading (failed read, offline, not open, overrun; PF-24);
  *   - pump the client, so buffered readings drain even with no new one.
  * GT_OK, or GT_ERR_INVAL for NULL. Failures are logged, never returned:
- * the process keeps running. */
+ * the process keeps running.
+ *
+ * Jitter (SoakTargets.md C2): each scheduled read adds its lateness (now_us
+ * minus the slot's due time, in µs) to a GT_SOIL_STATS_WINDOW_MS window.
+ * The first tick at or past the window's end logs `sample_stats samples=N
+ * p50_us= p99_us= max_us=` for it, then starts the next. Offline probes
+ * run off the schedule and add nothing.
+ *
+ * gt_soil_loop_tick_us is the full form: now_us is the same moment as
+ * now_ms in µs (the caller reads the clock once and passes now_us / 1000
+ * as now_ms); only the jitter window uses it. gt_soil_loop_tick(loop,
+ * now_ms) is the same call with now_us = now_ms * 1000, for callers that
+ * don't measure jitter. */
+gt_status     gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us);
 gt_status     gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms);
 /* gt_soil_loop_tick with the same clock read in µs too (the caller reads
  * it once and passes now_us / 1000 as now_ms). Only the jitter window uses

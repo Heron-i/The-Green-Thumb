@@ -262,6 +262,10 @@ gt_status gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now
     if (loop == NULL) {
         return GT_ERR_INVAL;
     }
+    /* Close the window before this tick's read, so the read lands in the next one. */
+    if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
+        log_stats_line(loop, now_ms);
+    }
 
     /* Close the window before this tick's read, so the read lands in the next one. */
     if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
