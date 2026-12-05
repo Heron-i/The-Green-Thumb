@@ -24,6 +24,8 @@
  *   UNKILLABLE    child_unkillable    ERROR  child=hub pid=N since_kill_ms=V
  *   STOP          child_stop          INFO   child=soil pid=N
  *   KILL_FORCED   child_kill_forced   WARN   child=soil pid=N since_term_ms=V
+ *   READY         child_ready         INFO   child=hub pid=N since_start_ms=V
+ *                 (from gt_sup_take_ready: first beat, V = ms after the fork)
  *
  * EXIT's cause: an EXIT with value 0 happened during shutdown (no restart
  * is ever 0 ms away otherwise), so "shutdown"; else "supervisor" if it
@@ -50,6 +52,7 @@ static const char *const EVENT_NAMES[] = {
     [GT_SUP_EV_UNKILLABLE]   = "child_unkillable",
     [GT_SUP_EV_STOP]         = "child_stop",
     [GT_SUP_EV_KILL_FORCED]  = "child_kill_forced",
+    [GT_SUP_EV_READY]        = "child_ready",
 };
 
 /* How many entries EVENT_NAMES has: the table's total size divided by
@@ -108,6 +111,7 @@ gt_log_level gt_sup_event_level(const gt_sup_event *event)
     switch (event->kind) {
     case GT_SUP_EV_START:
     case GT_SUP_EV_STOP:
+    case GT_SUP_EV_READY:
         return GT_LOG_INFO;
     case GT_SUP_EV_EXIT:
         return event->value == 0 ? GT_LOG_INFO : GT_LOG_WARN;   /* shutdown : failure */
@@ -166,6 +170,10 @@ gt_status gt_sup_event_fields(const gt_sup_event *event, char *buffer, size_t bu
         break;
     case GT_SUP_EV_KILL_FORCED:
         length = snprintf(fields, sizeof fields, "child=%s pid=%lu since_term_ms=%lu",
+                          child, pid, value);
+        break;
+    case GT_SUP_EV_READY:
+        length = snprintf(fields, sizeof fields, "child=%s pid=%lu since_start_ms=%lu",
                           child, pid, value);
         break;
     default:   /* START, START_FAILED, STOP: just who */

@@ -22,7 +22,8 @@
  *   5. Register the children, then loop until shutdown is done.
  * Each pass of the loop: poll() (at most 100 ms), empty the pipes, start
  * shutdown if a stop byte came, hand every waiting beat to the supervisor,
- * run gt_sup_step, and log what it reports.
+ * run gt_sup_step, and log what it reports, then log child_ready for any
+ * child whose first beat just arrived (gt_sup_take_ready).
  *
  * Every descriptor this process opens is close-on-exec, so children don't
  * inherit sup.sock, its lock or the pipes (step E5's note).
@@ -191,6 +192,9 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
         uint64_t now_ms = gt_monotonic_ms();
         take_beats(sup_fd, &supervisor, now_ms);
         size_t event_count = gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX);
+        log_events(events, event_count);
+        /* child_ready for each new child's first beat (restart timing, C4). */
+        event_count = gt_sup_take_ready(&supervisor, events, GT_SUP_STEP_EVENTS_MAX);
         log_events(events, event_count);
         gt_sup_tell_systemd(&link, &supervisor, now_ms);
     }
