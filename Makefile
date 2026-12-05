@@ -33,7 +33,7 @@ vpath test_%.c $(sort $(dir $(TEST_SRC)))
 VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
-all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/supervisor_main
+all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/log_dump $(BUILD)/supervisor_main
 
 # Compile one library file. -MMD writes a .d file next to the .o listing the
 # headers it includes, so a header edit recompiles only the files that use
@@ -132,6 +132,15 @@ $(BUILD)/log_verify: src/verify/log_verify_main.c $(LIB_OBJ) $(HEADERS)
 
 log_verify: $(BUILD)/log_verify
 
+# Offline log dumper (see src/verify/log_dump_main.c): every record as one
+# CSV line, for reading stored times and values. Not run by `make test`:
+# it needs a real log directory.
+$(BUILD)/log_dump: src/verify/log_dump_main.c $(LIB_OBJ) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+
+log_dump: $(BUILD)/log_dump
+
 # LD_PRELOAD fault shim for storage_main (see
 # tools/fault_shim/storage_fault_shim.c): fails pwrite / fsync on segment
 # files on purpose (SoakTargets.md C1). Linux only; not run by `make test`.
@@ -167,4 +176,4 @@ clean:
 	rm -rf build
 
 .PHONY: all test asan ubsan memcheck clean light_probe soil_probe soil_sensor hub_listen hub_main storage_main storage_feed log_verify
-.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify supervisor fault_shim
+.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify log_dump supervisor fault_shim
