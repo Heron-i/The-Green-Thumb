@@ -2,7 +2,8 @@
  *
  * Purpose: decide what happens to each decoded sensor message before it is
  * queued for storage. Range-check the value (reading_invalid), compare the
- * sensor's counter with the one expected (ipc_duplicate, sensor_seq_gap),
+ * sensor's counter with the one expected (ipc_duplicate, sensor_seq_gap,
+ * and for a jump a GAP record for the counters that never arrived, PF-26),
  * notice a new connection and a restarted sensor, and build the record:
  * type, sensor, value and the time the reading was taken (the receive
  * time minus how long it waited on the way, PF-23), with seq left at 0 for
@@ -145,6 +146,25 @@ static void note_message(sensor_track *track, uint32_t conn_id, const gt_msg *me
     track->stale = 0;
 }
 
+/* The GAP for a counter jump (PF-26): the counters `track` expected up to
+ * the one that arrived never reached the hub, so they are lost. One GAP
+ * {sensor, counter - expected readings, seq 0} covers them, stamped like a
+ * sensor's own GAP: the last DATA's read time, the earliest the hole could
+ * have started, or the receive time if this sensor sent no DATA yet. Call
+ * it only for a jump (counter > expected), before note_message. */
+static gt_record make_jump_gap(const sensor_track *track, const gt_msg *message,
+                               const gt_hub_clock *now)
+{
+    gt_record gap;
+    memset(&gap, 0, sizeof gap);
+    gap.type = GT_REC_GAP;
+    gap.sensor_id = message->sensor_id;
+    gap.value = message->counter - track->expected_counter;
+    gap.seq = 0;   /* stamped by the sender at send(), like every record */
+    gap.timestamp_us = track->has_data ? track->last_data_us : now->wall_us;
+    return gap;
+}
+
 /* 1 if every pointer gt_hub_accept needs was given (none is NULL). */
 static int accept_args_present(const gt_hub *hub, const gt_msg *message,
                                const gt_hub_clock *now, const gt_hub_result *result)
@@ -172,6 +192,12 @@ gt_status gt_hub_accept(gt_hub *hub, uint32_t conn_id, const gt_msg *message,
     decided.last_seen_us = track->seen ? track->last_seen_us : 0;
     if (track->stale) {
         decided.events |= GT_HUB_EV_RESUMED;
+    }
+    /* A jump loses the counters before this message whatever it is, so the
+     * GAP is made even if the message itself is rejected below. */
+    if (decided.events & GT_HUB_EV_SEQ_GAP) {
+        decided.jump_gap = make_jump_gap(track, message, now);
+        decided.has_jump_gap = 1;
     }
     /* A GAP's time comes from the last DATA, so only a DATA's read_ms is used. */
     uint64_t data_time_us = message->type == GT_MSG_DATA
@@ -243,6 +269,56 @@ gt_status gt_hub_event_describe(unsigned flag, gt_hub_event *out)
 {
     return gt_log_event_lookup(HUB_EVENT_TABLE,
                                sizeof HUB_EVENT_TABLE / sizeof HUB_EVENT_TABLE[0], flag, out);
+}
+
+/* Copy each sensor's tracker into the saved form (see hub.h). Built in a
+ * local and copied out at the end, so *state_out is untouched on error. */
+gt_status gt_hub_save_state(const gt_hub *hub, gt_hub_state *state_out)
+{
+    if (hub == NULL || state_out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    gt_hub_state saved;
+    memset(&saved, 0, sizeof saved);
+    /* Invariant: sensors GT_SENSOR_LIGHT..sensor_id-1 are copied. */
+    for (unsigned sensor_id = GT_SENSOR_LIGHT; sensor_id <= GT_SENSOR_SOIL; sensor_id++) {
+        const sensor_track *track = &hub->sensors[sensor_id];
+        gt_hub_sensor_state *sensor = &saved.sensors[sensor_id];
+        sensor->known = track->seen;
+        sensor->expected_counter = track->expected_counter;
+        sensor->has_data = track->has_data;
+        sensor->last_data_us = track->last_data_us;
+        sensor->last_seen_us = track->last_seen_us;
+    }
+    *state_out = saved;
+    return GT_OK;
+}
+
+/* Load a dead hub's knowledge into this one (see hub.h). owner_conn 0
+ * matches no connection (ids start at 1), so each known sensor's first
+ * message here is judged as a new connection against the saved counter. */
+gt_status gt_hub_load_state(gt_hub *hub, const gt_hub_state *state, uint64_t now_ms)
+{
+    if (hub == NULL || state == NULL) {
+        return GT_ERR_INVAL;
+    }
+    /* Invariant: every known sensor before sensor_id has its saved tracker. */
+    for (unsigned sensor_id = GT_SENSOR_LIGHT; sensor_id <= GT_SENSOR_SOIL; sensor_id++) {
+        const gt_hub_sensor_state *sensor = &state->sensors[sensor_id];
+        if (!sensor->known) {
+            continue;   /* never seen by the old hub: stays fresh */
+        }
+        sensor_track *track = &hub->sensors[sensor_id];
+        track->seen = 1;
+        track->owner_conn = 0;
+        track->expected_counter = sensor->expected_counter;
+        track->has_data = sensor->has_data;
+        track->last_data_us = sensor->last_data_us;
+        track->last_seen_us = sensor->last_seen_us;
+        track->last_seen_ms = now_ms;   /* the timeout starts now, as in gt_hub_create */
+        track->stale = 0;
+    }
+    return GT_OK;
 }
 
 /* The hub owns no other memory, so this is just free(). NULL is a no-op

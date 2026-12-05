@@ -31,6 +31,7 @@ typedef struct {
     char sup_sock[GT_SUP_PATH_MAX];          /* <run>/sup.sock */
     char storage_sock[GT_SUP_PATH_MAX];      /* <run>/storage.sock */
     char hub_sock[GT_SUP_PATH_MAX];          /* <run>/hub.sock */
+    char hub_state[GT_SUP_PATH_MAX];         /* <run>/hub.state (step 2, hub_state.h) */
     char storage_program[GT_SUP_PATH_MAX];   /* <bin>/storage_main */
     char hub_program[GT_SUP_PATH_MAX];       /* <bin>/hub_main */
     char light_program[GT_SUP_PATH_MAX];     /* <bin>/light_sensor */

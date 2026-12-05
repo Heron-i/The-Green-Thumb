@@ -5,13 +5,18 @@
  * DESIGN.md call for: a good frame is judged and its record queued, an
  * empty connection is left alone, a hang-up or a bad frame closes the
  * connection, a rejected reading queues nothing, and a sensor's new
- * connection marks its older one to close.
+ * connection marks its older one to close. A counter jump queues the
+ * hub's GAP before the reading (PF-26). With a state file, the hub's
+ * per-sensor state is saved after each message, and a failing save is
+ * logged once without costing any data (step 2).
  *
  * The sensor side is a real AF_UNIX SOCK_SEQPACKET socketpair (no
  * listener needed): one end goes in the table, the test writes to the
  * other. The sender runs over tests/fake_sock.h and is never pumped, so a
  * pushed record just stays queued and its stats show it.
- * Implements HRD-01 through HRD-06. */
+ * Implements HRD-01 through HRD-09. */
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -206,6 +211,85 @@ static void test_hrd06_new_client_marks_older(void)
     finish(&fixture);
 }
 
+/* ---- HRD-07: a jump queues the GAP and the reading ----
+ * Light sends 0, then 3: counters 1 and 2 never arrived. The reader logs
+ * sensor_seq_gap once and queues three records: DATA 0, then the hub's
+ * jump GAP, then DATA 3 (PF-26). */
+static void test_hrd07_jump_queues_gap_and_reading(void)
+{
+    reader_fixture fixture;
+    start(&fixture);
+    int sensor_fd = connect_sensor(&fixture);
+    send_reading(sensor_fd, GT_SENSOR_LIGHT, 0, 100);
+    CHECK_EQ(gt_hub_read_message(&fixture.config, &fixture.table, 0), GT_HUB_READ_GOT_MESSAGE);
+    send_reading(sensor_fd, GT_SENSOR_LIGHT, 3, 130);
+    CHECK_EQ(gt_hub_read_message(&fixture.config, &fixture.table, 0), GT_HUB_READ_GOT_MESSAGE);
+    CHECK_EQ(queued_records(&fixture), 3);
+    CHECK_EQ(logged("sensor_seq_gap"), 1);
+    close(sensor_fd);
+    finish(&fixture);
+}
+
+/* ---- HRD-08: the state is saved after each message ----
+ * With a state file in a fresh directory, light's DATA 0 and DATA 1 are
+ * read: the file then says light is known and expects 2 next, which is
+ * what a restarted hub would load (step 2). Soil sent nothing. HRD-01..07
+ * run with no state file, so nothing is saved there. */
+static void test_hrd08_state_saved_after_message(void)
+{
+    char dir[32] = "/tmp/gt-hrd-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char path[64];
+    snprintf(path, sizeof path, "%s/hub.state", dir);
+    gt_hub_state_file state_file = { .path = path, .write_failing = 0 };
+    reader_fixture fixture;
+    start(&fixture);
+    fixture.config.state_file = &state_file;
+    int sensor_fd = connect_sensor(&fixture);
+
+    send_reading(sensor_fd, GT_SENSOR_LIGHT, 0, 100);
+    CHECK_EQ(gt_hub_read_message(&fixture.config, &fixture.table, 0), GT_HUB_READ_GOT_MESSAGE);
+    send_reading(sensor_fd, GT_SENSOR_LIGHT, 1, 110);
+    CHECK_EQ(gt_hub_read_message(&fixture.config, &fixture.table, 0), GT_HUB_READ_GOT_MESSAGE);
+    gt_hub_state saved;
+    CHECK_EQ(gt_hub_state_read(path, &saved), GT_OK);
+    CHECK_EQ(saved.sensors[GT_SENSOR_LIGHT].known, 1);
+    CHECK(saved.sensors[GT_SENSOR_LIGHT].expected_counter == 2);
+    CHECK_EQ(saved.sensors[GT_SENSOR_SOIL].known, 0);
+    CHECK_EQ(logged("hub_state_write_error"), 0);
+
+    close(sensor_fd);
+    finish(&fixture);
+    unlink(path);
+    rmdir(dir);
+}
+
+/* ---- HRD-09: a failing save is logged once, data flows ----
+ * The state file's directory doesn't exist, so every save fails. The
+ * readings are still queued (saving never costs data), and
+ * hub_state_write_error is logged once for the whole failing spell, not
+ * once per message. */
+static void test_hrd09_failed_save_logged_once(void)
+{
+    gt_hub_state_file state_file = { .path = "/tmp/gt-hrd-no-such-dir/hub.state",
+                                     .write_failing = 0 };
+    reader_fixture fixture;
+    start(&fixture);
+    fixture.config.state_file = &state_file;
+    int sensor_fd = connect_sensor(&fixture);
+
+    send_reading(sensor_fd, GT_SENSOR_LIGHT, 0, 100);
+    CHECK_EQ(gt_hub_read_message(&fixture.config, &fixture.table, 0), GT_HUB_READ_GOT_MESSAGE);
+    send_reading(sensor_fd, GT_SENSOR_LIGHT, 1, 110);
+    CHECK_EQ(gt_hub_read_message(&fixture.config, &fixture.table, 0), GT_HUB_READ_GOT_MESSAGE);
+    CHECK_EQ(queued_records(&fixture), 2);
+    CHECK_EQ(logged("hub_state_write_error"), 1);
+    CHECK_EQ(state_file.write_failing, 1);
+
+    close(sensor_fd);
+    finish(&fixture);
+}
+
 static const test_case_t tests[] = {
     { "HRD-01", "a good frame is judged and queued",         test_hrd01_good_frame_queued },
     { "HRD-02", "nothing waiting reads as empty",            test_hrd02_nothing_waiting },
@@ -213,6 +297,9 @@ static const test_case_t tests[] = {
     { "HRD-04", "an oversized frame closes, ipc_bad_message", test_hrd04_oversized_frame_closes },
     { "HRD-05", "a rejected reading queues nothing",         test_hrd05_invalid_reading_not_queued },
     { "HRD-06", "a new connection marks the older one",      test_hrd06_new_client_marks_older },
+    { "HRD-07", "a jump queues the GAP and the reading",     test_hrd07_jump_queues_gap_and_reading },
+    { "HRD-08", "the state is saved after each message",     test_hrd08_state_saved_after_message },
+    { "HRD-09", "a failing save is logged once, data flows", test_hrd09_failed_save_logged_once },
 };
 
 int main(void)

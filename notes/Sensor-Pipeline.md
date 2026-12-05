@@ -121,7 +121,7 @@ In the worst case a read makes 1 try + 3 retries with 3 × 10 ms gaps, so it wai
 - **`gt_ipc_client_open` doesn't connect.** A hub that isn't up yet is not an error (DESIGN.md, Mechanism E: processes tolerate unavailable peers at startup). The first attempt happens on the first send or pump.
 - **GAP needs 2 free slots:** after an overflow, a new reading is accepted only when the ring can hold both the GAP and the reading. This keeps the order: old data, then the GAP, then new data. Otherwise the reading is refused and counted into the same gap.
 - **Close drops the buffer:** `gt_ipc_client_close` sends nothing more. Readings still in the ring are lost, and that's documented, not silent.
-- **Limitation (no app-level ack):** a message the kernel accepted but the hub never `recv()`d before dying is lost. The hub sees the jump in the counter as a `sensor_seq_gap`.
+- **Limitation (no app-level ack):** a message the kernel accepted but the hub never `recv()`d before dying is lost. The hub sees the jump in the counter as a `sensor_seq_gap` and, since PF-26, stores a GAP for it. A *new* hub has no earlier counter to compare with, so it can't see the jump (SoakTargets.md, path 3).
 - **`gt_ipc_client_open_ops` is declared in `ipc_sock.h`, not `ipc.h`** (Step 11). `ipc_sock.h` includes `ipc.h`, so putting it in `ipc.h` would make the two headers include each other. `gt_light_open_bus` sits next to its seam in `light_sensor.h` for the same reason.
 - **Ownership of the ctx:** once `ops` is non-NULL, the client owns the ctx and calls `destroy` exactly once, from `close` or straight away if the client can't be allocated. With NULL ops there's no `destroy` to call, so the caller keeps the ctx.
 - **`send` drains, pushes, then drains again** (Step 18). Draining before the push sends older frames first, which can free the slot the new reading needs, so a reading isn't refused when the hub could already have taken the backlog.
@@ -561,7 +561,7 @@ typedef struct { uint64_t wall_us; uint64_t mono_ms; } gt_hub_clock;
 - `result` holds the unstamped `gt_record`, `has_record`, the event flags, and the numbers the log lines need (`expected_counter`, `last_seen_us`).
 - Value out of range → `GT_ERR_CORRUPT` + `reading_invalid`, and nothing is queued.
 - Same connection, counter below the expected one → dropped (`ipc_duplicate`, no record).
-- Counter above the expected one → queued, and `sensor_seq_gap` is logged.
+- Counter above the expected one → queued, and `sensor_seq_gap` is logged. Since PF-26 (2026-12-04), a GAP record for the missing counters (`counter − expected`) is queued first, on the same or a new connection, stamped like a sensor's GAP.
 - A new `conn_id` for a sensor → `NEW_CLIENT`, and the rx loop closes any older connection for it (`sensor_duplicate_client`). If the counter went back, it's also `sensor_restart` (log only, *Decisions*).
 - A sensor's GAP message → a GAP record stamped with that sensor's last DATA receive time (the earliest the gap could have started, as in PF-07), or now if there is none. The next expected counter is `counter + value`.
 - The first message from a stale sensor → `sensor_resumed`.
@@ -1018,6 +1018,33 @@ Run from the repo directory on the Pi, as the user the service should run as (it
 5. Stop it (ordered shutdown, storage last): `sudo systemctl stop green-thumb`. `sudo systemctl disable green-thumb` stops it starting at boot.
 
 Hand-run tests with `hub_main`, `storage_main` etc. must not run while the service does: the locks make a second copy exit with "already running" (`/run/plantpi` belongs to the service).
+
+`/run/plantpi/hub.state` (56 bytes) appears once the hub has had a message. It's expected, and safe to delete while the service is stopped. The supervisor deletes it at every start anyway (`hub_state_cleared`).
+
+### Hub state across a hub restart (step 2, 2026-12-04)
+SoakTargets.md path 3: messages a sensor already handed to the kernel die with a killed hub's socket, and a new hub used to start with no counters, so it couldn't see the hole.
+- **What's saved:** after every accepted message the hub writes `<run>/hub.state` (`include/hub/hub_state.h`). The file is 56 bytes:
+  - magic `0xA9`, version 1;
+  - for light and soil: known, expected counter, has_data, last DATA read time, last receive time;
+  - a CRC-32.
+
+  It goes to `hub.state.tmp` and is renamed over the old file, so it's always whole. There's no fsync, because the file is on tmpfs. A failed write logs `hub_state_write_error` once and costs no data.
+- **Loading it:** `hub_main HUB_SOCK STORAGE_SOCK [STATE_PATH]` loads the file at start and logs one of these:
+  - `hub_state_loaded light_expected=N soil_expected=M`;
+  - `hub_state_invalid`;
+  - `hub_state_read_error`;
+  - nothing, if there was no file.
+
+  Each known sensor's first message is then judged against the saved counter on a new connection:
+  - a jump gives `sensor_seq_gap` and a stored GAP (PF-26);
+  - a counter that went back gives `sensor_restart`.
+- **Scope:** the supervisor passes `<run>/hub.state` and deletes any old copy right after taking its lock (`hub_state_cleared`, or `hub_state_clear_error`, which doesn't stop start-up). Only a hub restarted within one supervisor run carries on. A fresh start, or a reboot that wipes `/run`, behaves as before.
+- **Tests:** HSE-01–03, HSF-01–04, HAC-23–27, HRD-08–09, SUO-08, SUS-07–08.
+- **Seen in WSL (2026-12-05 UTC):** under `supervisor_main -x light -x soil` with a fake light sensor:
+  1. A stale file was cleared at start.
+  2. Light sent 0–4, then the hub was killed with `kill -9`. The supervisor restarted it 1 s later.
+  3. The new hub logged `hub_state_loaded light_expected=5`. Light then sent 8–9, and the hub logged `sensor_seq_gap expected=5 got=8`.
+  4. `log_verify --sent 0..7` gave PASS with `data=7 gaps=1 gap_readings=3`.
 
 **Decided with E9 (2026-12-02):** `OOMScoreAdjust=-500` for the whole service rather than storage alone (DESIGN.md's wording). Lowering one child's `oom_score_adj` needs root; the service runs as a normal user.
 

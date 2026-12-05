@@ -32,6 +32,17 @@ typedef struct {
  * success, 0 on failure, leaving lock_fd untouched. */
 int  gt_sup_take_lock(const char *sup_sock_path, gt_sup_start_up_fds *fds);
 
+/* Step 2b: delete the hub state file a previous supervisor run left
+ * (step 2 of SoakTargets.md's lost-reading paths). A hub restarted within
+ * this run loads the state its dead predecessor saved; a new run must not
+ * inherit an old run's counters. Call only while holding the lock, so a
+ * second supervisor can never delete a running hub's file. Returns 1 if a
+ * file was removed, 0 if none was there, -1 if it couldn't be removed
+ * (errno says why). It never prints: the caller logs, and carries on
+ * either way, because a stale file at worst makes the hub report a
+ * sensor_restart its sensors' fresh counters would explain. */
+int  gt_sup_remove_stale_state(const char *state_path);
+
 /* Step 3: bind sup.sock into fds->sup_fd and set GT_SUP_SOCK to its path,
  * or print why not. Call only while holding the lock: a sup.sock file
  * already there was left by a supervisor that died, and is removed.

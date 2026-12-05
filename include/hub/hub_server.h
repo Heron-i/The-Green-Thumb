@@ -50,7 +50,9 @@ typedef void (*gt_hub_pass_fn)(void *pass_ctx, uint64_t now_ms);
 
 /* What the loop works with, in one struct so gt_hub_serve takes three
  * arguments rather than six. The loop uses them but owns none of them.
- * on_pass is optional: NULL (as a zero-initialised ctx has) means none. */
+ * on_pass and state_file are optional: NULL (as a zero-initialised ctx
+ * has) means none. With a state_file, the hub's per-sensor state is saved
+ * to it after every accepted message (step 2, hub_state.h). */
 typedef struct {
     gt_hub        *hub;
     gt_hub_sender *sender;
@@ -58,6 +60,7 @@ typedef struct {
     void          *log_ctx;
     gt_hub_pass_fn on_pass;
     void          *pass_ctx;   /* passed to on_pass */
+    gt_hub_state_file *state_file;   /* where to save the hub's state, or NULL */
 } gt_hub_serve_ctx;
 
 /* Run the loop on the calling thread until stop_fd becomes readable

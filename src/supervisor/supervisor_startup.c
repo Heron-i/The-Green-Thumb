@@ -69,6 +69,16 @@ int gt_sup_take_lock(const char *sup_sock_path, gt_sup_start_up_fds *fds)
     return locked;
 }
 
+/* Delete a previous run's hub.state (see supervisor_startup.h). ENOENT
+ * just means there was none, the usual fresh start. */
+int gt_sup_remove_stale_state(const char *state_path)
+{
+    if (unlink(state_path) == 0) {
+        return 1;
+    }
+    return errno == ENOENT ? 0 : -1;
+}
+
 /* Bind sup.sock. Call only while holding its lock: the lock proves no
  * other supervisor is alive, so a sup.sock file already there was left by
  * one that died, and is removed. `struct sockaddr_un` is a Unix-socket

@@ -186,7 +186,7 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
     char *const storage_argv[] = { (char *)paths->storage_program, (char *)options->log_dir,
                                    (char *)paths->storage_sock, NULL };
     char *const hub_argv[] = { (char *)paths->hub_program, (char *)paths->hub_sock,
-                               (char *)paths->storage_sock, NULL };
+                               (char *)paths->storage_sock, (char *)paths->hub_state, NULL };
     char *const light_argv[] = { (char *)paths->light_program, (char *)options->i2c_dev,
                                  (char *)paths->hub_sock, NULL };
     char *const soil_argv[] = { (char *)paths->soil_program, "-d", (char *)options->i2c_dev,
@@ -264,12 +264,33 @@ static int prepare_run_dir(const gt_sup_options *options, gt_sup_paths *paths)
         && ensure_run_dir(options->run_dir);           /* 1. the run directory */
 }
 
+/* Start-up step 2b: delete a previous run's hub.state, so this run's hub
+ * starts fresh and only a hub restarted within this run carries on (step 2
+ * of SoakTargets.md's lost-reading paths). Logs hub_state_cleared if a
+ * file was removed, or hub_state_clear_error if it couldn't be; start-up
+ * goes on either way. Always returns 1, so it chains with `&&`. */
+static int clear_hub_state(const char *state_path)
+{
+    char fields[GT_SUP_PATH_MAX + 32];
+    int removed = gt_sup_remove_stale_state(state_path);
+    if (removed == 1) {
+        snprintf(fields, sizeof fields, "path=%s", state_path);
+        log_line(GT_LOG_INFO, "hub_state_cleared", fields);
+    } else if (removed < 0) {
+        snprintf(fields, sizeof fields, "path=%s errno=%d", state_path, errno);
+        log_line(GT_LOG_WARN, "hub_state_clear_error", fields);
+    }
+    return 1;
+}
+
 /* Start-up steps 2-4: every file descriptor start-up holds, saved in
- * `fds` as each opens so gt_sup_release_start_up can close what did.
- * Stops at the first that fails. Returns 1 if all three succeeded. */
+ * `fds` as each opens so gt_sup_release_start_up can close what did, with
+ * the stale-state clean-up (2b) right after the lock. Stops at the first
+ * that fails. Returns 1 if all of them succeeded. */
 static int open_start_up_fds(const gt_sup_paths *paths, gt_sup_start_up_fds *fds)
 {
     return gt_sup_take_lock(paths->sup_sock, fds)      /* 2. the lock */
+        && clear_hub_state(paths->hub_state)           /* 2b. a previous run's hub.state */
         && gt_sup_open_sup_sock(paths->sup_sock, fds)  /* 3. sup.sock */
         && gt_sup_open_wake_pipes(fds);                /* 4. the wake pipes */
 }
