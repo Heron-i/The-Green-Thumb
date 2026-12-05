@@ -9,7 +9,7 @@
  * log no WARN child_exit), the cause of each exit, and every key=value
  * field. A buffer too small never yields a cut-off line. Pure string
  * building: no processes or sockets. Run under make test / asan /
- * memcheck. Implements SLG-01 through SLG-06.
+ * memcheck. Implements SLG-01 through SLG-07.
  *
  * What these tests cannot prove: that supervisor_main prints these lines
  * for real events (the WSL end-to-end run, step E8, and the Pi, E10). */
@@ -176,6 +176,21 @@ static void test_slg06_small_buffer_untouched(void)
     CHECK_EQ(gt_sup_event_fields(&start, exact, 0), GT_ERR_INVAL);
 }
 
+/* ---- SLG-07: READY logs child_ready at INFO ----
+ * The fault-isolation script (SoakTargets.md C4) times a restart from
+ * the kill to this line, so its name and keys are pinned: a hub (pid
+ * 1001) whose first beat came 250 ms after its fork. A child starting
+ * is normal life, so INFO. */
+static void test_slg07_ready_line(void)
+{
+    const gt_sup_event ready = { .kind = GT_SUP_EV_READY, .child_id = GT_CHILD_HUB, .pid = 1001,
+                                 .value = 250 };
+
+    CHECK(strcmp(gt_sup_event_name(GT_SUP_EV_READY), "child_ready") == 0);
+    CHECK(fields_are(&ready, "child=hub pid=1001 since_start_ms=250"));
+    CHECK_EQ(gt_sup_event_level(&ready), GT_LOG_INFO);
+}
+
 static const test_case_t tests[] = {
     {"SLG-01", "every event kind has its DESIGN.md name", test_slg01_event_names},
     {"SLG-02", "START names the child and its pid", test_slg02_start_fields},
@@ -183,6 +198,7 @@ static const test_case_t tests[] = {
     {"SLG-04", "each other kind puts value under its key", test_slg04_value_keys},
     {"SLG-05", "levels match how bad the event is", test_slg05_levels},
     {"SLG-06", "too small a buffer writes nothing", test_slg06_small_buffer_untouched},
+    {"SLG-07", "READY logs child_ready at INFO", test_slg07_ready_line},
 };
 
 int main(void)

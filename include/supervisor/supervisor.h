@@ -39,6 +39,8 @@ typedef struct {
     int      has_beaten;     /* 1 once the first beat arrives */
     uint32_t progress;       /* from the last accepted beat, for log lines */
     uint32_t stall_ms;       /* from the last accepted beat */
+    uint64_t first_beat_ms;  /* when the first beat arrived (valid once has_beaten) */
+    int      ready_reported; /* 1 once gt_sup_take_ready reported this pid */
 } gt_sup_watch;
 
 /* Start watching a just-forked `pid`: 5 s to send its first beat. Clears what
@@ -125,7 +127,8 @@ typedef enum {
     GT_SUP_EV_DEGRADED,       /* child_degraded: 10th failure in a row */
     GT_SUP_EV_UNKILLABLE,     /* child_unkillable: still not reaped */
     GT_SUP_EV_STOP,           /* child_stop: shutdown sent SIGTERM */
-    GT_SUP_EV_KILL_FORCED     /* child_kill_forced: SIGKILL 5 s after SIGTERM */
+    GT_SUP_EV_KILL_FORCED,    /* child_kill_forced: SIGKILL 5 s after SIGTERM */
+    GT_SUP_EV_READY           /* child_ready: first beat (gt_sup_take_ready only) */
 } gt_sup_event_kind;
 
 /* One event. What pid and value mean per kind is listed in supervisor.c,
@@ -158,6 +161,15 @@ int       gt_sup_beat(gt_supervisor *supervisor, const gt_hb *beat, uint64_t now
  * ops or events, or capacity 0: returns 0, does nothing. */
 size_t    gt_sup_step(gt_supervisor *supervisor, uint64_t now_ms,
                       gt_sup_event events[], size_t event_capacity);
+
+/* Report READY for each running child whose first beat has arrived and has not
+ * been reported yet, in child_id order: pid = the child's pid, value = ms from
+ * its fork to that first beat. Once per start. Kept out of gt_sup_step so
+ * step's events stay as they were. One that doesn't fit waits for a later call
+ * (its value stays exact). Returns how many were written; 0 during shutdown,
+ * for NULL supervisor or events, or capacity 0. */
+size_t    gt_sup_take_ready(gt_supervisor *supervisor, gt_sup_event events[],
+                            size_t event_capacity);
 
 /* Start shutting down (on SIGTERM / SIGINT): from the next step, stop children
  * one at a time in reverse start order, with no restarts. Repeat calls and

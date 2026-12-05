@@ -70,6 +70,8 @@ void gt_sup_watch_start(gt_sup_watch *watch, uint32_t pid, uint64_t now_ms)
     watch->has_beaten = 0;
     watch->progress = 0;
     watch->stall_ms = 0;
+    watch->first_beat_ms = 0;
+    watch->ready_reported = 0;
 }
 
 /* Take one decoded beat for this child (supervisor.h). The pid check is
@@ -91,6 +93,9 @@ int gt_sup_watch_beat(gt_sup_watch *watch, const gt_hb *beat, uint64_t now_ms)
      * must not pull the deadline closer. */
     if (now_ms > watch->last_alive_ms) {
         watch->last_alive_ms = now_ms;
+    }
+    if (!watch->has_beaten) {
+        watch->first_beat_ms = now_ms;   /* for child_ready (gt_sup_take_ready) */
     }
     watch->has_beaten = 1;
     watch->progress = beat->progress;
