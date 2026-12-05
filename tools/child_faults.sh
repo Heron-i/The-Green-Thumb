@@ -38,7 +38,9 @@
 #     readings, for every sensor that was never the target (a killed
 #     sensor's counter starts over by design: SoakTargets.md path 4, the
 #     C6 decision). If any GAP covers all sensors (a storage recovery_gap
-#     uses sensor "all"), the two sensors are checked as one total.
+#     uses sensor "all"), the two sensors are checked as one total; in a
+#     light or soil campaign such a GAP is itself a failure. A missing
+#     *_stop counter= line or a failed log_dump fails by name.
 #   - light or soil target, Pi mode: one hub sensor_restart per injection.
 #
 # Targets checked (DESIGN.md): 100% detected; only the target's PID
@@ -278,7 +280,7 @@ pick() {
 # timings to the arrays the summary reads.
 inject_once() {
     local before after old_pid inject_us exit_line detect_line="" start_line ready_line
-    local exit_ms="" detect_ms="" ready_ms="" reconnect_ms="" contained=1 reconnected=""
+    local exit_ms="" detect_ms="" ready_ms="" fork_to_ready_ms="" reconnect_ms="" contained=1 reconnected=""
     before="$(pid_snapshot)"
     old_pid="$(field "$TARGET" "$before")"
     if [[ -z "$old_pid" ]]; then
@@ -326,6 +328,9 @@ inject_once() {
     else
         ready_ms=$(( (${ready_line%% *} - ${detect_line%% *}) / 1000 ))
     fi
+    # The child's own share of ready_ms: its fork to its first heartbeat, as
+    # the supervisor measured it. The rest is detection plus backoff.
+    fork_to_ready_ms="$(field since_start_ms "$ready_line")"
 
     # Containment: only the target's PID changed, no other child exited.
     after="$(pid_snapshot)"
@@ -363,12 +368,13 @@ inject_once() {
         fi
     fi
 
-    echo "$injection,$TARGET,$MODE,$inject_us,$old_pid,$new_pid,$exit_ms,$detect_ms,$ready_ms,$reconnect_ms,$contained,$reconnected" >>"$CSV"
+    echo "$injection,$TARGET,$MODE,$inject_us,$old_pid,$new_pid,$exit_ms,$detect_ms,$ready_ms,$fork_to_ready_ms,$reconnect_ms,$contained,$reconnected" >>"$CSV"
     exit_times+=("$exit_ms")
     detect_times+=("$detect_ms")
     ready_times+=("$ready_ms")
+    fork_to_ready_times+=("$fork_to_ready_ms")
     reconnect_times+=("$reconnect_ms")
-    echo "  $injection: pid $old_pid -> $new_pid exit=${exit_ms}ms${detect_ms:+ detect=${detect_ms}ms} ready=${ready_ms}ms${reconnect_ms:+ reconnect=${reconnect_ms}ms}"
+    echo "  $injection: pid $old_pid -> $new_pid exit=${exit_ms}ms${detect_ms:+ detect=${detect_ms}ms} ready=${ready_ms}ms (fork->ready ${fork_to_ready_ms}ms)${reconnect_ms:+ reconnect=${reconnect_ms}ms}"
 }
 
 # The data checks after the system has stopped (the header's list).
@@ -407,17 +413,34 @@ check_data() {
     fi
 
     # Per sensor: DATA records and GAP readings from log_dump's CSV
-    # (segment,seq,type,sensor,timestamp_us,value).
-    local tally
-    tally="$("$BUILD/log_dump" "$LOG_DIR" 2>/dev/null | awk -F, '
+    # (segment,seq,type,sensor,timestamp_us,value). The dump goes to a file
+    # first so a log_dump failure is seen, not tallied as an empty log.
+    local dump="$WORK/log_dump.csv" tally
+    if ! "$BUILD/log_dump" "$LOG_DIR" >"$dump" 2>"$WORK/log_dump.err"; then
+        fail "log_dump failed, so no sensor counter checks (see $WORK/log_dump.err)"
+        return
+    fi
+    tally="$(awk -F, '
         NR > 1 && $3 == "DATA" { data[$4]++ }
         NR > 1 && $3 == "GAP"  { gap[$4] += $6 }
         END { printf "light=%d soil=%d all=%d\n", data["light"] + gap["light"],
-                     data["soil"] + gap["soil"], gap["all"] }')"
+                     data["soil"] + gap["soil"], gap["all"] }' "$dump")"
     local light_counter soil_counter
     light_counter="$(field counter "$(grep " light light_stop " "$campaign_log" | tail -n 1)")"
     soil_counter="$(field counter "$(grep " soil_sensor soil_stop " "$campaign_log" | tail -n 1)")"
-    echo "  stored (DATA + GAP readings): $tally; counters: light=$light_counter soil=$soil_counter"
+    echo "  stored (DATA + GAP readings): $tally; counters: light=${light_counter:-none} soil=${soil_counter:-none}"
+
+    # A missing stop line leaves its counter empty, which bash would compare
+    # as "" or count as 0; name it instead, and skip comparisons that need it.
+    local light_counter_ok=1 soil_counter_ok=1
+    if [[ ! "$light_counter" =~ ^[0-9]+$ ]]; then
+        fail "no 'light light_stop counter=' line in the campaign log ($campaign_log)"
+        light_counter_ok=0
+    fi
+    if [[ ! "$soil_counter" =~ ^[0-9]+$ ]]; then
+        fail "no 'soil_sensor soil_stop counter=' line in the campaign log ($campaign_log)"
+        soil_counter_ok=0
+    fi
 
     local stored_light stored_soil stored_all
     stored_light="$(field light "$tally")"
@@ -425,14 +448,22 @@ check_data() {
     stored_all="$(field all "$tally")"
     if [[ "$TARGET" == "light" || "$TARGET" == "soil" ]]; then
         local other=soil other_counter="$soil_counter" other_stored="$stored_soil"
-        [[ "$TARGET" == "soil" ]] && { other=light; other_counter="$light_counter"; other_stored="$stored_light"; }
-        if (( stored_all == 0 )) && [[ "$other_counter" != "$other_stored" ]]; then
+        local other_counter_ok="$soil_counter_ok"
+        [[ "$TARGET" == "soil" ]] && { other=light; other_counter="$light_counter";
+                                       other_stored="$stored_light"; other_counter_ok="$light_counter_ok"; }
+        if (( stored_all > 0 )); then
+            # Only a storage restart writes a GAP for sensor "all", and storage
+            # is never the target here: a containment problem, not a skip.
+            fail "unexpected storage recovery GAP (sensor all, $stored_all readings) during a $TARGET campaign"
+        elif (( other_counter_ok )) && [[ "$other_counter" != "$other_stored" ]]; then
             fail "$other: counter=$other_counter but stored $other_stored (DATA + GAP)"
         fi
         local restarts
         restarts="$(grep -c " hub sensor_restart" "$campaign_log")"
         (( restarts == COUNT )) || fail "$restarts hub sensor_restart lines for $COUNT injections"
         "$BUILD/log_verify" --cadence "$LOG_DIR" | grep "^cadence" | sed 's/^/  /'
+    elif (( ! light_counter_ok || ! soil_counter_ok )); then
+        echo "  (counter vs. stored comparison skipped: a stop line is missing, see above)"
     elif (( stored_all > 0 )); then
         local counter_total=$(( light_counter + soil_counter ))
         local stored_total=$(( stored_light + stored_soil + stored_all ))
@@ -449,10 +480,11 @@ check_data() {
 # The summary against DESIGN.md's targets, then exit.
 finish() {
     injection="summary"
-    local exit_stats detect_stats ready_stats reconnect_stats
+    local exit_stats detect_stats ready_stats fork_to_ready_stats reconnect_stats
     exit_stats="$(percentiles "${exit_times[@]}")"
     detect_stats="$(percentiles "${detect_times[@]}")"
     ready_stats="$(percentiles "${ready_times[@]}")"
+    fork_to_ready_stats="$(percentiles "${fork_to_ready_times[@]}")"
     reconnect_stats="$(percentiles "${reconnect_times[@]}")"
     local detected="${#ready_times[@]}"
     echo "detected and restarted: $detected/$COUNT"
@@ -469,6 +501,9 @@ finish() {
         [[ "$ready_stats" == "n=0" ]] || (( $(pick max "$ready_stats") < READY_AFTER_DETECT_MAX_MS )) \
             || fail "healthy-again max $(pick max "$ready_stats") ms >= $READY_AFTER_DETECT_MAX_MS"
     fi
+    # No target of its own: it shows whether a slow restart was the child
+    # starting up or the supervisor (detection + backoff) before the fork.
+    echo "fork -> first heartbeat ms:  $fork_to_ready_stats (child startup, information only)"
     if [[ "$reconnect_stats" != "n=0" ]]; then
         echo "child_start -> peer reconnect ms: $reconnect_stats (target max <= $RECONNECT_MAX_MS)"
         (( $(pick max "$reconnect_stats") <= RECONNECT_MAX_MS )) \
@@ -495,10 +530,11 @@ if [[ "$LOCAL" -eq 0 ]]; then
     sudo_keeper_pid=$!
 fi
 
-echo "injection,target,mode,inject_us,old_pid,new_pid,exit_ms,detect_ms,ready_ms,reconnect_ms,contained,reconnected" >"$CSV"
+echo "injection,target,mode,inject_us,old_pid,new_pid,exit_ms,detect_ms,ready_ms,fork_to_ready_ms,reconnect_ms,contained,reconnected" >"$CSV"
 exit_times=()
 detect_times=()
 ready_times=()
+fork_to_ready_times=()
 reconnect_times=()
 
 campaign_start_us=""

@@ -18,7 +18,7 @@ The remaining work, rebalanced so both partners get hands-on Pi time. Rule: an i
 | When | Lucas | Lily |
 |---|---|---|
 | **Before the soak, due Sat 12-05 12:00** | Rung 5 with the plant (C2) + O6 calibration; soil `sample_stats` (copy the light version's pattern: **ready to copy since 2026-12-04**, see C2); O7 decision | PF-23 and PF-24 (L3); light `sample_stats` (L2); `soak_monitor.sh` (L5: code ✅ 2026-12-04, Pi check left); O1–O5. **✅ All done 2026-12-05** (Pi checks in L2, L3, L5, O4, O5) |
-| **Before the soak, Sat 12-05 afternoon** | C4 fault-isolation runs (at least containment and restart time) | — |
+| **Before the soak, Sat 12-05 afternoon** | C4 fault-isolation runs (at least containment and restart time). **✅ Pre-soak part done 2026-12-05; the rest of C4 is after the soak (see C4)** | — |
 | **Sat 12-05 afternoon, joint** | Phase 5 rehearsal (2–4 h) | Phase 5 rehearsal |
 | **Soak start** | Sat 12-05 evening (Sun 12-06 morning at the latest) | |
 | **During the soak (weekend, 12-05 to 12-07)** | `soak_report.sh` (Phase 4, moved from joint); the analysis engine as an offline tool that reads the log, like `log_verify`; the domain-specific metric results | README; DESIGN.md update; EVALUATION.md sections that don't need soak data |
@@ -158,6 +158,20 @@ From DESIGN.md's *Mechanism D* rows and *Data loss and corruption* table:
 ### C4. Individual process termination (needs L1)
 Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, before the soak relies on them: at least containment, crash detection and restart time, hang detection, and no restart storm. Includes the fault-injector script.
 
+**◐ Pre-soak part complete (Lucas, 2026-12-04/05); C4 is NOT fully complete.** Built:
+- The supervisor logs `child_ready child=X pid=N since_start_ms=V` once per start, at the new child's first heartbeat (`gt_sup_take_ready`; SRY-01–06, SLG-07). This is the end point of the restart-time target.
+- `tools/child_faults.sh kill|stop TARGET COUNT [--local BUILD_DIR]`. Per injection it checks detection, restart, containment (only the target's PID changes) and, for hub and storage, peer reconnect. At the end it checks the data: `log_verify --sent`, `dropped=0`, and counter = DATA + GAP for every sensor that wasn't the target. Injections are 65–90 s apart, so each one gets the 1 s backoff.
+
+Still owed after the soak:
+- A **no restart storm** mode (DESIGN.md: a child that exits at once, 10 min, ≤ 25 restarts) and the socket-close "disconnect" injection.
+- The full counts: 50 kills and 20 hangs per process (about 6 h of Pi time).
+- The run results in Sensor-Pipeline.md's Status.
+
+**✅ Script fixes 2026-12-05 (Lily):**
+- `check_data` now fails by name on a missing `*_stop counter=` line or a failed `log_dump`, and on a storage recovery GAP during a light or soil campaign. Before, these failed with misleading counts or not at all.
+- `since_start_ms` is kept as a `fork_to_ready_ms` CSV column and summary line (child startup vs. detection + backoff).
+- Checked with WSL `--local` runs (`kill hub 1`, `stop storage 1`: 0 failed checks) and a throwaway harness driving `check_data` through four cases.
+
 ### C5. Hardware and storage failure checks
 Not needed for the 48 h soak:
 - Power-pull tests (20 pulls) and the remaining fault-injection rows.
@@ -269,7 +283,7 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 |---|---|---|
 | Soil readings reach storage on the Pi (rung 5) | ☐ | The plant; C2 |
 | Soil unplug / replug handled | ◐ (SLH tests in WSL; pending GAP at stop SLS-08/09, 2026-12-04) | On the Pi, with the plant |
-| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05) | C4 (fault-isolation tests) |
+| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05; C4 pre-soak part: `child_ready` and `tools/child_faults.sh`, 2026-12-05) | The rest of C4: restart-storm mode, full kill/hang counts, results recorded |
 | Heartbeats from every process | ✅ (all four beat on the Pi under the supervisor, 2026-12-03; storage's stopped beats caught as `heartbeat_timeout`) | — |
 
 **Paths that still lose readings without a GAP:**
