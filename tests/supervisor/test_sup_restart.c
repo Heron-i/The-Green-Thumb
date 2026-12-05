@@ -9,9 +9,13 @@
  * an unkillable child is reported every 5 s and never replaced; failed
  * starts and the 10th failure in a row are reported; 60 s of health
  * resets the count; and exits that don't fit in this pass's events wait
- * for the next pass instead of being lost. Runs against tests/fake_proc.h
- * with scripted exits; time is passed in, so nothing sleeps. Run under
- * make test / asan / memcheck. Implements SRS-01 through SRS-12.
+ * for the next pass instead of being lost. Every one of the four children
+ * is watched and replaced the same way, a restarted child is judged only
+ * by its own beats, and a child that crashes at once on every start is
+ * held to a handful of restarts in 10 minutes by gt_sup_step itself.
+ * Runs against tests/fake_proc.h with scripted exits; time is passed in,
+ * so nothing sleeps. Run under make test / asan / memcheck. Implements
+ * SRS-01 through SRS-15.
  *
  * What these tests cannot prove: that a real SIGKILL ends a real process
  * or that waitpid reports it this way (step E5), or the shutdown order
@@ -560,6 +564,181 @@ static void test_srs12_spawn_errors_degrade(void)
     CHECK_EQ(events[0].child_id, GT_CHILD_HUB);
 }
 
+/* ---- SRS-13: every child is timed out and replaced ----
+ * For each of storage, hub, light and soil in turn (each on a fresh
+ * supervisor): that child stops beating while the other three keep on.
+ * At last beat + 4999 nothing happens; at + 5000 one TIMEOUT for that
+ * child and one SIGKILL to its pid, and no other child is touched. Once
+ * reaped, it starts again 1 s later with the same argv and a new pid.
+ * SRS-03 shows this for light only; this proves no child is left out. */
+static void test_srs13_every_child_watched(void)
+{
+    /* Each child's argv and bring-up pid, indexed by gt_child_id (entry 0
+     * unused, like gt_supervisor's children array). */
+    char *const *const argv_for_child[GT_CHILD_COUNT + 1] = {
+        NULL, STORAGE_ARGV, HUB_ARGV, LIGHT_ARGV, SOIL_ARGV };
+    const uint32_t pid_for_child[GT_CHILD_COUNT + 1] = {
+        0u, STORAGE_PID, HUB_PID, LIGHT_PID, SOIL_PID };
+
+    /* Invariant: every child before silent_child_id was killed on time
+     * and replaced. */
+    for (uint8_t silent_child_id = GT_CHILD_STORAGE; silent_child_id <= GT_CHILD_COUNT;
+         silent_child_id++) {
+        gt_supervisor supervisor;
+        fake_proc fake;
+        gt_sup_event events[GT_SUP_STEP_EVENTS_MAX];
+        uint64_t last_beat_ms = setup_all_running(&supervisor, &fake);
+        uint64_t kill_ms = last_beat_ms + GT_SUP_HEARTBEAT_TIMEOUT_MS;
+
+        run_quietly(&supervisor, silent_child_id, last_beat_ms, kill_ms);
+        beat_all_except(&supervisor, silent_child_id, kill_ms - 1u);
+        CHECK_EQ(gt_sup_step(&supervisor, kill_ms - 1u, events, GT_SUP_STEP_EVENTS_MAX), 0u);
+        CHECK_EQ(fake.kill_calls, 0);
+
+        beat_all_except(&supervisor, silent_child_id, kill_ms);
+        CHECK_EQ(gt_sup_step(&supervisor, kill_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+        CHECK_EQ(events[0].kind, GT_SUP_EV_TIMEOUT);
+        CHECK_EQ(events[0].child_id, silent_child_id);
+        CHECK_EQ(events[0].pid, pid_for_child[silent_child_id]);
+        CHECK_EQ(fake.kill_calls, 1);
+        CHECK_EQ(fake.killed_pid[0], pid_for_child[silent_child_id]);
+        CHECK_EQ(fake.killed_signal[0], SIGKILL);
+
+        uint64_t reap_ms = kill_ms + 100u;
+        fake_proc_push_exit(&fake, pid_for_child[silent_child_id], 0, SIGKILL);
+        beat_all_except(&supervisor, silent_child_id, reap_ms);
+        CHECK_EQ(gt_sup_step(&supervisor, reap_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+        CHECK_EQ(events[0].kind, GT_SUP_EV_EXIT);
+        CHECK_EQ(events[0].child_id, silent_child_id);
+        CHECK_EQ(events[0].killed_by_supervisor, 1);
+        CHECK_EQ(events[0].value, GT_SUP_BACKOFF_MIN_MS);
+
+        uint64_t restart_ms = reap_ms + GT_SUP_BACKOFF_MIN_MS;
+        beat_all_except(&supervisor, silent_child_id, restart_ms);
+        CHECK_EQ(gt_sup_step(&supervisor, restart_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+        CHECK_EQ(events[0].kind, GT_SUP_EV_START);
+        CHECK_EQ(events[0].child_id, silent_child_id);
+        CHECK_EQ(events[0].pid, FIRST_RESTART_PID);
+        CHECK_EQ(fake.spawn_count, GT_CHILD_COUNT + 1);
+        CHECK(fake.spawned_argv[GT_CHILD_COUNT] == argv_for_child[silent_child_id]);
+        CHECK_EQ(fake.kill_calls, 1);
+    }
+}
+
+/* ---- SRS-14: a restart ignores the old pid's beats ----
+ * The hub crashes and is restarted with a new pid. A late beat from the
+ * old pid (still sitting in sup.sock) is dropped, so it can't keep the
+ * new hub alive: if the new hub stays silent it is not killed at its
+ * fork + 4999, and is killed (TIMEOUT, new pid) at fork + 5000. SDL-04
+ * shows the drop on a bare watch; this shows it through gt_sup_step. */
+static void test_srs14_restart_ignores_old_pid(void)
+{
+    gt_supervisor supervisor;
+    fake_proc fake;
+    gt_sup_event events[GT_SUP_STEP_EVENTS_MAX];
+    uint64_t crash_ms = setup_all_running(&supervisor, &fake);
+
+    fake_proc_push_exit(&fake, HUB_PID, CRASH_EXIT_CODE, 0);
+    CHECK_EQ(gt_sup_step(&supervisor, crash_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+    CHECK_EQ(events[0].kind, GT_SUP_EV_EXIT);
+
+    uint64_t fork_ms = crash_ms + GT_SUP_BACKOFF_MIN_MS;
+    beat_all_except(&supervisor, 0, fork_ms);
+    CHECK_EQ(gt_sup_step(&supervisor, fork_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+    CHECK_EQ(events[0].kind, GT_SUP_EV_START);
+    CHECK_EQ(events[0].pid, FIRST_RESTART_PID);
+
+    gt_hb old_pid_beat = { .type = GT_HB_BEAT, .child_id = GT_CHILD_HUB, .pid = HUB_PID,
+                           .progress = 1, .stall_ms = 0 };
+    CHECK_EQ(gt_sup_beat(&supervisor, &old_pid_beat, fork_ms + 100u), 0);
+    CHECK_EQ(supervisor.children[GT_CHILD_HUB].watch.has_beaten, 0);
+
+    uint64_t kill_ms = fork_ms + GT_SUP_HEARTBEAT_TIMEOUT_MS;
+    run_quietly(&supervisor, GT_CHILD_HUB, fork_ms, kill_ms);
+    beat_all_except(&supervisor, GT_CHILD_HUB, kill_ms - 1u);
+    CHECK_EQ(gt_sup_step(&supervisor, kill_ms - 1u, events, GT_SUP_STEP_EVENTS_MAX), 0u);
+
+    beat_all_except(&supervisor, GT_CHILD_HUB, kill_ms);
+    CHECK_EQ(gt_sup_step(&supervisor, kill_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+    CHECK_EQ(events[0].kind, GT_SUP_EV_TIMEOUT);
+    CHECK_EQ(events[0].child_id, GT_CHILD_HUB);
+    CHECK_EQ(events[0].pid, FIRST_RESTART_PID);
+    CHECK_EQ(fake.kill_calls, 1);
+    CHECK_EQ(fake.killed_pid[0], FIRST_RESTART_PID);
+}
+
+/* How long SRS-15 runs, how often it steps, and the most hub restarts
+ * DESIGN.md's Evaluation plan ("No restart storm") allows in that time. */
+#define STORM_RUN_MS      600000u
+#define STORM_STEP_MS     100u
+#define STORM_MAX_STARTS  25
+
+/* ---- SRS-15: a crash loop starts <= 25 times in 10 min ----
+ * The hub exits with code 1 the moment it starts, every time; the other
+ * three keep beating. gt_sup_step runs every 100 ms for 10 simulated
+ * minutes. Every restart comes no sooner than the wait its EXIT reported,
+ * and within one step after it; there are at most 25 restarts; the hub
+ * reaches the degraded state, reported exactly once; and no other child
+ * is ever stopped or restarted. SBO-07 proves the same bound from the
+ * backoff numbers alone; this proves gt_sup_step really waits them. */
+static void test_srs15_crash_loop_bounded(void)
+{
+    gt_supervisor supervisor;
+    fake_proc fake;
+    gt_sup_event events[GT_SUP_STEP_EVENTS_MAX];
+    uint64_t loop_start_ms = setup_all_running(&supervisor, &fake);
+
+    int hub_starts = 0;
+    int degraded_reports = 0;
+    int other_child_events = 0;
+    int restart_too_early = 0;
+    int restart_too_late = 0;
+    uint64_t last_exit_ms = 0;
+    uint32_t last_wait_ms = 0;
+
+    fake_proc_push_exit(&fake, HUB_PID, CRASH_EXIT_CODE, 0);
+    /* Invariant: every event reported before now_ms has been counted, and
+     * every hub started before now_ms has had its exit queued. */
+    for (uint64_t now_ms = loop_start_ms; now_ms < loop_start_ms + STORM_RUN_MS;
+         now_ms += STORM_STEP_MS) {
+        beat_all_except(&supervisor, GT_CHILD_HUB, now_ms);
+        size_t event_count = gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX);
+
+        /* Invariant: events[0..event_index-1] have been counted. */
+        for (size_t event_index = 0; event_index < event_count; event_index++) {
+            const gt_sup_event *event = &events[event_index];
+            if (event->child_id != GT_CHILD_HUB) {
+                other_child_events++;
+            } else if (event->kind == GT_SUP_EV_EXIT) {
+                last_exit_ms = now_ms;
+                last_wait_ms = event->value;
+            } else if (event->kind == GT_SUP_EV_DEGRADED) {
+                degraded_reports++;
+            } else if (event->kind == GT_SUP_EV_START) {
+                hub_starts++;
+                uint64_t waited_ms = now_ms - last_exit_ms;
+                if (waited_ms < last_wait_ms) {
+                    restart_too_early++;
+                }
+                if (waited_ms >= (uint64_t)last_wait_ms + STORM_STEP_MS) {
+                    restart_too_late++;
+                }
+                fake_proc_push_exit(&fake, event->pid, CRASH_EXIT_CODE, 0);
+            }
+        }
+    }
+
+    CHECK(hub_starts > 0);
+    CHECK(hub_starts <= STORM_MAX_STARTS);
+    CHECK_EQ(restart_too_early, 0);
+    CHECK_EQ(restart_too_late, 0);
+    CHECK_EQ(degraded_reports, 1);
+    CHECK(gt_sup_is_degraded(supervisor.children[GT_CHILD_HUB].failures));
+    CHECK_EQ(other_child_events, 0);
+    CHECK_EQ(fake.kill_calls, 0);
+    CHECK_EQ(fake.spawn_count, GT_CHILD_COUNT + hub_starts);
+}
+
 static const test_case_t tests[] = {
     {"SRS-01", "a crashed hub restarts alone, after 1 s", test_srs01_crash_restarts_alone},
     {"SRS-02", "crashes in a row wait 1, 2, then 4 s", test_srs02_backoff_grows},
@@ -575,6 +754,9 @@ static const test_case_t tests[] = {
     {"SRS-10", "every exit in one pass is reaped", test_srs10_all_exits_reaped},
     {"SRS-11", "an exit that doesn't fit waits, not lost", test_srs11_exit_waits_for_room},
     {"SRS-12", "10 spawn errors in a row are DEGRADED too", test_srs12_spawn_errors_degrade},
+    {"SRS-13", "every child is timed out and replaced", test_srs13_every_child_watched},
+    {"SRS-14", "a restart ignores the old pid's beats", test_srs14_restart_ignores_old_pid},
+    {"SRS-15", "a crash loop starts <= 25 times in 10 min", test_srs15_crash_loop_bounded},
 };
 
 int main(void)
