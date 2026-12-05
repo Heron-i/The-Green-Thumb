@@ -21,7 +21,7 @@ The remaining work, rebalanced so both partners get hands-on Pi time. Rule: an i
 | **Before the soak, Sat 12-05 afternoon** | C4 fault-isolation runs (at least containment and restart time). **✅ Pre-soak part done 2026-12-05; the rest of C4 is after the soak (see C4)** | — |
 | **Sat 12-05 afternoon, joint** | Phase 5 rehearsal (2–4 h) | Phase 5 rehearsal |
 | **Soak start** | Sat 12-05 evening (Sun 12-06 morning at the latest) | |
-| **During the soak (weekend, 12-05 to 12-07)** | `soak_report.sh` (Phase 4, moved from joint); the analysis engine as an offline tool that reads the log, like `log_verify`; the domain-specific metric results | README; DESIGN.md update; EVALUATION.md sections that don't need soak data |
+| **During the soak (weekend, 12-05 to 12-07)** | `soak_report.sh` (Phase 4, moved from joint); the analysis engine as an offline tool that reads the log, like `log_verify` (**◐ built 2026-12-04 as `plant_analyze`; tests and the C3 fixes owed, see C3**); the domain-specific metric results | README; DESIGN.md update; EVALUATION.md sections that don't need soak data |
 | **After the soak** | Run `soak_report.sh` and the analysis engine on the soak log | Pipeline evaluation runs (L5: IPC latency, throughput, the (N, T) comparison) |
 
 **Fallbacks:**
@@ -154,6 +154,25 @@ From DESIGN.md's *Mechanism D* rows and *Data loss and corruption* table:
 - I2C failure-rate reporting per sensor (first-attempt failure rate; < 0.1% skipped).
 - Sensor accuracy rows (light and soil).
 - The analysis engine (plant-care alerts): not needed for the soak.
+
+**◐ Code 2026-12-04 (Lucas, PR #166); reviewed 2026-12-05 (Lily). Not complete: no tests yet.** Built:
+- **I2C counts:** each driver counts reads, first-attempt failures and reads that failed every retry. The light and soil loops log `i2c_stats reads= first_fail= failed=` with every `sample_stats` line and at stop.
+- **Probe evaluation lines:** `light_probe` / `soil_probe` print the repeatability CV against DESIGN.md's limit (2% light, 5% soil); `light_probe -r LUX` prints accuracy against a reference meter (±20%).
+- **`plant_analyze LOG_DIR`:** an offline replay (decided above: like `log_verify`, not a supervised process). It prints:
+  - `ALERT` lines: `soil_dry`, `soil_overwatered`, `low_light`, `analysis_insufficient_data`, `sensor_offline` / `sensor_online`;
+  - `HOUR` soil means (drift) and `WATERING` rises (halfway within 2 samples);
+  - a SUMMARY block.
+- **64c47c4:** removed the merge leftovers on main (a duplicated `gt_soil_loop_tick_us` declaration, the jitter-window check run twice per tick, an unused `mono_us`).
+
+Open from the review, all due 2026-12-05 before the soak starts:
+1. **Tests (blocks C3).** Nothing under `tests/` covers the new code: the alert rules (scripted records, DESIGN.md's *Plant-care alert correctness* method), `soil_summary`, `log_read` (via `tests/fake_file.h`), `gt_probe_cv_percent` / `gt_probe_error_percent`, `-r` parsing, the driver counts and `i2c_stats`.
+2. **`i2c_stats` counts offline probes for light only.** The light probe calls `gt_light_read` (counted as reads and failures); soil's probe uses reinit only (not counted). DESIGN.md's *I2C read failure rate* row now says only scheduled reads count, and skipped samples come from GAP readings. Light's probe path must stop counting to match.
+3. **False alerts on the soak replay (DESIGN.md target: 0).**
+   - Partial first and last days always give `analysis_insufficient_data`. Decide whether that counts as an alert.
+   - A partial day's lux-hours are scaled up as if light were even across the day. Proposed: judge only days with near-full coverage.
+   - The low-light threshold (6000 lux-h/day) and the soil dry/wet thresholds are placeholders until O6 and the soak's light data.
+4. ~~`analysis.c` hard-coded `raw / 1.2`~~ **✅ 2026-12-05:** uses `gt_light_raw_to_lux`.
+5. **Docs:** DESIGN.md updated 2026-12-05 (the Analysis failure rows, *Plant-care alert correctness*, *I2C read failure rate*, *Sensor accuracy* tools). Still wrong: `analysis.h` and `plant_analyze_main.c` cite "SoakTargets.md V9–V12", which don't exist; they should point to C3.
 
 ### C4. Individual process termination (needs L1)
 Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, before the soak relies on them: at least containment, crash detection and restart time, hang detection, and no restart storm. Includes the fault-injector script.

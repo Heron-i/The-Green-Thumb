@@ -108,7 +108,7 @@ flowchart TB
 
 | Requirement (Green Thumb) | Mechanism | Implementing component | Justification | Measured by / target |
 |---|---|---|---|---|
-| One component crashing must not take down Green Thumb | Separate `light_sensor`, `soil_sensor`, `hub` and `storage` processes, each with its own address space, under one `supervisor` (the planned analysis engine joins them when it lands) | all processes + supervisor | A memory bug or unexpected failure in one component cannot directly corrupt another process's memory. The remaining services can continue doing useful work while the failed process restarts | 50 random `kill -9`s per process: only targeted process exits; all unrelated processes remain alive |
+| One component crashing must not take down Green Thumb | Separate `light_sensor`, `soil_sensor`, `hub` and `storage` processes, each with its own address space, under one `supervisor` (the analysis engine runs offline for now, as `plant_analyze`; it joins them when it becomes a live process) | all processes + supervisor | A memory bug or unexpected failure in one component cannot directly corrupt another process's memory. The remaining services can continue doing useful work while the failed process restarts | 50 random `kill -9`s per process: only targeted process exits; all unrelated processes remain alive |
 | Sensor communication must continue during failures elsewhere | Hub runs independently and communicates with other services through Unix-domain sockets | hub process | Sensor readings and heartbeats should not stop because storage (or, later, the analysis engine) has crashed | Kill each non-hub child (storage, a sensor) for 60 s: hub remains responsive and continues receiving sensor messages. The supervisor is the exception: when it dies, `PR_SET_PDEATHSIG` stops every child and systemd restarts the whole group (*Failure-mode table → Supervisor itself crashes*) |
 | Failed components must recover automatically | Supervisor detects process exit and restarts it with bounded backoff | supervisor | A household appliance cannot require the user to SSH into the Pi every time a component crashes | 50 injected crashes: 100% detected and restarted; restart < 2 s under normal conditions |
 | Restarts must not corrupt persistent state | Storage owns the log exclusively; other processes send requests rather than writing files directly | storage process + `storage.sock` | Giving one process ownership of persistent storage prevents multiple processes from racing over the log and keeps Mechanism D's crash-recovery rules intact | Repeatedly kill/restart the hub and both sensor processes during writes: 0 corrupt log records |
@@ -174,8 +174,8 @@ Log format for every component: `timestamp level component event key=value`. `ti
 | SoC | Thermal throttling | `get_throttled` bits 2 / 18; `measure_temp` above 80 °C | Log it; jitter results are reported with throttled periods marked | `thermal_throttled` |
 | System clock | Wrong time after a reboot (no real-time clock) | NTP sync status from `adjtimex` | Store readings anyway (seq keeps their order) and log the unsynced period | `clock_unsynced`, `clock_synced` |
 | System clock | Clock jumps while running (NTP step) | `CLOCK_REALTIME` delta disagrees with the `CLOCK_MONOTONIC` delta | Keep stamping (`seq` keeps the order) and log the jump size | `clock_jump` |
-| Analysis (planned) | Reads the live segment mid-write (partial tail) | Trailing bytes < 24, or a CRC failure on the last record | Read only whole records with a good CRC; retry on the next cycle | `analysis_partial_tail` |
-| Analysis (planned) | Not enough data in the window (gaps, sensor offline) | Fraction of the window covered by GAP records or offline periods | Report "insufficient data" instead of a dry or low-light alert | `analysis_insufficient_data` |
+| Analysis (offline, `plant_analyze`) | Reads a segment that ends mid-record, or a damaged record | Trailing bytes < 24; a record that fails decode (magic, version or CRC); a segment with a bad header | Read only whole records with a good CRC; skip a bad record or a bad segment and keep reading (analysis wants every reading it can get); run on a stopped log or a copy. **Planned with the live process:** retry the partial tail on the next cycle | Counted in `plant_analyze`'s SUMMARY: `partial_tails`, `bad_records`, `bad_segments` (planned live: `analysis_partial_tail`) |
+| Analysis (offline, `plant_analyze`) | Not enough data in the window (gaps, sensor offline) | Light: the share of a UTC day covered by DATA readings. Soil: a soil GAP, or one for all sensors, resets the readings counted toward `soil_dry` | Report "insufficient data" instead of a low-light verdict when over `insufficient_pct` of the day is missing (50%, placeholder); a dry alert never counts missing readings | `analysis_insufficient_data` |
 | Analysis (planned) | Process crashes or hangs | SIGCHLD, or no heartbeat for 5 s | Supervisor restarts it; sensors and storage are unaffected | `child_exit` / `heartbeat_timeout` |
 
 ## Storage and data
@@ -509,14 +509,14 @@ This covers the *Failure-mode table → Sensor (I2C)* and *Hub (sensor goes quie
 
 | Measurement | Method | Target |
 |---|---|---|
-| I2C read failure rate | Count `i2c_read_error` and skipped samples per sensor over the 72 h soak | Report the first-attempt failure rate; < 0.1% of samples skipped after 3 retries |
+| I2C read failure rate | Each sensor process logs `i2c_stats reads=N first_fail=F failed=S` with every `sample_stats` line (light every 10 min, soil every 60 min) and at stop: totals of scheduled reads since the process started (offline probes are not counted). First-attempt failure rate = F / N from each run's last line; skipped samples are the sensor's GAP readings in the log (`log_dump`), over its slots (DATA + GAP). A restarted process starts its counts again, so a run with restarts sums the last line of each PID | Report the first-attempt failure rate; < 0.1% of samples skipped after 3 retries |
 | Retry, skip and offline logic | Fake I2C bus fails the Nth operation: a single failure, 3 failures in a row, 10 in a row, then recovery | Single failures are recovered by retry with no skipped sample; skip after 3 retries; `sensor_offline` after 10 consecutive failures; `sensor_online` on the first good read |
 | Unplug and replug on the real Pi | Pull each sensor's STEMMA cable for 60 s, 10 times per sensor | Hub logs `sensor_timeout` within its timeout + 1 s (3 s light, 180 s soil); other sensor unaffected; `sensor_online` ≤ 6 s after replug (5 s retry period); 0 process crashes |
 | Bring-up check | `light_probe` (and a soil probe when the driver lands) on each fresh install | All checklist steps PASS |
 
 ### Sensor accuracy
 
-These measurements show the raw counts mean something before the analysis engine relies on them. The method and spread are reported along with pass/fail, because the reference instruments are cheap.
+These measurements show the raw counts mean something before the analysis engine relies on them. The method and spread are reported along with pass/fail, because the reference instruments are cheap. Tools: `light_probe` and `soil_probe` print the repeatability CV against its limit under check 4 (`-n` readings at `-p` ms), and `light_probe -r LUX` prints the mean's % error against a reference meter reading, one light level per run. These lines say PASS or FAIL but don't change the probe's exit code. `plant_analyze` reports watering response (`WATERING` lines: samples to climb half the dry..wet span) and drift (`HOUR` means and the largest hour-to-hour step) from a stored log.
 
 | Measurement | Method | Target |
 |---|---|---|
@@ -527,9 +527,9 @@ These measurements show the raw counts mean something before the analysis engine
 | Watering response | Water a dry pot during logging | Reading moves at least halfway from the dry range to the watered range within 2 soil samples (≤ 2 min) |
 | Drift | Sealed, unwatered pot logged over the 72 h soak | Report the trend; no step changes that aren't explained by the environment |
 
-### Plant-care alert correctness (planned, later milestone)
+### Plant-care alert correctness
 
-The analysis engine is on the diagram as a later milestone, so these targets are committed now and measured when it lands. Every test replays recorded or synthetic logs through the engine on a dev machine, so no hardware is needed, and the same input always gives the same output.
+The analysis engine is built (2026-12-04) as an **offline tool**, `plant_analyze <log_dir>`, which replays a stored log the way `log_verify` reads it; running it as a supervised process (the diagram's *Analysis engine*) stays a later milestone. It is pure logic driven by record timestamps (`src/analysis/analysis.c`), so every test replays recorded or synthetic logs through the engine on a dev machine, no hardware is needed, and the same input always gives the same output. It prints one line per alert: `soil_dry` / `soil_dry_cleared` (raw below the dry threshold for 3 readings in a row; clears 3 readings above it plus a hysteresis band), `soil_overwatered` / `soil_overwatered_cleared` (above the wet threshold for over 48 h), `low_light` (a UTC day's light total in lux-hours below the threshold), `analysis_insufficient_data` (instead of `low_light`) and `sensor_offline` / `sensor_online` (no DATA for longer than the hub's timeout: 3 s light, 180 s soil, or a GAP that long). The dry, wet and low-light thresholds are placeholders until the soil calibration (O6 in notes/SoakTargets.md) and the soak's light data set them; each can be given on the command line (`-d`, `-w`, `-l`, `-i`).
 
 | Measurement | Method | Target |
 |---|---|---|

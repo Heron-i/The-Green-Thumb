@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "light_sensor.h"   /* gt_light_raw_to_lux: the one raw -> lux formula */
+
 /* Most empty days reported for one jump in time (a clock that leapt
  * ahead), so a bad timestamp can't flood the output. */
 #define MAX_SKIPPED_DAYS 31u
@@ -230,7 +232,7 @@ static void data_record(gt_analysis *analysis, const gt_record *record)
     track->last_data_us = record->timestamp_us;
 
     if (is_light) {
-        double lux = record->value / 1.2;   /* BH1750: lux = raw / 1.2 */
+        double lux = gt_light_raw_to_lux(record->value);
         double period_hours = (double)analysis->cfg.light_period_us / 3600e6;
         analysis->day_lux_hours += lux * period_hours;
         analysis->day_covered_us += analysis->cfg.light_period_us;
