@@ -130,6 +130,12 @@ gt_status   gt_storage_set_batch(gt_storage *storage, size_t batch_records, unsi
 gt_status   gt_storage_open(const char *dir, uint64_t now_us, gt_storage **storage_out,
                             gt_storage_open_info *info_out);
 
+/* gt_storage_open with a pending buffer of pending_capacity records instead
+ * of 1 MB (storage_main -c, for the small-test-cap outage run). 0 means
+ * GT_PENDING_MAX_RECORDS, as in gt_storage_open_args. */
+gt_status   gt_storage_open_cap(const char *dir, uint64_t now_us, size_t pending_capacity,
+                                gt_storage **storage_out, gt_storage_open_info *info_out);
+
 /* Event flags: one bit each, OR'd into *events_out; the caller logs each one. */
 /* From gt_storage_append: */
 #define GT_STORAGE_EV_SEQ_REJECTED 0x1u   /* a duplicate or old seq: log seq_rejected */

@@ -132,6 +132,17 @@ $(BUILD)/log_verify: src/verify/log_verify_main.c $(LIB_OBJ) $(HEADERS)
 
 log_verify: $(BUILD)/log_verify
 
+# LD_PRELOAD fault shim for storage_main (see
+# tools/fault_shim/storage_fault_shim.c): fails pwrite / fsync on segment
+# files on purpose (SoakTargets.md C1). Linux only; not run by `make test`.
+# Lives outside src/ so it is never linked into the tests or programs. Its
+# own flags: _GNU_SOURCE for RTLD_NEXT, -fPIC -shared for a .so.
+$(BUILD)/storage_fault_shim.so: tools/fault_shim/storage_fault_shim.c
+	@mkdir -p $(BUILD)
+	$(CC) -std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror -g -O1 -fPIC -shared $< -o $@ -ldl
+
+fault_shim: $(BUILD)/storage_fault_shim.so
+
 # Every test binary runs even if an earlier one fails; failures are listed
 # at the end and the target still exits nonzero for CI.
 test: $(TEST_BINS)
@@ -156,4 +167,4 @@ clean:
 	rm -rf build
 
 .PHONY: all test asan ubsan memcheck clean light_probe soil_probe soil_sensor hub_listen hub_main storage_main storage_feed log_verify
-.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify supervisor
+.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify supervisor fault_shim

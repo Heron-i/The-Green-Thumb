@@ -424,11 +424,11 @@ The remaining "Still to do" lines from the findings above, gathered in one place
 
 | Finding | What's left | Needs |
 |---|---|---|
-| PF-05 | Evidence that a `kill9` recovery actually cut a torn tail (`records_removed > 0`): the script deletes its work directory after a passing run | Keep the round logs on a pass, then rerun `kill9 50` |
+| PF-05 | Evidence that a `kill9` recovery actually cut a torn tail (`records_removed > 0`): the script deletes its work directory after a passing run | **Tooling done (2026-12-04, C1):** `KEEP=1` keeps the logs on a pass and `kill9` prints how many recovery passes cut a torn tail. ☐ Rerun `KEEP=1 tools/storage_faults.sh kill9 50` |
 | PF-09 | Disk-full and read-only handling: `ENOSPC`, the 64 KB `statvfs` reserve, `EROFS` (`storage_disk_full`, `storage_readonly`) | A "disk full" status out of the file seam first |
 | PF-10 | Storage heartbeat from the rx thread (confirmed 2026-12-01) | Built with `sup.sock` (Mechanism E, E7) |
 | PF-11 | The real-process check (`storage_main -n 1 -t 1` + `storage_feed SOCK 50 10` → about 50 `storage_commit records=1` lines), then the (N, T) experiment | WSL for the check; the Pi for the experiment |
-| PF-12 | A recorded `storage_faults.sh sigterm` / `kill9` run with the `--sent` settle check | WSL |
+| PF-12 | A recorded `storage_faults.sh sigterm` / `kill9` run with the `--sent` settle check | WSL. The C1 reruns (2026-12-04 tooling) cover it; `inject` uses the same settle check |
 | PF-21 | Restart across midnight puts old records in the new day's segment | Decide the case, then fix test first |
 | PF-22 | A second storage (or hub) can start if the run directory is deleted under the first | Choose where the lock lives, then fix test first (LCK pattern) |
 | PF-23 | Fixed in code (2026-12-04): the on-Pi check that freezes the hub | The Pi, after rebuilding |
