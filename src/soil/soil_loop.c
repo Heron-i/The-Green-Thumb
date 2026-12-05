@@ -240,14 +240,34 @@ static void sample_if_due(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us)
     }
 }
 
+/* Log the driver's read totals since open as `i2c_stats reads=N
+ * first_fail=F failed=S` (DESIGN.md "I2C read failure rate"), so the soak
+ * report can take first_fail / reads and failed / reads from the last line
+ * a run logged. Nothing while the sensor isn't open or before its first
+ * read. */
+static void log_i2c_stats(const gt_soil_loop *loop)
+{
+    gt_i2c_read_counts counts;
+    gt_soil_read_counts(loop->sensor, &counts);
+    if (counts.reads == 0) {
+        return;
+    }
+    char fields[80];
+    snprintf(fields, sizeof fields, "reads=%" PRIu32 " first_fail=%" PRIu32 " failed=%" PRIu32,
+             counts.reads, counts.first_fail, counts.failed);
+    log_event(loop, GT_LOG_INFO, "i2c_stats", fields);
+}
+
 /* Log the jitter window's sample_stats line (none for a window with no
- * reads) and start the next window at now_ms. */
+ * reads) and start the next window at now_ms; then the i2c_stats line, so
+ * both come once per window and once at stop. */
 static void log_stats_line(gt_soil_loop *loop, uint64_t now_ms)
 {
     char fields[96];
     if (gt_sample_stats_take_line(&loop->jitter, now_ms, fields, sizeof fields)) {
         log_event(loop, GT_LOG_INFO, "sample_stats", fields);
     }
+    log_i2c_stats(loop);
 }
 
 /* One pass of the loop with only a ms clock (see soil_loop.h). */
@@ -262,11 +282,6 @@ gt_status gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now
     if (loop == NULL) {
         return GT_ERR_INVAL;
     }
-    /* Close the window before this tick's read, so the read lands in the next one. */
-    if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
-        log_stats_line(loop, now_ms);
-    }
-
     /* Close the window before this tick's read, so the read lands in the next one. */
     if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
         log_stats_line(loop, now_ms);

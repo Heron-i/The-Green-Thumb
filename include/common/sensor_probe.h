@@ -11,6 +11,11 @@
  *   2. the sensor answers              (wiring, power, right chip)
  *   3. one measurement reads
  *   4. N samples on a fixed period     (sampling interval and jitter)
+ * Under check 4's summary it also prints the evaluation lines for the
+ * DESIGN.md "Sensor accuracy" rows: repeatability (coefficient of
+ * variation against the sensor's limit) and, with -r, accuracy (% error
+ * of the mean against a reference meter reading). Those lines say PASS or
+ * FAIL but don't change the exit code: the checklist is the bring-up check.
  * The option parser, sampling statistics and percentile are exposed so
  * they can be unit-tested without a bus or a real clock. */
 
@@ -34,6 +39,10 @@ typedef struct {
     const char *sampling_prompt;    /* what to do while check 4 samples */
     const char *stuck_hint;         /* how to vary the reading if it never moves */
     const char *converted_name;     /* extra column, e.g. "lux"; NULL for raw only */
+    double      cv_limit_pct;       /* repeatability limit (DESIGN.md: 2 light, 5 soil);
+                                     * 0 prints the CV with no PASS/FAIL */
+    double      ref_tol_pct;        /* accuracy tolerance against -r (DESIGN.md: 20 for
+                                     * light); 0: -r is refused for this sensor */
     double    (*convert_raw)(uint32_t raw);   /* raw -> that unit; NULL for raw only */
     void     *(*open_bus)(gt_i2c_bus bus);    /* takes ownership; NULL on failure */
     gt_status (*read)(void *sensor, uint32_t *raw_out);
@@ -45,12 +54,15 @@ typedef struct {
     const char *dev;         /* I2C bus device, default "/dev/i2c-1" */
     int         samples;     /* check 4's sample count, >= 2 */
     long        period_ms;   /* check 4's period, >= the sensor's min_period_ms */
+    int         has_ref;     /* 1 if -r was given */
+    double      ref;         /* -r: the reference meter's reading, in the sensor's
+                              * converted unit (lux for light) */
 } gt_probe_opts;
 
-/* Parse -d/-n/-p into *opts_out, starting from the defaults (sample count
+/* Parse -d/-n/-p/-r into *opts_out, starting from the defaults (sample count
  * from `sensor`). Returns 0, or -1 after printing usage to stderr (fewer
- * than 2 samples, a period below sensor->min_period_ms, or an unknown
- * option). Resets getopt's position (optind) first, so it can be called
+ * than 2 samples, a period below sensor->min_period_ms, -r on a sensor
+ * with no ref_tol_pct or with a reference <= 0, or an unknown option). Resets getopt's position (optind) first, so it can be called
  * more than once. */
 int gt_probe_parse_opts(int argc, char **argv, const gt_probe_sensor *sensor,
                         gt_probe_opts *opts_out);
@@ -64,6 +76,9 @@ typedef struct {
     uint32_t raw_min, raw_max;  /* over good reads only */
     uint64_t raw_sum;           /* uint64_t: an unsigned 64-bit integer, so
                                  * many 16-bit counts can't overflow it */
+    double   raw_sq_sum;        /* sum of raw * raw over good reads, for the
+                                 * standard deviation; double: a 64-bit
+                                 * floating-point number */
     int      good_reads, failed_reads;
 } gt_probe_stats;
 
@@ -80,6 +95,18 @@ void gt_probe_stats_add_good(gt_probe_stats *stats, uint32_t raw);
 
 /* Count one failed read; the raw totals are untouched. */
 void gt_probe_stats_add_error(gt_probe_stats *stats);
+
+/* Coefficient of variation of the good reads' raw counts, in percent:
+ * sample standard deviation / mean * 100 (the spread DESIGN.md's
+ * repeatability rows limit). A linear unit like lux = raw / 1.2 has the
+ * same CV, so raw is enough. -1.0 with fewer than 2 good reads or a zero
+ * mean. */
+double gt_probe_cv_percent(const gt_probe_stats *stats);
+
+/* Percent error of `measured` against `reference`:
+ * (measured - reference) / reference * 100. Negative reads low. 0.0 when
+ * reference is 0 (parse_opts refuses that). */
+double gt_probe_error_percent(double measured, double reference);
 
 /* Nearest-rank percentile of `count` ascending values, e.g. pct = 99. */
 int64_t gt_probe_percentile(const int64_t *sorted, int count, int pct);

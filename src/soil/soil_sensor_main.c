@@ -64,14 +64,6 @@ static uint64_t mono_ms(void)
     return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
 }
 
-/* Monotonic time in µs, for the loop's jitter window (same clock as mono_ms). */
-static uint64_t mono_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-}
-
 /* The log callback: one gt_log_format line on stderr. */
 static void log_line(void *log_ctx, gt_log_level level, const char *event, const char *fields)
 {

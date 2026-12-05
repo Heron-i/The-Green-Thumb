@@ -74,15 +74,6 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
  * don't measure jitter. */
 gt_status     gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us);
 gt_status     gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms);
-/* gt_soil_loop_tick with the same clock read in µs too (the caller reads
- * it once and passes now_us / 1000 as now_ms). Only the jitter window uses
- * now_us: each scheduled read the loop tries adds its lateness, now_us
- * minus the slot's due time in µs, to a GT_SOIL_STATS_WINDOW_MS window.
- * The first tick at or past the window's end logs `sample_stats samples=N
- * p50_us=A p99_us=B max_us=C` (before that tick's read) and starts the
- * next window. gt_soil_loop_tick passes now_ms * 1000. GT_OK, or
- * GT_ERR_INVAL for NULL. */
-gt_status     gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us);
 /* At stop, before soil_stop: log the open jitter window's sample_stats line
  * (none if it has no reads), then send one GAP for any slots skipped since
  * the last reading, so they aren't lost with the process and soil_stop

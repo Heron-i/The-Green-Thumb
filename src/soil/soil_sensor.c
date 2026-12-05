@@ -25,7 +25,8 @@
 /* The bus must stay the first member: gt_i2c_device_open/_reinit
  * (i2c_device.h) reach it through the start of the struct. */
 struct gt_soil_sensor {
-    gt_i2c_bus bus;
+    gt_i2c_bus         bus;
+    gt_i2c_read_counts counts;   /* read totals since open (zeroed by calloc) */
 };
 
 /* Select register {base, function} so the next read returns its value. */
@@ -99,25 +100,39 @@ gt_status gt_soil_read(gt_soil_sensor *s, uint32_t *raw_out)
     }
 
     uint8_t data[2];
+    s->counts.reads++;
     /* Invariant: every earlier attempt failed and raw_out is untouched. */
     for (int attempt = 0; attempt <= GT_SOIL_RETRIES; attempt++) {
         if (attempt > 0) {
             s->bus.ops->sleep_ms(s->bus.ctx, GT_SOIL_RETRY_GAP_MS);
         }
-        if (select_reg(&s->bus, GT_SEESAW_TOUCH_BASE, GT_SEESAW_TOUCH_CH0) != GT_OK) {
-            continue;
+        if (select_reg(&s->bus, GT_SEESAW_TOUCH_BASE, GT_SEESAW_TOUCH_CH0) == GT_OK) {
+            s->bus.ops->sleep_ms(s->bus.ctx, GT_SOIL_CONV_MS);
+            if (s->bus.ops->read(s->bus.ctx, data, sizeof data) == GT_OK) {
+                uint32_t raw = ((uint32_t)data[0] << 8) | data[1];
+                if (raw != GT_SOIL_ERR_RAW) {
+                    *raw_out = raw;
+                    return GT_OK;
+                }
+            }
         }
-        s->bus.ops->sleep_ms(s->bus.ctx, GT_SOIL_CONV_MS);
-        if (s->bus.ops->read(s->bus.ctx, data, sizeof data) != GT_OK) {
-            continue;
-        }
-        uint32_t raw = ((uint32_t)data[0] << 8) | data[1];
-        if (raw != GT_SOIL_ERR_RAW) {
-            *raw_out = raw;
-            return GT_OK;
+        if (attempt == 0) {
+            s->counts.first_fail++;
         }
     }
+    s->counts.failed++;
     return GT_ERR_IO;
+}
+
+/* Copy the read totals into *counts_out; all zero for a NULL sensor.
+ * Nothing for a NULL counts_out. */
+void gt_soil_read_counts(const gt_soil_sensor *s, gt_i2c_read_counts *counts_out)
+{
+    if (counts_out == NULL) {
+        return;
+    }
+    const gt_i2c_read_counts zero = { 0 };
+    *counts_out = s != NULL ? s->counts : zero;
 }
 
 /* Release the bus and the driver state. The seesaw has no power-down
