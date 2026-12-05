@@ -8,8 +8,11 @@
  * first tick at or past the window's end logs one `sample_stats samples=N
  * p50_us=A p99_us=B max_us=C` line; finish logs the partial window at stop
  * and sends any GAP still pending, so soil_stop counter= matches the log.
+ * Each sample_stats line, and finish, also logs `i2c_stats reads=N
+ * first_fail=F failed=S` (DESIGN.md "I2C read failure rate"), counting
+ * attempted sample reads only: the offline probe's reinit never counts.
  * Time is passed in, so nothing waits. Runs against fake_i2c and fake_sock.
- * Run under make test / asan / memcheck. Implements SLT-01 through SLT-07.
+ * Run under make test / asan / memcheck. Implements SLT-01 through SLT-09.
  *
  * At 1 read per 60 s a window holds 60 samples, so its nearest-rank p99 is
  * the 60th smallest: the window's max (SLT-01). The soak report pools the
@@ -235,6 +238,101 @@ static void test_slt07_ms_tick_and_null(void)
     gt_soil_loop_destroy(harness.loop);
 }
 
+/* Index of the last `event` logged, or -1 if it never was. */
+static int last_logged(const soil_harness *harness, const char *event)
+{
+    int found = -1;
+    /* Invariant: found is the last match in logs[0..log_index-1], or -1. */
+    for (int log_index = 0; log_index < harness->logs.count; log_index++) {
+        if (strcmp(harness->logs.event[log_index], event) == 0) {
+            found = log_index;
+        }
+    }
+    return found;
+}
+
+/* ---- SLT-08: i2c_stats comes with each stats line ----
+ * 60 reads in the first window; slot 5's first attempt fails and its
+ * retry works. The window's end logs sample_stats, then i2c_stats at INFO
+ * with reads=60 first_fail=1 failed=0 (one read per slot, retries
+ * included). That tick reads too, so finish logs reads=61. */
+static void test_slt08_i2c_stats_with_stats_line(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    const uint32_t reads_per_window = GT_SOIL_STATS_WINDOW_MS / HARNESS_PERIOD_MS;
+
+    /* Invariant: slots 0..slot_index-1 each made one counted read. */
+    for (uint32_t slot_index = 0; slot_index < reads_per_window; slot_index++) {
+        harness_push_raw(&harness, 400);
+        if (slot_index == 5) {
+            harness.bus.i2c.fail_reads = 1;   /* first attempt fails, the retry works */
+        }
+        CHECK_EQ(gt_soil_loop_tick(harness.loop, (uint64_t)slot_index * HARNESS_PERIOD_MS),
+                 GT_OK);
+    }
+    CHECK_EQ(harness_count(&harness, "i2c_stats"), 0);
+
+    harness_push_raw(&harness, 400);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, GT_SOIL_STATS_WINDOW_MS), GT_OK);
+    CHECK_EQ(harness_count(&harness, "i2c_stats"), 1);
+    int stats_line = harness_find(&harness, "sample_stats");
+    int i2c_line = harness_find(&harness, "i2c_stats");
+    CHECK(stats_line >= 0 && i2c_line > stats_line);
+    CHECK(i2c_line >= 0 && harness.logs.level[i2c_line] == GT_LOG_INFO);
+    CHECK(i2c_line >= 0 &&
+          strcmp(harness.logs.fields[i2c_line], "reads=60 first_fail=1 failed=0") == 0);
+
+    gt_soil_loop_finish(harness.loop, GT_SOIL_STATS_WINDOW_MS + 30000);
+    CHECK_EQ(harness_count(&harness, "i2c_stats"), 2);
+    int last_line = last_logged(&harness, "i2c_stats");
+    CHECK(last_line >= 0 &&
+          strcmp(harness.logs.fields[last_line], "reads=61 first_fail=1 failed=0") == 0);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
+/* ---- SLT-09: offline probes don't count; next read does ----
+ * Slot 0 reads, then slots 1..10 fail and the sensor goes offline: 11 / 10
+ * / 10. Two probes 5 s apart are NACKed at the reset, then a third
+ * reinit works and the sensor is online: a probe is a reinit, never a
+ * sample read, so still 11 / 10 / 10. The next slot's read is a sample
+ * read and counts, so finish logs reads=12 first_fail=10 failed=10. */
+static void test_slt09_probes_not_counted(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    harness_push_raw(&harness, 400);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, 0), GT_OK);
+    uint64_t offline_at = 0;
+    /* Invariant: slots 1..slot_index-1 each failed one counted read. */
+    for (int slot_index = 1; slot_index <= GT_HEALTH_OFFLINE_AFTER; slot_index++) {
+        offline_at = (uint64_t)slot_index * HARNESS_PERIOD_MS;
+        harness_fail_next_read(&harness);
+        CHECK_EQ(gt_soil_loop_tick(harness.loop, offline_at), GT_OK);
+    }
+    CHECK_EQ(harness_count(&harness, "sensor_offline"), 1);
+
+    harness.bus.i2c.fail_writes = 2;   /* the next two probes are NACKed at the reset */
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, offline_at + GT_HEALTH_RETRY_MS), GT_OK);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, offline_at + 2 * GT_HEALTH_RETRY_MS), GT_OK);
+    CHECK_EQ(harness_count(&harness, "sensor_online"), 0);
+    harness_push_hw_id(&harness);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, offline_at + 3 * GT_HEALTH_RETRY_MS), GT_OK);
+    CHECK_EQ(harness_count(&harness, "sensor_online"), 1);
+
+    harness_push_raw(&harness, 820);
+    uint64_t next_slot_ms = offline_at + HARNESS_PERIOD_MS;
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, next_slot_ms), GT_OK);
+
+    gt_soil_loop_finish(harness.loop, next_slot_ms + 1000);
+    int last_line = last_logged(&harness, "i2c_stats");
+    CHECK(last_line >= 0 &&
+          strcmp(harness.logs.fields[last_line], "reads=12 first_fail=10 failed=10") == 0);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
 static const test_case_t tests[] = {
     {"SLT-01", "one sample_stats line per 60 min window",
      test_slt01_sample_stats_per_window},
@@ -250,6 +348,10 @@ static const test_case_t tests[] = {
      test_slt06_finish_nothing_pending},
     {"SLT-07", "ms-only tick counts whole ms; NULL rejected",
      test_slt07_ms_tick_and_null},
+    {"SLT-08", "i2c_stats comes with each stats line",
+     test_slt08_i2c_stats_with_stats_line},
+    {"SLT-09", "offline probes don't count; next read does",
+     test_slt09_probes_not_counted},
 };
 
 int main(void)

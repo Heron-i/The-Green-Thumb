@@ -13,7 +13,7 @@
  * of loss path 1), and count in i2c_stats only reads meant to produce a
  * sample (an offline probe's liveness read is not one). Time is passed in,
  * so nothing waits. Run under make test / asan / memcheck. Implements
- * LLP-01 through LLP-20.
+ * LLP-01 through LLP-21.
  *
  * What these tests cannot prove: 1 Hz on a real clock and real jitter
  * (the main sleeps; that is checked on the Pi), or a real BH1750 and hub
@@ -798,6 +798,49 @@ static void test_llp20_offline_probes_not_counted(void)
     stop_rig();
 }
 
+/* Index of the first `event` in the log book, or -1 if it wasn't logged. */
+static int logged_index(const log_book *book, const char *event)
+{
+    /* Invariant: no line in book->lines[0..line_index-1] is `event`. */
+    for (size_t line_index = 0; line_index < book->count; line_index++) {
+        if (strcmp(book->lines[line_index].event, event) == 0) {
+            return (int)line_index;
+        }
+    }
+    return -1;
+}
+
+/* ---- LLP-21: i2c_stats comes with each 10 min window ----
+ * 600 reads in the first window; the read at 100000 ms fails its first
+ * attempt and recovers on the retry. No i2c_stats while the window is
+ * open; the window's end logs sample_stats, then i2c_stats at INFO with
+ * reads=600 first_fail=1 failed=0 (one read per tick, retries included). */
+static void test_llp21_i2c_stats_per_window(void)
+{
+    start_rig(0);
+    const int reads_per_window = GT_LIGHT_STATS_WINDOW_MS / GT_LIGHT_PERIOD_MS;
+    /* Invariant: ticks 0..tick_index-1 each made one counted read. */
+    for (int tick_index = 0; tick_index < reads_per_window; tick_index++) {
+        uint64_t now_ms = (uint64_t)tick_index * GT_LIGHT_PERIOD_MS;
+        push_only_reading(100);
+        if (tick_index == 100) {
+            rig.bus.fail_reads = 1;   /* first attempt fails, the retry works */
+        }
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, now_ms, ms_to_us(now_ms), NULL), GT_OK);
+    }
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "i2c_stats"), 0);
+
+    push_only_reading(100);
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, GT_LIGHT_STATS_WINDOW_MS,
+                                ms_to_us(GT_LIGHT_STATS_WINDOW_MS), NULL), GT_OK);
+    CHECK_EQ(logged(&rig.book, GT_LOG_INFO, "i2c_stats"), 1);
+    CHECK(logged_index(&rig.book, "i2c_stats") > logged_index(&rig.book, "sample_stats"));
+    const char *fields = logged_fields(&rig.book, "i2c_stats");
+    CHECK(fields != NULL && strcmp(fields, "reads=600 first_fail=1 failed=0") == 0);
+
+    stop_rig();
+}
+
 static const test_case_t tests[] = {
     {"LLP-01", "a due tick reads and sends DATA counter 0", test_llp01_due_tick_sends_data},
     {"LLP-02", "the counter goes up one per reading", test_llp02_counter_counts_up},
@@ -819,6 +862,7 @@ static const test_case_t tests[] = {
     {"LLP-18", "finish sends the pending GAP", test_llp18_finish_sends_pending_gap},
     {"LLP-19", "finish with nothing pending sends nothing", test_llp19_finish_nothing_pending},
     {"LLP-20", "offline probes don't count; reinit read does", test_llp20_offline_probes_not_counted},
+    {"LLP-21", "i2c_stats comes with each 10 min window", test_llp21_i2c_stats_per_window},
 };
 
 int main(void)
