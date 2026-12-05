@@ -14,7 +14,8 @@
  * Each test makes its own directory with mkdtemp under /tmp (as the IPC
  * loopback tests do: Windows-mounted drives in WSL2 are unreliable) and
  * removes it after. Run under make test / asan / memcheck. Implements
- * SLB-01 through SLB-09.
+ * SLB-01 through SLB-10 (SLB-10: gt_storage_open_cap, the small buffer
+ * storage_main -c asks for).
  *
  * What these tests cannot prove: durability. fsync returning GT_OK only
  * shows the call works; the on-Pi power pulls (Mechanism D Step 13) are
@@ -368,6 +369,44 @@ static void test_slb09_storage_missing_dir(void)
     CHECK(storage == (gt_storage *)(void *)&sentinel);
 }
 
+/* ---- SLB-10: a real-dir open with a small cap refuses ----
+ * gt_storage_open_cap with a cap of 8 (storage_main -c, SoakTargets.md
+ * C1): records 1-8 are accepted, the 9th is refused as GT_ERR_FULL with
+ * QUEUE_FULL (storage_degraded reason=queue_full) and counted, and once a
+ * flush makes room the next record goes in behind a GAP for the refused
+ * one, as on the fake (SBL). */
+static void test_slb10_open_cap_refuses(void)
+{
+    scratch_dir scratch;
+    CHECK(scratch_init(&scratch));
+    gt_storage *storage = NULL;
+    gt_storage_stats stats;
+
+    CHECK_EQ(gt_storage_open_cap(scratch.dir, TODAY_US, 8, &storage, NULL), GT_OK);
+    CHECK(storage != NULL);
+    if (storage == NULL) {
+        scratch_remove(&scratch);
+        return;
+    }
+    append_range(storage, 1, 8);
+    uint8_t wire[GT_REC_SIZE];
+    unsigned events = 0;
+    make_wire(wire, 9);
+    CHECK_EQ(gt_storage_append(storage, wire, 0, &events), GT_ERR_FULL);
+    CHECK((events & GT_STORAGE_EV_QUEUE_FULL) != 0);
+    CHECK_EQ(gt_storage_read_stats(storage, &stats), GT_OK);
+    CHECK_EQ(stats.pending, 8);
+    CHECK(stats.refused == 1);
+
+    CHECK_EQ(gt_storage_flush(storage, NULL), GT_OK);
+    make_wire(wire, 10);
+    CHECK_EQ(gt_storage_append(storage, wire, 0, &events), GT_OK);
+    CHECK((events & GT_STORAGE_EV_RECOVERY_GAP) != 0);
+    CHECK_EQ(gt_storage_shutdown(storage, NULL), GT_OK);
+    gt_storage_close(storage);
+    scratch_remove(&scratch);
+}
+
 static const test_case_t tests[] = {
     {"SLB-01", "a missing or empty dir is refused", test_slb01_bad_dir_refused},
     {"SLB-02", "a file is created, written and read", test_slb02_create_write_read},
@@ -378,6 +417,7 @@ static const test_case_t tests[] = {
     {"SLB-07", "storage round-trips on disk", test_slb07_storage_round_trip},
     {"SLB-08", "a torn tail on disk is recovered", test_slb08_torn_tail_recovered},
     {"SLB-09", "storage open refuses a missing dir", test_slb09_storage_missing_dir},
+    {"SLB-10", "a real-dir open with a small cap refuses", test_slb10_open_cap_refuses},
 };
 
 int main(void)
