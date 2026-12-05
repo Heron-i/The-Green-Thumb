@@ -21,12 +21,11 @@
  *   - every slot that took no reading (failed read, offline, sensor not
  *     open yet, or skipped by an overrun) is counted, and goes out as one
  *     GAP message just before the next reading (PF-24), so the log shows
- *     the loss and the counter counts slots;
- *   - slots still pending at stop go out as that GAP from
- *     gt_soil_loop_finish, so a stop while offline loses nothing silently.
+ *     the loss and the counter counts slots.
  *
- * Jitter: each scheduled read adds its lateness to a sample_stats window,
- * logged once per GT_SOIL_STATS_WINDOW_MS and at stop. */
+ * Jitter (SoakTargets.md C2): each read tried adds its lateness to a 60 min
+ * sample_stats window, logged when the window ends; gt_soil_loop_finish
+ * logs the partial window and sends any pending GAP at stop. */
 #include "soil_loop.h"
 
 #include <inttypes.h>
@@ -209,8 +208,9 @@ static void take_reading(gt_soil_loop *loop, uint64_t now_ms, uint64_t slot_ms)
  * closed or offline. The schedule stays anchored to the create time, so a
  * late tick never shifts later readings. The overrun's skipped slots, and
  * this slot if the sensor is closed or offline, are added to the missed
- * tracker with the time the first of them was due. A read that is taken
- * adds its lateness (now_us past the slot's due time) to the jitter window. */
+ * tracker with the time the first of them was due. A read that is tried
+ * adds its lateness (now_us minus the slot's due time, in µs) to the
+ * jitter window; a slot with no read tried adds nothing. */
 static void sample_if_due(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us)
 {
     if (now_ms < loop->next_due_ms) {
@@ -231,6 +231,8 @@ static void sample_if_due(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us)
     loop->next_due_ms += period_ms;
 
     if (loop->sensor != NULL && loop->health.state == GT_HEALTH_ONLINE) {
+        /* int64_t (signed): a lateness below 0 would mean a clock bug, and
+         * should show as negative rather than wrap to a huge number. */
         gt_sample_stats_add(&loop->jitter, (int64_t)(now_us - slot_ms * 1000u));
         take_reading(loop, now_ms, slot_ms);
     } else {
@@ -248,22 +250,7 @@ static void log_stats_line(gt_soil_loop *loop, uint64_t now_ms)
     }
 }
 
-/* Log the partial window and send any pending GAP at stop (see soil_loop.h). */
-void gt_soil_loop_finish(gt_soil_loop *loop, uint64_t now_ms)
-{
-    if (loop == NULL) {
-        return;
-    }
-    log_stats_line(loop, now_ms);
-    /* Slots skipped since the last reading would otherwise die with the
-     * process (the rest of loss path 1): send them as one GAP now. */
-    gt_msg gap;
-    if (gt_missed_take_gap(&loop->missed, GT_SENSOR_SOIL, loop->counter, &gap)) {
-        hand_to_client(loop, &gap, now_ms);
-    }
-}
-
-/* One pass of the loop without jitter timing (see soil_loop.h). */
+/* One pass of the loop with only a ms clock (see soil_loop.h). */
 gt_status gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms)
 {
     return gt_soil_loop_tick_us(loop, now_ms, now_ms * 1000u);
@@ -275,6 +262,11 @@ gt_status gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now
     if (loop == NULL) {
         return GT_ERR_INVAL;
     }
+    /* Close the window before this tick's read, so the read lands in the next one. */
+    if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
+        log_stats_line(loop, now_ms);
+    }
+
     /* Close the window before this tick's read, so the read lands in the next one. */
     if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
         log_stats_line(loop, now_ms);
@@ -297,10 +289,32 @@ gt_status gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now
     return GT_OK;
 }
 
+/* Log the partial jitter window and send any pending GAP at stop (see
+ * soil_loop.h). */
+void gt_soil_loop_finish(gt_soil_loop *loop, uint64_t now_ms)
+{
+    if (loop == NULL) {
+        return;
+    }
+    log_stats_line(loop, now_ms);
+    /* Slots skipped since the last reading would otherwise die with the
+     * process (the rest of loss path 1): send them as one GAP now. */
+    gt_msg gap;
+    if (gt_missed_take_gap(&loop->missed, GT_SENSOR_SOIL, loop->counter, &gap)) {
+        hand_to_client(loop, &gap, now_ms);
+    }
+}
+
 /* The counter the next reading will carry (soil_loop.h). NULL-safe. */
 uint32_t gt_soil_loop_counter(const gt_soil_loop *loop)
 {
     return loop != NULL ? loop->counter : 0;
+}
+
+/* When the next scheduled reading is due (soil_loop.h). NULL-safe. */
+uint64_t gt_soil_loop_next_due_ms(const gt_soil_loop *loop)
+{
+    return loop != NULL ? loop->next_due_ms : 0;
 }
 
 /* Close the sensor and the client, then free the loop. NULL-safe. */

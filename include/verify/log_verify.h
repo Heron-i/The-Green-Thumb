@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "ipc.h"
+#include "log_record.h"
 #include "storage_io.h"
 
 /* The offline log verifier (DESIGN.md Evaluation plan, Test tooling:
@@ -52,6 +53,18 @@ typedef struct {
  *   GT_ERR_INVAL  NULL args
  * *report_out is untouched unless GT_OK. */
 gt_status gt_verify_dir_ops(const gt_file_ops *ops, void *ctx, gt_verify_report *report_out);
+
+/* Called once per good record, in log order (see gt_verify_dir_each).
+ * `record` is valid only during the call. */
+typedef void (*gt_verify_record_fn)(void *on_ctx, const gt_record *record);
+
+/* gt_verify_dir_ops, also handing every record that passed its checks to
+ * on_record(on_ctx, record), oldest first. Records from the first failure
+ * on are not handed over. on_record may be NULL (that is
+ * gt_verify_dir_ops). Used by log_verify --cadence. Same returns as
+ * gt_verify_dir_ops. */
+gt_status gt_verify_dir_each(const gt_file_ops *ops, void *ctx, gt_verify_record_fn on_record,
+                             void *on_ctx, gt_verify_report *report_out);
 
 /* Comparison with what the sender sent (DESIGN.md Evaluation plan: lost
  * readings = seqs the hub sent - seqs committed - seqs covered by a GAP;
