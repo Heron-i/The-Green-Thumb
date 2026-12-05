@@ -10,8 +10,10 @@
  * every run of skipped slots just before the next reading (PF-24), and log
  * one sample_stats jitter line per 10 min window, plus the partial window
  * at stop (L2), and at stop send the GAP for slots still pending (the rest
- * of loss path 1). Time is passed in, so nothing waits. Run under make
- * test / asan / memcheck. Implements LLP-01 through LLP-19.
+ * of loss path 1), and count in i2c_stats only reads meant to produce a
+ * sample (an offline probe's liveness read is not one). Time is passed in,
+ * so nothing waits. Run under make test / asan / memcheck. Implements
+ * LLP-01 through LLP-20.
  *
  * What these tests cannot prove: 1 Hz on a real clock and real jitter
  * (the main sleeps; that is checked on the Pi), or a real BH1750 and hub
@@ -740,6 +742,62 @@ static void test_llp19_finish_nothing_pending(void)
     stop_rig();
 }
 
+/* The light sensor's read totals right now (gt_i2c_read_counts, i2c_device.h:
+ * a struct of three uint32_t counters, reads / first_fail / failed). */
+static gt_i2c_read_counts sensor_counts(void)
+{
+    gt_i2c_read_counts counts = { 0 };
+    gt_light_read_counts(rig.loop.ctx.sensor, &counts);
+    return counts;
+}
+
+/* ---- LLP-20: offline probes don't count; reinit read does ----
+ * i2c_stats counts attempted reads of the initialized sensor meant to
+ * produce a sample (DESIGN.md "I2C read failure rate"). The 10 failed
+ * scheduled reads that take the sensor offline count: 10 / 10 / 10. Two
+ * failed probes, 5 s apart, are liveness checks on a chip that may have
+ * lost its mode, so they don't. A good probe's stale first read doesn't
+ * count either; its read after the reinit is the slot's sample and does:
+ * 11 / 10 / 10, which finish logs as the i2c_stats line. */
+static void test_llp20_offline_probes_not_counted(void)
+{
+    start_rig(0);
+    const uint64_t first_probe_ms = go_offline();
+    gt_i2c_read_counts counts = sensor_counts();
+    CHECK_EQ(counts.reads, 10);
+    CHECK_EQ(counts.first_fail, 10);
+    CHECK_EQ(counts.failed, 10);
+
+    /* Invariant: probes 0..probe_index-1 ran and failed (nothing scripted). */
+    for (uint64_t probe_index = 0; probe_index < 2; probe_index++) {
+        uint64_t probe_at_ms = first_probe_ms + probe_index * GT_HEALTH_RETRY_MS;
+        tick_until(probe_at_ms);
+        CHECK_EQ(gt_light_loop_tick(&rig.loop, probe_at_ms, ms_to_us(probe_at_ms), NULL), GT_OK);
+    }
+    CHECK_EQ(rig.loop.health.state, GT_HEALTH_OFFLINE);
+    counts = sensor_counts();
+    CHECK_EQ(counts.reads, 10);
+    CHECK_EQ(counts.first_fail, 10);
+    CHECK_EQ(counts.failed, 10);
+
+    const uint64_t good_probe_ms = first_probe_ms + 2 * GT_HEALTH_RETRY_MS;
+    tick_until(good_probe_ms);
+    push_reading(0);     /* the stale probe read */
+    push_reading(500);   /* the fresh read after reinit */
+    CHECK_EQ(gt_light_loop_tick(&rig.loop, good_probe_ms, ms_to_us(good_probe_ms), NULL), GT_OK);
+    CHECK_EQ(rig.loop.health.state, GT_HEALTH_ONLINE);
+    counts = sensor_counts();
+    CHECK_EQ(counts.reads, 11);
+    CHECK_EQ(counts.first_fail, 10);
+    CHECK_EQ(counts.failed, 10);
+
+    gt_light_loop_finish(&rig.loop, good_probe_ms + 500);
+    const char *fields = logged_fields(&rig.book, "i2c_stats");
+    CHECK(fields != NULL && strcmp(fields, "reads=11 first_fail=10 failed=10") == 0);
+
+    stop_rig();
+}
+
 static const test_case_t tests[] = {
     {"LLP-01", "a due tick reads and sends DATA counter 0", test_llp01_due_tick_sends_data},
     {"LLP-02", "the counter goes up one per reading", test_llp02_counter_counts_up},
@@ -760,6 +818,7 @@ static const test_case_t tests[] = {
     {"LLP-17", "finish logs the partial window, once", test_llp17_finish_logs_partial_window},
     {"LLP-18", "finish sends the pending GAP", test_llp18_finish_sends_pending_gap},
     {"LLP-19", "finish with nothing pending sends nothing", test_llp19_finish_nothing_pending},
+    {"LLP-20", "offline probes don't count; reinit read does", test_llp20_offline_probes_not_counted},
 };
 
 int main(void)

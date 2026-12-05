@@ -13,12 +13,17 @@
 
 /* Running read totals one driver keeps from open to close (DESIGN.md
  * Evaluation plan, "I2C read failure rate": report the first-attempt
- * failure rate, and < 0.1% of samples skipped after 3 retries).
- *   reads       every call to the driver's read
+ * failure rate, and < 0.1% of samples skipped after 3 retries). They count
+ * attempted reads of the initialized sensor that are meant to produce a
+ * sample, not bus transactions: a read and its retries are one read, and
+ * a read that only checks the chip answers (light's offline probe,
+ * gt_light_read_uncounted) is not counted.
+ *   reads       attempted sample reads (the driver's counted read)
  *   first_fail  reads whose first attempt failed (recovered by a retry
  *               or not), so first-attempt failure rate = first_fail / reads
- *   failed      reads where every attempt failed: a skipped sample, so
- *               skip rate = failed / reads
+ *   failed      reads where every attempt failed: a sample lost to I2C
+ *               errors. Slots skipped while offline are never read, so
+ *               the skip rate comes from the log's GAP readings instead
  * uint32_t at 1 read/s lasts over 100 years before it wraps. */
 typedef struct {
     uint32_t reads;

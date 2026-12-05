@@ -74,18 +74,18 @@ gt_status gt_light_reinit(gt_light_sensor *s)
     return gt_i2c_device_reinit(s, init_chip);
 }
 
-/* Read the latest measurement as a raw 16-bit count into `raw_out`.
- * A failed read is retried up to GT_LIGHT_RETRIES times, GT_LIGHT_RETRY_GAP_MS
- * apart; if every attempt fails, returns GT_ERR_IO and leaves `raw_out`
- * untouched so the caller can skip the sample. GT_ERR_INVAL on NULL args. */
-gt_status gt_light_read(gt_light_sensor *s, uint32_t *raw_out)
+/* One read with its retries, shared by the counted and uncounted reads.
+ * A failed attempt is retried up to GT_LIGHT_RETRIES times,
+ * GT_LIGHT_RETRY_GAP_MS apart; if every attempt fails, returns GT_ERR_IO
+ * and leaves `raw_out` untouched. Sets *first_attempt_failed (an int used
+ * as a yes/no flag: 1 or 0, passed by pointer so it can be reported back
+ * like raw_out) to whether the first bus transaction failed. Arguments are
+ * already checked. */
+static gt_status read_with_retries(gt_light_sensor *s, uint32_t *raw_out,
+                                   int *first_attempt_failed)
 {
-    if (s == NULL || raw_out == NULL) {
-        return GT_ERR_INVAL;
-    }
-
     uint8_t b[2];
-    s->counts.reads++;
+    *first_attempt_failed = 0;
     /* Invariant: every earlier attempt failed and raw_out is untouched. */
     for (int attempt = 0; attempt <= GT_LIGHT_RETRIES; attempt++) {
         if (attempt > 0) {
@@ -96,11 +96,42 @@ gt_status gt_light_read(gt_light_sensor *s, uint32_t *raw_out)
             return GT_OK;
         }
         if (attempt == 0) {
-            s->counts.first_fail++;
+            *first_attempt_failed = 1;
         }
     }
-    s->counts.failed++;
     return GT_ERR_IO;
+}
+
+/* Read the latest measurement as a raw 16-bit count into `raw_out`, and
+ * count it: one read in the totals however many retries it takes, plus
+ * first_fail if its first attempt failed and failed if every attempt did.
+ * On GT_ERR_IO `raw_out` is untouched so the caller can skip the sample.
+ * GT_ERR_INVAL on NULL args (not counted: no read was attempted). */
+gt_status gt_light_read(gt_light_sensor *s, uint32_t *raw_out)
+{
+    if (s == NULL || raw_out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    int first_attempt_failed = 0;
+    s->counts.reads++;
+    gt_status status = read_with_retries(s, raw_out, &first_attempt_failed);
+    if (first_attempt_failed) {
+        s->counts.first_fail++;
+    }
+    if (status != GT_OK) {
+        s->counts.failed++;
+    }
+    return status;
+}
+
+/* The same read without touching the totals (see light_sensor.h). */
+gt_status gt_light_read_uncounted(gt_light_sensor *s, uint32_t *raw_out)
+{
+    if (s == NULL || raw_out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    int first_attempt_failed = 0;
+    return read_with_retries(s, raw_out, &first_attempt_failed);
 }
 
 /* Copy the read totals into *counts_out; all zero for a NULL sensor.

@@ -166,7 +166,7 @@ From DESIGN.md's *Mechanism D* rows and *Data loss and corruption* table:
 
 Open from the review, all due 2026-12-05 before the soak starts:
 1. **Tests (blocks C3).** Nothing under `tests/` covers the new code: the alert rules (scripted records, DESIGN.md's *Plant-care alert correctness* method), `soil_summary`, `log_read` (via `tests/fake_file.h`), `gt_probe_cv_percent` / `gt_probe_error_percent`, `-r` parsing, the driver counts and `i2c_stats`.
-2. **`i2c_stats` counts offline probes for light only.** The light probe calls `gt_light_read` (counted as reads and failures); soil's probe uses reinit only (not counted). DESIGN.md's *I2C read failure rate* row now says only scheduled reads count, and skipped samples come from GAP readings. Light's probe path must stop counting to match.
+2. ~~`i2c_stats` counts offline probes for light only.~~ **✅ 2026-12-05 (Lily):** the counts are attempted reads of the initialized sensor meant to produce a sample, not bus transactions. Light's probe now checks the chip answers with `gt_light_read_uncounted`; only its read after the reinit (the slot's sample) counts, like soil's. Tests: LRC-01–04, LRU-01–03, LLP-20. Needs `make supervisor` on the Pi before the soak.
 3. **False alerts on the soak replay (DESIGN.md target: 0).**
    - Partial first and last days always give `analysis_insufficient_data`. Decide whether that counts as an alert.
    - A partial day's lux-hours are scaled up as if light were even across the day. Proposed: judge only days with near-full coverage.

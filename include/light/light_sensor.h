@@ -27,6 +27,10 @@ gt_light_sensor *gt_light_open(const char *i2c_dev);
 /* Takes ownership of `bus` (closed on failure or by gt_light_close). */
 gt_light_sensor *gt_light_open_bus(gt_i2c_bus bus);
 gt_status        gt_light_read(gt_light_sensor *s, uint32_t *raw_out);
+/* The same read and retries as gt_light_read, but not added to the read
+ * totals: for a read that isn't meant to produce a sample, i.e. the light
+ * loop's offline probe checking the chip answers before its reinit. */
+gt_status        gt_light_read_uncounted(gt_light_sensor *s, uint32_t *raw_out);
 /* The driver's read totals since open (see gt_i2c_read_counts in
  * i2c_device.h): reads, first-attempt failures, reads that failed every
  * attempt. All zero for NULL s; nothing written for NULL counts_out. */

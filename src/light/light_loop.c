@@ -68,10 +68,13 @@ static void log_event(const gt_light_loop *loop, gt_log_level level, const char 
 /* The offline probe: a good read means the chip answers again, but a
  * replugged chip has lost its mode, so that value is stale. Re-run the
  * init (sensor_reinit once it goes through), then read again, and return
- * that read's result. A failed read or a NACKed init is a failed probe. */
+ * that read's result. A failed read or a NACKed init is a failed probe.
+ * Only the read after the reinit is counted in i2c_stats: it is the slot's
+ * sample, from an initialized chip. The first read is a liveness check and
+ * produces no sample, so it is uncounted (DESIGN.md "I2C read failure rate"). */
 static gt_status probe_offline(const gt_light_loop *loop, uint32_t *raw_out)
 {
-    gt_status status = gt_light_read(loop->ctx.sensor, raw_out);
+    gt_status status = gt_light_read_uncounted(loop->ctx.sensor, raw_out);
     if (status == GT_OK) {
         status = gt_light_reinit(loop->ctx.sensor);
     }
