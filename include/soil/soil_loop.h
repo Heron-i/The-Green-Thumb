@@ -20,6 +20,7 @@
  * process around it. */
 
 #define GT_SOIL_PERIOD_MS 60000u   /* DESIGN.md: 1 soil reading per 60 s */
+#define GT_SOIL_STATS_WINDOW_MS 3600000u   /* one sample_stats line per 60 min (C2) */
 
 /* Open an I2C bus to the seesaw's address. The real one is
  * gt_i2c_linux_open(dev, GT_SOIL_I2C_ADDR, bus_out). GT_OK or GT_ERR_IO.
@@ -60,12 +61,32 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
  * GT_OK, or GT_ERR_INVAL for NULL. Failures are logged, never returned:
  * the process keeps running. */
 gt_status     gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms);
+/* gt_soil_loop_tick with the same clock read in µs too (the caller reads
+ * it once and passes now_us / 1000 as now_ms). Only the jitter window uses
+ * now_us: each scheduled read the loop tries adds its lateness, now_us
+ * minus the slot's due time in µs, to a GT_SOIL_STATS_WINDOW_MS window.
+ * The first tick at or past the window's end logs `sample_stats samples=N
+ * p50_us=A p99_us=B max_us=C` (before that tick's read) and starts the
+ * next window. gt_soil_loop_tick passes now_ms * 1000. GT_OK, or
+ * GT_ERR_INVAL for NULL. */
+gt_status     gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us);
+/* At stop, before soil_stop: log the open jitter window's sample_stats line
+ * (none if it has no reads), then send one GAP for any slots skipped since
+ * the last reading, so they aren't lost with the process and soil_stop
+ * counter= still equals DATA + GAP readings. Safe to call twice (the second
+ * call has nothing left to do). NULL is a no-op. */
+void          gt_soil_loop_finish(gt_soil_loop *loop, uint64_t now_ms);
 /* The counter the next reading will carry: how many slots have been
  * handed to the client so far, as DATA readings (sent or refused) or
  * inside GAPs. A skipped slot moves it only once its GAP is sent, with the
  * next reading. soil_stop logs it as counter=N, which then equals DATA +
  * GAP readings in the log. 0 for NULL. */
 uint32_t      gt_soil_loop_counter(const gt_soil_loop *loop);
+/* Monotonic ms when the next scheduled reading is due: always the create
+ * time + k * period, however late or off-slot the ticks came. The main
+ * sleeps until the earlier of this and its next 100 ms tick, so a read is
+ * never late by the tick's offset after a slow tick. 0 for NULL. */
+uint64_t      gt_soil_loop_next_due_ms(const gt_soil_loop *loop);
 /* Close the sensor (if open) and the client, and free the loop. NULL-safe. */
 void          gt_soil_loop_destroy(gt_soil_loop *loop);
 

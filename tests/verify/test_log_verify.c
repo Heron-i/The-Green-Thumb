@@ -8,7 +8,8 @@
  * header, a bad record, a partial tail, seq going backwards (also across
  * days), and a jump in seq no GAP explains. And that it only ever reads.
  * Segments are written into tests/fake_file.h by hand. Run under make test
- * / asan / memcheck. Implements VFY-01 through VFY-10.
+ * / asan / memcheck. Implements VFY-01 through VFY-11 (VFY-11:
+ * gt_verify_dir_each, the per-record hook log_verify --cadence uses).
  *
  * The comparison with the sender's range ("lost = sent - committed -
  * covered") is gt_verify_sent, tested in tests/verify/test_verify_sent.c (VSR). */
@@ -243,6 +244,65 @@ static void test_vfy10_failures_and_args(void)
     CHECK_EQ(fs.destroy_calls, 0);   /* the caller keeps ctx */
 }
 
+/* Every record gt_verify_dir_each handed to its callback, in order. */
+typedef struct {
+    size_t   count;
+    uint32_t seqs[MAX_SPECS * 2];
+    uint8_t  types[MAX_SPECS * 2];
+} seen_records;
+
+/* The callback for VFY-11: note the record's seq and type. */
+static void note_record(void *ctx, const gt_record *record)
+{
+    seen_records *seen = ctx;
+    if (seen->count < sizeof seen->seqs / sizeof seen->seqs[0]) {
+        seen->seqs[seen->count] = record->seq;
+        seen->types[seen->count] = record->type;
+        seen->count++;
+    }
+}
+
+/* ---- VFY-11: dir_each hands over every good record, in order ----
+ * Two days (1, 2, GAP(3, 2) on the 25th; 5, 6 on the 26th): the callback
+ * sees all 5 in log order, types included, and the report matches
+ * gt_verify_dir_ops'. A log that fails at record 3 (1, 2, 5) hands over
+ * only the 2 good records before the failure. A NULL callback is allowed
+ * (that is gt_verify_dir_ops); NULL ops is GT_ERR_INVAL. */
+static void test_vfy11_dir_each_sees_good_records(void)
+{
+    const gt_file_ops *ops = fake_fs_ops(&fs);
+    const record_spec day25[] = { DATA(1), DATA(2), { GT_REC_GAP, GT_SENSOR_ALL, 3, 2 } };
+    const record_spec day26[] = { DATA(5), DATA(6) };
+    put_segment(DAY_25, day25, 3, 0);
+    put_segment(DAY_26, day26, 2, 0);
+    seen_records seen;
+    memset(&seen, 0, sizeof seen);
+    gt_verify_report report;
+    CHECK_EQ(gt_verify_dir_each(ops, &fs, note_record, &seen, &report), GT_OK);
+    CHECK_EQ(report.ok, 1);
+    CHECK(report.data_records == 4);
+    CHECK_EQ(seen.count, 5);
+    const uint32_t want_seqs[5] = { 1, 2, 3, 5, 6 };
+    /* Invariant: records 0..seen_index-1 matched. */
+    for (size_t seen_index = 0; seen_index < 5; seen_index++) {
+        CHECK_EQ(seen.seqs[seen_index], want_seqs[seen_index]);
+    }
+    CHECK_EQ(seen.types[2], GT_REC_GAP);
+    CHECK_EQ(gt_verify_dir_each(ops, &fs, NULL, NULL, &report), GT_OK);
+    CHECK_EQ(report.ok, 1);
+
+    ops = fake_fs_ops(&fs);   /* zeroes the fake: a fresh directory */
+    const record_spec broken[] = { DATA(1), DATA(2), DATA(5) };
+    put_segment(DAY_26, broken, 3, 0);
+    memset(&seen, 0, sizeof seen);
+    CHECK_EQ(gt_verify_dir_each(ops, &fs, note_record, &seen, &report), GT_OK);
+    check_failed(&report, GT_VERIFY_SEQ_JUMP_UNCOVERED, DAY_26, RECORD_OFFSET(2));
+    CHECK_EQ(seen.count, 2);
+
+    CHECK_EQ(gt_verify_dir_each(NULL, &fs, note_record, &seen, &report), GT_ERR_INVAL);
+    CHECK_EQ(fs.pwrite_calls, 0);
+}
+
 static const test_case_t tests[] = {
     {"VFY-01", "an empty directory passes", test_vfy01_empty_dir_passes},
     {"VFY-02", "a clean log over two days passes", test_vfy02_clean_two_days},
@@ -254,6 +314,7 @@ static const test_case_t tests[] = {
     {"VFY-08", "a bad or short header fails", test_vfy08_bad_header_fails},
     {"VFY-09", ".corrupt files are counted, not failed", test_vfy09_corrupt_counted},
     {"VFY-10", "read failures and bad args", test_vfy10_failures_and_args},
+    {"VFY-11", "dir_each hands over every good record", test_vfy11_dir_each_sees_good_records},
 };
 
 int main(void)

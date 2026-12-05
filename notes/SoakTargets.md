@@ -145,8 +145,8 @@ From DESIGN.md's *Mechanism D* rows and *Data loss and corruption* table:
 | Step | Closes |
 |---|---|
 | **Rung 5 with the plant (D2):** soil + light into one hub and storage, about 1 h at the real 60 s soil period, with soil unplug/replug | soil on the Pi; both streams interleaved with their own contiguous counters; `log_verify --sent` |
-| **Jitter reporting in the soil process:** a periodic `sample_stats` line (p50 / p99 / max deviation), like light's. **Lucas: ready to copy (Lily, 2026-12-04).** The common module is done and tested (`include/common/sample_stats.h`); copy the light loop's hook (see L2): a `now_us` argument on `gt_soil_loop_tick` (the main reads the clock once and passes `now_us / 1000` and `now_us`), a `gt_sample_stats jitter` field started in init, `log_stats_if_due` at the top of the tick, `gt_sample_stats_add` (lateness = `now_us − next_due_ms × 1000`) on each due read or probe, and a `gt_soil_loop_finish` before `soil_stop`, with SLS tests like LLP-16/17. **To decide:** the window length. At 1 read per 60 s a 60 min window holds 60 samples, so its nearest-rank p99 equals its max (the soak report can pool the windows); a 10 h window gives 600 samples (the module's capacity) but only about 5 lines per 48 h. Fallback: Lily adds it if it isn't done by 12-05 12:00 | the soak can show soil p99 < 10 ms |
-| **Send the pending GAP at stop (Lily, 2026-12-04; do it with the step above).** Light now does this: `gt_light_loop_finish` ([src/light/light_loop.c](../src/light/light_loop.c)) also takes any slots still in `loop->missed` with `gt_missed_take_gap` and sends them as one GAP, so a stop while the sensor is offline no longer drops that spell (LLP-18/19; PF-24 "Limit"). Soil's `gt_soil_loop_finish` should do the same after its `sample_stats` line: `gt_missed_take_gap(&loop->missed, GT_SENSOR_SOIL, loop->counter, &gap)`, then send it the way the loop already sends a GAP before a reading, so the counter moves past it. Two SLS tests mirroring LLP-18 (failed reads, then finish: one GAP, counter moved on; a second finish sends nothing) and LLP-19 (nothing pending: no message). Call it before `soil_stop` so `counter=` includes the GAP | soil `soil_stop counter=` = DATA + GAP at a clean stop |
+| **Jitter reporting in the soil process:** a periodic `sample_stats` line (p50 / p99 / max deviation), like light's. **Lucas: ready to copy (Lily, 2026-12-04).** The common module is done and tested (`include/common/sample_stats.h`); copy the light loop's hook (see L2): a `now_us` argument on `gt_soil_loop_tick` (the main reads the clock once and passes `now_us / 1000` and `now_us`), a `gt_sample_stats jitter` field started in init, `log_stats_if_due` at the top of the tick, `gt_sample_stats_add` (lateness = `now_us − next_due_ms × 1000`) on each due read or probe, and a `gt_soil_loop_finish` before `soil_stop`, with SLS tests like LLP-16/17. **To decide:** the window length. At 1 read per 60 s a 60 min window holds 60 samples, so its nearest-rank p99 equals its max (the soak report can pool the windows); a 10 h window gives 600 samples (the module's capacity) but only about 5 lines per 48 h. Fallback: Lily adds it if it isn't done by 12-05 12:00. **✅ Code 2026-12-04 (branch `sample-and-time`, see C6):** window decided as 60 min (`GT_SOIL_STATS_WINDOW_MS`). The tick takes `now_us` through a new `gt_soil_loop_tick_us`; the old `gt_soil_loop_tick(ms)` stays as a wrapper, so existing soil tests are unchanged. Lateness is counted from the slot's due time on every read tried (a failed read too, like light), and not for a slot with no read tried. Tests SLT-01–07. Also fixed: the soil tick drift (C6). **☐ On the Pi:** C6 runs S1–S2 | the soak can show soil p99 < 10 ms |
+| **Send the pending GAP at stop (Lily, 2026-12-04; do it with the step above).** Light now does this: `gt_light_loop_finish` ([src/light/light_loop.c](../src/light/light_loop.c)) also takes any slots still in `loop->missed` with `gt_missed_take_gap` and sends them as one GAP, so a stop while the sensor is offline no longer drops that spell (LLP-18/19; PF-24 "Limit"). Soil's `gt_soil_loop_finish` should do the same after its `sample_stats` line: `gt_missed_take_gap(&loop->missed, GT_SENSOR_SOIL, loop->counter, &gap)`, then send it the way the loop already sends a GAP before a reading, so the counter moves past it. Two SLS tests mirroring LLP-18 (failed reads, then finish: one GAP, counter moved on; a second finish sends nothing) and LLP-19 (nothing pending: no message). Call it before `soil_stop` so `counter=` includes the GAP. **✅ Code 2026-12-04 (branch `sample-and-time`):** in `gt_soil_loop_finish`, after the `sample_stats` line; tests SLT-05 (pending GAP sent once, counter moved on) and SLT-06 (nothing pending) | soil `soil_stop counter=` = DATA + GAP at a clean stop |
 
 ### C3. Sensors and analysis
 - I2C failure-rate reporting per sensor (first-attempt failure rate; < 0.1% skipped).
@@ -160,6 +160,55 @@ Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, befo
 Not needed for the 48 h soak:
 - Power-pull tests (20 pulls) and the remaining fault-injection rows.
 - Disk-full and read-only handling (PF-09).
+
+### C6. Sampling checks (branch `sample-and-time`, 2026-12-04)
+The task group:
+1. Light samples at 1 Hz.
+2. Soil samples every 60 s.
+3. Measure sampling jitter under normal and degraded conditions.
+4. Sampling schedules recover after process restarts.
+
+Decided: a restarted sensor starts a **fresh schedule** (no saved counter; the hub's `sensor_restart` with no GAP stays, so SoakTargets path 4 is unchanged). Soil's jitter window is **60 min**.
+
+**Code (done, tests first):**
+
+| Step | What | Tests |
+|---|---|---|
+| 1 | Soil `sample_stats` jitter line and `gt_soil_loop_finish` (see C2) | SLT-01–07 |
+| 2 | **Soil tick drift fixed.** `soil_sensor_main.c` wakes every 100 ms, and after a slow tick (the 500 ms seesaw reset on the first open and on every reinit after a replug) it restarted that 100 ms grid from "now". The readings' due times stayed on the original schedule, so every later soil read started 0–99 ms late for the rest of the run, which would fail p99 < 10 ms. The main now sleeps until the earlier of its next 100 ms tick and `gt_soil_loop_next_due_ms` | SLD-01–04 (the loop's due time stays on its schedule; the main's wake itself is checked on the Pi in S2c) |
+| 3 | **`log_verify --cadence`**: one line per sensor on the spacing between stored readings (timestamps are read times, PF-23). Prints `data`, `intervals`, `skipped` (spacings across a GAP for that sensor or ALL, not measured), `off_period` (spacings more than 10 ms from 1000 / 60000 ms), `min_us`, `max_us`, and `first_off_seq`. Report only: PASS/FAIL is unchanged. A sensor restart writes no record, so it shows as one off spacing, and `first_off_seq` points at the first one. No p50/p99 here: the percentiles come from `sample_stats` | VCD-01–07 (`verify_cadence.c`), VFY-11 (`gt_verify_dir_each`, the per-record hook) |
+
+☐ `make test`, `make asan`, `make memcheck` in WSL (only the soil and verify tests were run, on macOS, 2026-12-04).
+
+**Pi runs.** All of them run from `~/The-Green-Thumb` under the service.
+
+Build first:
+```
+make supervisor log_verify
+tools/install-service.sh
+```
+
+Every run starts the same way: stop the service, move the old log aside with a new name each time (`StateDirectory=` recreates `/var/lib/plantpi` empty), then start it:
+```
+sudo systemctl stop green-thumb
+sudo mv /var/lib/plantpi /var/lib/plantpi-before-S1
+sudo systemctl start green-thumb
+```
+
+Every run ends the same way: stop the service, read the lines it logged, then verify the log with B = the `last_seq` of the last `hub_stop` line:
+```
+sudo systemctl stop green-thumb
+sudo journalctl -u green-thumb --no-pager --since "-2h" | grep -E "sample_stats|hub_stop|sensor_restart|child_start|sample_overrun"
+./build/log_verify --sent 0..B --cadence /var/lib/plantpi
+```
+
+| Run | Steps | Expect | Result |
+|---|---|---|---|
+| **S1 normal (checks 1–3)** | Start, leave it alone for 70 min, stop | `log_verify` PASS `lost=0`. Cadence: light `off_period=0`, `min_us`/`max_us` within 990000–1010000, `data` ≈ 4200; soil `off_period=0`, within 59990000–60010000, `data` ≈ 70. Light `sample_stats` about every 10 min plus a partial window at stop; soil one hourly line plus a partial window at stop; every p99 < 10000 µs. No `sample_overrun` | ☐ |
+| **S2 degraded (check 3)** | One run per condition, about 20 min each, with the condition applied for the whole run, so every `sample_stats` window (and the partial windows logged at stop) belongs to that condition. Write down p50 / p99 / max for light and soil from each run. **a. CPU load:** right after start, `for n in 1 2 3 4; do timeout 1200 yes > /dev/null & done`. **b. SD write load:** `cd ~ && timeout 1200 sh -c 'while true; do dd if=/dev/zero of=ddtest bs=1M count=500 oflag=direct status=none; done'; rm -f ddtest`. **c. Sensor unplug:** at about 5 min, unplug light for 30 s; at about 10 min, unplug soil for 30 s. **d. Hub hang:** at about 5 min, `pkill -STOP -x hub_main`. No CONT is needed: the supervisor sees `heartbeat_timeout` after about 5 s and kills and restarts the hub. **e. Storage killed:** at about 5 min, `pkill -9 -x storage_main` | p99 < 10000 µs in every condition. c: `sensor_offline` → `sensor_reinit` → `sensor_online` for each sensor; one GAP of about 30 for light; the soil spell's GAP; cadence counts the spells in `skipped`, `off_period=0`; **soil p99 stays < 10000 µs after the replug (the Step 2 fix)**. d: `heartbeat_timeout` then `child_start child=hub`; the sensors log `ipc_disconnect` / `ipc_reconnect` but no `sample_overrun` (they keep sampling into their rings); cadence `off_period=0` (stored times are read times; a `sensor_seq_gap` GAP from `hub.state`, if any, counts in `skipped`). e: `recovery_gap` in storage's log; cadence `skipped` ≥ 1, `off_period=0`. Every run: `log_verify` PASS. **If a or b gives p99 ≥ 10 ms:** propose `Nice=-5` or `CPUSchedulingPolicy=` for the sensors in `tools/green-thumb.service` (separate approval; rerun `tools/install-service.sh` after) | a ☐ b ☐ c ☐ d ☐ e ☐ |
+| **S3 restarts (check 4)** | Start, then about 5 min apart: `pkill -9 -x light_sensor`, `pkill -9 -x soil_sensor`, `pkill -9 -x hub_main`, `pkill -9 -x storage_main`. Then `sudo systemctl restart green-thumb`, wait 5 min, stop. 5 min apart lets the supervisor's backoff reset (60 s healthy) | Each kill: `child_exit` then `child_start` for that child about 1 s later. Light and soil kills: hub `sensor_restart`. Cadence: light `off_period=2` (its kill, a spacing of about 1–3 s, and the service restart, a few seconds for the ordered stop and start), soil `off_period=2` (spacings up to about 62 s, depending on where in its 60 s the kill landed), with `first_off_seq` at the light kill. Every other spacing on period, so each schedule is back on time from the first reading after a restart. Hub and storage kills add no off spacing (sensors keep sampling into their rings; storage's `recovery_gap` and any hub `sensor_seq_gap` GAP count in `skipped`). `log_verify` PASS | ☐ |
+
+When S1–S3 pass: tick C2's Pi boxes, update *Latency/timing, idle* in Final-Submission-Targets.md (soil jitter no longer pending), and add the numbers to the soak report.
 
 ## Joint
 

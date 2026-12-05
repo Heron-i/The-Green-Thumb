@@ -3,7 +3,9 @@
  * Purpose: wire the tested soil loop (src/soil/soil_loop.c) to the real world.
  * Every decision lives in the library; this file only supplies the real
  * seams (the Linux I2C bus, the hub.sock client, stderr for log lines),
- * runs a 100 ms tick on the monotonic clock, and stops on SIGTERM/SIGINT.
+ * runs a 100 ms tick on the monotonic clock (also waking at each reading's
+ * due time, so reads stay on schedule after a slow tick), and stops on
+ * SIGTERM/SIGINT.
  *
  * It never exits because the sensor or the hub is missing: the loop starts
  * the sensor offline and retries it every 5 s, and the client buffers up
@@ -28,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "gt_clock.h"
 #include "gt_log.h"
 #include "heartbeat.h"
 #include "i2c_bus.h"
@@ -219,16 +222,26 @@ int main(int argc, char **argv)
 
     /* Invariant: every tick deadline before next_tick_ms has been run or skipped. */
     while (!stop_requested) {
-        gt_soil_loop_tick(loop, mono_ms());
+        uint64_t tick_us = gt_monotonic_us();   /* one clock read: ms and µs agree */
+        gt_soil_loop_tick_us(loop, tick_us / 1000u, tick_us);
         beat_if_due(&heartbeat, client_view, mono_ms());
-        next_tick_ms += TICK_MS;
         uint64_t now_ms = mono_ms();
-        if (next_tick_ms < now_ms) {
-            next_tick_ms = now_ms;   /* a slow tick (e.g. a 500 ms reinit): don't burst */
+        /* Move the 100 ms tick on only once it was reached: a wake for a
+         * due reading (below) comes before it and leaves it in place. */
+        if (now_ms >= next_tick_ms) {
+            next_tick_ms += TICK_MS;
+            if (next_tick_ms < now_ms) {
+                next_tick_ms = now_ms;   /* a slow tick (e.g. a 500 ms reinit): don't burst */
+            }
         }
-        sleep_until_ms(next_tick_ms);
+        /* Wake for the next reading too: after a slow tick the 100 ms grid
+         * is off the reading schedule, and waiting for it would make every
+         * later read late by up to TICK_MS (Step 2, soil tick drift). */
+        uint64_t due_ms = gt_soil_loop_next_due_ms(loop);
+        sleep_until_ms(due_ms < next_tick_ms ? due_ms : next_tick_ms);
     }
 
+    gt_soil_loop_finish(loop, mono_ms());   /* partial jitter window and pending GAP, before soil_stop */
     gt_ipc_stats stats = { 0 };
     gt_ipc_client_stats(client_view, &stats);
     log_soil_stop(gt_soil_loop_counter(loop), &stats);
