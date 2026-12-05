@@ -11,6 +11,21 @@
  * to its first member, so these helpers can reach the bus without knowing
  * the driver's own type. */
 
+/* Running read totals one driver keeps from open to close (DESIGN.md
+ * Evaluation plan, "I2C read failure rate": report the first-attempt
+ * failure rate, and < 0.1% of samples skipped after 3 retries).
+ *   reads       every call to the driver's read
+ *   first_fail  reads whose first attempt failed (recovered by a retry
+ *               or not), so first-attempt failure rate = first_fail / reads
+ *   failed      reads where every attempt failed: a skipped sample, so
+ *               skip rate = failed / reads
+ * uint32_t at 1 read/s lasts over 100 years before it wraps. */
+typedef struct {
+    uint32_t reads;
+    uint32_t first_fail;
+    uint32_t failed;
+} gt_i2c_read_counts;
+
 /* A function pointer type: holds the address of a driver's init_chip,
  * which runs that chip's start-up sequence on `bus`. GT_OK when the chip
  * answered as expected, GT_ERR_IO otherwise. */

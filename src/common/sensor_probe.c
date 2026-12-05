@@ -13,6 +13,7 @@
 #include "sensor_probe.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,26 +35,35 @@ int gt_probe_parse_opts(int argc, char **argv, const gt_probe_sensor *sensor,
     opts_out->dev = PROBE_DEFAULT_DEV;
     opts_out->samples = sensor->default_samples;
     opts_out->period_ms = GT_PROBE_DEFAULT_PERIOD_MS;
+    opts_out->has_ref = 0;
+    opts_out->ref = 0.0;
     optind = 1;
 
     int option;
     /* Invariant: every option before optind has been applied to *opts_out. */
-    while ((option = getopt(argc, argv, "d:n:p:")) != -1) {
+    while ((option = getopt(argc, argv, "d:n:p:r:")) != -1) {
         switch (option) {
         case 'd': opts_out->dev = optarg; break;
         case 'n': opts_out->samples = atoi(optarg); break;
         case 'p': opts_out->period_ms = atol(optarg); break;
+        case 'r': opts_out->has_ref = 1; opts_out->ref = atof(optarg); break;
         default:  goto usage;
         }
     }
     if (opts_out->samples < 2 || opts_out->period_ms < sensor->min_period_ms) {
         goto usage;
     }
+    /* A reference needs a tolerance to judge it by, and a percent error
+     * against 0 or less means nothing. */
+    if (opts_out->has_ref && (sensor->ref_tol_pct <= 0.0 || opts_out->ref <= 0.0)) {
+        goto usage;
+    }
     return 0;
 
 usage:
-    fprintf(stderr, "usage: %s [-d %s] [-n samples>=2] [-p period_ms>=%ld]\n",
-            argv[0], PROBE_DEFAULT_DEV, sensor->min_period_ms);
+    fprintf(stderr, "usage: %s [-d %s] [-n samples>=2] [-p period_ms>=%ld]%s\n",
+            argv[0], PROBE_DEFAULT_DEV, sensor->min_period_ms,
+            sensor->ref_tol_pct > 0.0 ? " [-r reference>0]" : "");
     return -1;
 }
 
@@ -90,11 +100,35 @@ void gt_probe_stats_add_good(gt_probe_stats *stats, uint32_t raw)
         stats->raw_max = raw;
     }
     stats->raw_sum += raw;
+    stats->raw_sq_sum += (double)raw * (double)raw;
 }
 
 void gt_probe_stats_add_error(gt_probe_stats *stats)
 {
     stats->failed_reads++;
+}
+
+double gt_probe_cv_percent(const gt_probe_stats *stats)
+{
+    if (stats->good_reads < 2 || stats->raw_sum == 0) {
+        return -1.0;
+    }
+    double count = stats->good_reads;
+    double mean = (double)stats->raw_sum / count;
+    /* Sample variance: (sum of squares - count * mean^2) / (count - 1). */
+    double variance = (stats->raw_sq_sum - count * mean * mean) / (count - 1.0);
+    if (variance < 0.0) {
+        variance = 0.0;   /* rounding on identical reads can dip just below 0 */
+    }
+    return sqrt(variance) / mean * 100.0;
+}
+
+double gt_probe_error_percent(double measured, double reference)
+{
+    if (reference == 0.0) {
+        return 0.0;
+    }
+    return (measured - reference) / reference * 100.0;
 }
 
 int64_t gt_probe_percentile(const int64_t *sorted, int count, int pct)
@@ -251,11 +285,40 @@ static void print_reading_summary(const sampling_run *run)
     }
 }
 
+/* Print the evaluation lines (DESIGN.md "Sensor accuracy"): the
+ * repeatability CV against the sensor's limit, then, with -r, the mean's
+ * % error against the reference. Each says PASS / FAIL when there is a
+ * limit to judge by. Needs at least one good read. */
+static void print_evaluation(const sampling_run *run, const gt_probe_opts *opts)
+{
+    const gt_probe_sensor *sensor = run->sensor;
+    double cv_pct = gt_probe_cv_percent(&run->stats);
+    if (cv_pct >= 0.0) {
+        printf("      repeat:   cv %.2f%%", cv_pct);
+        if (sensor->cv_limit_pct > 0.0) {
+            printf(" (limit %.0f%%) %s", sensor->cv_limit_pct,
+                   cv_pct < sensor->cv_limit_pct ? "PASS" : "FAIL");
+        }
+        printf("\n");
+    }
+    if (opts->has_ref) {
+        double mean = sensor->convert_raw != NULL
+                          ? run->converted_sum / run->stats.good_reads
+                          : (double)run->stats.raw_sum / run->stats.good_reads;
+        double error_pct = gt_probe_error_percent(mean, opts->ref);
+        printf("      accuracy: mean %.1f vs reference %.1f: %+.1f%% (limit +/-%.0f%%) %s\n",
+               mean, opts->ref, error_pct, sensor->ref_tol_pct,
+               fabs(error_pct) <= sensor->ref_tol_pct ? "PASS" : "FAIL");
+    }
+}
+
 /* Print the reads / reading / interval / jitter summary under check 4's
  * PASS/FAIL line. `sorted_dev_us` is every sample's lateness, ascending. */
 static void print_sampling_summary(const sampling_run *run, const int64_t *sorted_dev_us,
-                                   int sample_count, long period_ms)
+                                   const gt_probe_opts *opts)
 {
+    int sample_count = opts->samples;
+    long period_ms = opts->period_ms;
     const gt_probe_stats *stats = &run->stats;
     int64_t p50 = gt_probe_percentile(sorted_dev_us, sample_count, 50);
     int64_t p99 = gt_probe_percentile(sorted_dev_us, sample_count, 99);
@@ -264,6 +327,7 @@ static void print_sampling_summary(const sampling_run *run, const int64_t *sorte
     printf("      reads:    %d ok, %d failed\n", stats->good_reads, stats->failed_reads);
     if (stats->good_reads > 0) {
         print_reading_summary(run);
+        print_evaluation(run, opts);
     }
     printf("      interval: min %.3f  mean %.3f  max %.3f ms (target %ld)\n",
            stats->interval_min_us / 1000.0, stats->interval_sum_us / 1000.0 / (sample_count - 1),
@@ -312,7 +376,7 @@ static int check_sampling(const gt_probe_sensor *sensor, void *device, const gt_
     int64_t p99 = gt_probe_percentile(dev_us, opts->samples, 99);
     int ok = run.stats.failed_reads == 0 && p99 < GT_PROBE_JITTER_P99_LIMIT_US;
     report(4, "sampling interval", ok);
-    print_sampling_summary(&run, dev_us, opts->samples, opts->period_ms);
+    print_sampling_summary(&run, dev_us, opts);
     free(dev_us);
     return ok;
 }

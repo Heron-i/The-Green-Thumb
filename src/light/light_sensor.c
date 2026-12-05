@@ -21,7 +21,8 @@
 /* The bus must stay the first member: gt_i2c_device_open/_reinit
  * (i2c_device.h) reach it through the start of the struct. */
 struct gt_light_sensor {
-    gt_i2c_bus bus;
+    gt_i2c_bus         bus;
+    gt_i2c_read_counts counts;   /* read totals since open (zeroed by calloc) */
 };
 
 /* Send a one-byte BH1750 opcode. */
@@ -84,6 +85,8 @@ gt_status gt_light_read(gt_light_sensor *s, uint32_t *raw_out)
     }
 
     uint8_t b[2];
+    s->counts.reads++;
+    /* Invariant: every earlier attempt failed and raw_out is untouched. */
     for (int attempt = 0; attempt <= GT_LIGHT_RETRIES; attempt++) {
         if (attempt > 0) {
             s->bus.ops->sleep_ms(s->bus.ctx, GT_LIGHT_RETRY_GAP_MS);
@@ -92,8 +95,23 @@ gt_status gt_light_read(gt_light_sensor *s, uint32_t *raw_out)
             *raw_out = ((uint32_t)b[0] << 8) | b[1];
             return GT_OK;
         }
+        if (attempt == 0) {
+            s->counts.first_fail++;
+        }
     }
+    s->counts.failed++;
     return GT_ERR_IO;
+}
+
+/* Copy the read totals into *counts_out; all zero for a NULL sensor.
+ * Nothing for a NULL counts_out. */
+void gt_light_read_counts(const gt_light_sensor *s, gt_i2c_read_counts *counts_out)
+{
+    if (counts_out == NULL) {
+        return;
+    }
+    const gt_i2c_read_counts zero = { 0 };
+    *counts_out = s != NULL ? s->counts : zero;
 }
 
 /* Power the device down (best effort: an unplugged sensor must still close

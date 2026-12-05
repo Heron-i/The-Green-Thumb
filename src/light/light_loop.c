@@ -193,14 +193,34 @@ static void advance_schedule(gt_light_loop *loop, uint64_t now_ms)
     log_event(loop, GT_LOG_WARN, "sample_overrun", fields);
 }
 
+/* Log the driver's read totals since open as `i2c_stats reads=N
+ * first_fail=F failed=S` (DESIGN.md "I2C read failure rate"), so the soak
+ * report can take first_fail / reads and failed / reads from the last line
+ * a run logged. Nothing before the first read. */
+static void log_i2c_stats(const gt_light_loop *loop)
+{
+    gt_i2c_read_counts counts;
+    gt_light_read_counts(loop->ctx.sensor, &counts);
+    if (counts.reads == 0) {
+        return;
+    }
+    char fields[80];
+    snprintf(fields, sizeof fields, "reads=%lu first_fail=%lu failed=%lu",
+             (unsigned long)counts.reads, (unsigned long)counts.first_fail,
+             (unsigned long)counts.failed);
+    log_event(loop, GT_LOG_INFO, "i2c_stats", fields);
+}
+
 /* Log the jitter window's sample_stats line (none for a window with no
- * reads) and start the next window at now_ms. */
+ * reads) and start the next window at now_ms; then the i2c_stats line, so
+ * both come once per window and once at stop. */
 static void log_stats_line(gt_light_loop *loop, uint64_t now_ms)
 {
     char fields[96];
     if (gt_sample_stats_take_line(&loop->jitter, now_ms, fields, sizeof fields)) {
         log_event(loop, GT_LOG_INFO, "sample_stats", fields);
     }
+    log_i2c_stats(loop);
 }
 
 /* log_stats_line, but only once the window has ended. */

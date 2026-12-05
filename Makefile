@@ -8,6 +8,10 @@ BUILD ?= build
 INCLUDE_DIRS := include $(wildcard include/*/) tests
 BASE_CFLAGS := -std=c17 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -O1 $(addprefix -I,$(INCLUDE_DIRS)) -pthread
 CFLAGS := $(BASE_CFLAGS) $(EXTRA_CFLAGS)
+# Libraries every link needs, placed after the objects: -lm is the C math
+# library (sqrt, fabs), used by the probes' repeatability numbers and the
+# analysis engine.
+LDLIBS := -lm
 
 # Library sources are everything in src/ and its component folders (process
 # main()s live in <name>_main.c and are filtered out so tests don't link them).
@@ -33,7 +37,7 @@ vpath test_%.c $(sort $(dir $(TEST_SRC)))
 VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
-all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/supervisor_main
+all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/supervisor_main $(BUILD)/log_dump $(BUILD)/plant_analyze
 
 # Compile one library file. -MMD writes a .d file next to the .o listing the
 # headers it includes, so a header edit recompiles only the files that use
@@ -46,13 +50,13 @@ $(BUILD)/obj/%.o: src/%.c
 
 $(BUILD)/test_%: test_%.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $< $(LIB_OBJ) -o $@
+	$(CC) $(CFLAGS) $< $(LIB_OBJ) $(LDLIBS) -o $@
 
 # On-Pi BH1750 bring-up check (see src/light/light_probe_main.c). Not run by
 # `make test`: it needs real I2C hardware.
 $(BUILD)/light_probe: src/light/light_probe_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 light_probe: $(BUILD)/light_probe
 
@@ -60,7 +64,7 @@ light_probe: $(BUILD)/light_probe
 # run by `make test`: it needs real I2C hardware.
 $(BUILD)/soil_probe: src/soil/soil_probe_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 soil_probe: $(BUILD)/soil_probe
 
@@ -68,7 +72,7 @@ soil_probe: $(BUILD)/soil_probe
 # seesaw and sends to hub.sock. Not run by `make test`: it runs until SIGTERM.
 $(BUILD)/soil_sensor: src/soil/soil_sensor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 soil_sensor: $(BUILD)/soil_sensor
 # The light sensor process (see src/light/light_sensor_main.c): BH1750
@@ -76,7 +80,7 @@ soil_sensor: $(BUILD)/soil_sensor
 # reads real I2C (without it, it logs i2c_open_error and retries every 5 s).
 $(BUILD)/light_sensor: src/light/light_sensor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 light_sensor: $(BUILD)/light_sensor
 
@@ -84,7 +88,7 @@ light_sensor: $(BUILD)/light_sensor
 # Not run by `make test`: it serves until killed.
 $(BUILD)/hub_listen: src/hub/hub_listen_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 hub_listen: $(BUILD)/hub_listen
 
@@ -92,7 +96,7 @@ hub_listen: $(BUILD)/hub_listen
 # storage.sock. Not run by `make test`: it serves until SIGTERM.
 $(BUILD)/hub_main: src/hub/hub_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 hub_main: $(BUILD)/hub_main
 
@@ -100,7 +104,7 @@ hub_main: $(BUILD)/hub_main
 # `make test`: it serves until SIGTERM.
 $(BUILD)/storage_main: src/storage/storage_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 storage_main: $(BUILD)/storage_main
 
@@ -110,7 +114,7 @@ storage_main: $(BUILD)/storage_main
 # programs built too (make supervisor builds them).
 $(BUILD)/supervisor_main: src/supervisor/supervisor_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
             $(BUILD)/light_sensor $(BUILD)/soil_sensor
@@ -120,7 +124,7 @@ supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
 # storage_main.
 $(BUILD)/storage_feed: src/storage/storage_feed_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 storage_feed: $(BUILD)/storage_feed
 
@@ -128,9 +132,26 @@ storage_feed: $(BUILD)/storage_feed
 # fault test. Not run by `make test`: it needs a real log directory.
 $(BUILD)/log_verify: src/verify/log_verify_main.c $(LIB_OBJ) $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LIB_OBJ) $< -o $@
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 log_verify: $(BUILD)/log_verify
+
+# Offline log dump to CSV (see src/analysis/log_dump_main.c). Not run by
+# `make test`: it needs a real log directory.
+$(BUILD)/log_dump: src/analysis/log_dump_main.c $(LIB_OBJ) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
+
+log_dump: $(BUILD)/log_dump
+
+# Offline analysis: alerts, soil drift and watering response from a stored
+# log (see src/analysis/plant_analyze_main.c). Not run by `make test`: it
+# needs a real log directory.
+$(BUILD)/plant_analyze: src/analysis/plant_analyze_main.c $(LIB_OBJ) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
+
+plant_analyze: $(BUILD)/plant_analyze
 
 # Every test binary runs even if an earlier one fails; failures are listed
 # at the end and the target still exits nonzero for CI.
@@ -156,4 +177,4 @@ clean:
 	rm -rf build
 
 .PHONY: all test asan ubsan memcheck clean light_probe soil_probe soil_sensor hub_listen hub_main storage_main storage_feed log_verify
-.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify supervisor
+.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify supervisor log_dump plant_analyze

@@ -23,8 +23,9 @@ void *gt_i2c_device_open(gt_i2c_bus bus, size_t state_size, gt_i2c_init_fn init_
         return NULL;
     }
 
-    /* The bus is the state's first member, so the start of the state is it. */
-    gt_i2c_bus *state_bus = malloc(state_size);
+    /* The bus is the state's first member, so the start of the state is it.
+     * calloc zeroes the rest, so a driver's counters start at 0. */
+    gt_i2c_bus *state_bus = calloc(1, state_size);
     if (state_bus == NULL) {
         bus.ops->close(bus.ctx);
         return NULL;
