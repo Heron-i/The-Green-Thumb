@@ -20,10 +20,7 @@
  * process around it. */
 
 #define GT_SOIL_PERIOD_MS 60000u   /* DESIGN.md: 1 soil reading per 60 s */
-/* One sample_stats line per 60 min (SoakTargets.md C2): 60 reads at the
- * real period, so a window's nearest-rank p99 equals its max; the soak
- * report pools the windows for the run's p99. */
-#define GT_SOIL_STATS_WINDOW_MS 3600000u
+#define GT_SOIL_STATS_WINDOW_MS 3600000u   /* one sample_stats line per 60 min (C2) */
 
 /* Open an I2C bus to the seesaw's address. The real one is
  * gt_i2c_linux_open(dev, GT_SOIL_I2C_ADDR, bus_out). GT_OK or GT_ERR_IO.
@@ -77,21 +74,11 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
  * don't measure jitter. */
 gt_status     gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us);
 gt_status     gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms);
-/* The same tick, with now_us: the same moment in µs (the caller reads the
- * clock once and passes now_us / 1000 as now_ms). Only the jitter window
- * uses it: every scheduled read (good or failed) adds its lateness,
- * now_us minus the slot's due time, and the first tick at or past the
- * window's end logs `sample_stats samples=N p50_us= p99_us= max_us=` for
- * the window before it. Offline probes and slots with the sensor not open
- * add nothing (they aren't reads on the schedule). gt_soil_loop_tick is
- * this with now_us = now_ms * 1000. GT_OK, or GT_ERR_INVAL for NULL. */
-gt_status     gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us);
-/* At stop, before soil_stop: log the open jitter window's sample_stats
- * line (nothing for an empty window; the window restarts at now_ms, so a
- * second call logs nothing). Then, if slots were skipped since the last
- * reading (a stop while offline), send them as one GAP and move the
- * counter past them, so soil_stop counter= still equals DATA + GAP
- * readings (PF-24). A second call sends nothing. NULL is a no-op. */
+/* At stop, before soil_stop: log the open jitter window's sample_stats line
+ * (none if it has no reads), then send one GAP for any slots skipped since
+ * the last reading, so they aren't lost with the process and soil_stop
+ * counter= still equals DATA + GAP readings. Safe to call twice (the second
+ * call has nothing left to do). NULL is a no-op. */
 void          gt_soil_loop_finish(gt_soil_loop *loop, uint64_t now_ms);
 /* The counter the next reading will carry: how many slots have been
  * handed to the client so far, as DATA readings (sent or refused) or

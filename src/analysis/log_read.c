@@ -1,7 +1,7 @@
 /* Read the stored log as a stream of records (see log_read.h).
  *
- * Purpose: one shared way for the offline tools to walk the log, so
- * log_dump and plant_analyze see exactly the same records. It reads one
+ * Purpose: hand plant_analyze every stored record as a decoded struct
+ * (verify/log_dump.c prints records as CSV text instead). It reads one
  * header and then one 24 B record at a time through the gt_file_ops seam
  * (pread at an explicit offset), so a 30-day log never has to fit in
  * memory and tests can use tests/fake_file.h. */

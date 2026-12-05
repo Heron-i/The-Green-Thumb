@@ -64,15 +64,6 @@ static uint64_t mono_ms(void)
     return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
 }
 
-/* Monotonic time in µs, for the jitter window: each tick reads it once and
- * passes now_us / 1000 as its ms time, so both name the same moment. */
-static uint64_t mono_us(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
-}
-
 /* The log callback: one gt_log_format line on stderr. */
 static void log_line(void *log_ctx, gt_log_level level, const char *event, const char *fields)
 {
@@ -231,7 +222,7 @@ int main(int argc, char **argv)
 
     /* Invariant: every tick deadline before next_tick_ms has been run or skipped. */
     while (!stop_requested) {
-        uint64_t tick_us = mono_us();
+        uint64_t tick_us = gt_monotonic_us();   /* one clock read: ms and µs agree */
         gt_soil_loop_tick_us(loop, tick_us / 1000u, tick_us);
         beat_if_due(&heartbeat, client_view, mono_ms());
         uint64_t now_ms = mono_ms();
@@ -250,9 +241,7 @@ int main(int argc, char **argv)
         sleep_until_ms(due_ms < next_tick_ms ? due_ms : next_tick_ms);
     }
 
-    /* Before soil_stop: the partial jitter window, and any pending GAP so
-     * counter= still equals DATA + GAP readings. */
-    gt_soil_loop_finish(loop, mono_ms());
+    gt_soil_loop_finish(loop, mono_ms());   /* partial jitter window and pending GAP, before soil_stop */
     gt_ipc_stats stats = { 0 };
     gt_ipc_client_stats(client_view, &stats);
     log_soil_stop(gt_soil_loop_counter(loop), &stats);
