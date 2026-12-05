@@ -148,6 +148,7 @@ fail() {
 # On any exit: stop a local supervisor (its children get SIGTERM from
 # PR_SET_PDEATHSIG) and the sudo keep-alive. A Pi run's service is left as
 # it is, so an aborted run can be looked at.
+# shellcheck disable=SC2329  # called through trap cleanup EXIT below
 cleanup() {
     [[ -n "$sup_pid" && "$LOCAL" -eq 1 ]] && kill -TERM "$sup_pid" 2>/dev/null
     [[ -n "$sudo_keeper_pid" ]] && kill "$sudo_keeper_pid" 2>/dev/null
@@ -229,7 +230,8 @@ start_system() {
         sudo systemctl stop "$SERVICE"
         campaign_start_us="$(now_us)"
         if [[ -n "$(ls -A "$PI_LOG_DIR" 2>/dev/null)" ]]; then
-            local aside="$PI_LOG_DIR.before-$(date +%Y%m%d-%H%M%S)"
+            local aside
+            aside="$PI_LOG_DIR.before-$(date +%Y%m%d-%H%M%S)"
             echo "moving the old log aside: $aside"
             sudo mv "$PI_LOG_DIR" "$aside"
         fi

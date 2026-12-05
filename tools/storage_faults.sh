@@ -162,6 +162,7 @@ fail() {
 
 # On any exit, kill whatever is still running, so an aborted run doesn't
 # leave the feed (which has no record limit) behind.
+# shellcheck disable=SC2329  # called through trap cleanup EXIT below
 cleanup() {
     [[ -n "$feed_pid" ]] && kill -KILL "$feed_pid" 2>/dev/null
     [[ -n "$storage_pid" ]] && kill -KILL "$storage_pid" 2>/dev/null
@@ -268,8 +269,7 @@ settle() {
     # nothing past B is stored (PF-12). It allows seqs before A (earlier
     # hub runs), but this run's log started empty, so the first seq is
     # checked here too.
-    verify_out="$("$BUILD/log_verify" --sent "$sent_first..$sent_last" "$LOG_DIR")"
-    if [[ $? -ne 0 ]]; then
+    if ! verify_out="$("$BUILD/log_verify" --sent "$sent_first..$sent_last" "$LOG_DIR")"; then
         fail "log_verify --sent: $(echo "$verify_out" | tr '\n' ' ')"
         return 1
     fi
@@ -349,8 +349,7 @@ run_inject() {
         logged_total=$((logged_total + logged))
 
         # Nothing may be lost: the log passes and holds no GAP.
-        verify_out="$("$BUILD/log_verify" "$LOG_DIR")"
-        if [[ $? -ne 0 ]]; then
+        if ! verify_out="$("$BUILD/log_verify" "$LOG_DIR")"; then
             fail "log_verify: $(echo "$verify_out" | tr '\n' ' ')"
         elif [[ "$(verify_field gap_readings)" -ne 0 ]]; then
             fail "gap_readings=$(verify_field gap_readings): records were lost"
@@ -440,8 +439,7 @@ run_outage() {
 
     # The log: one GAP covering exactly the refused readings, every
     # accepted reading stored, nothing lost.
-    verify_out="$("$BUILD/log_verify" --sent "$sent_first..$sent_last" "$LOG_DIR")"
-    if [[ $? -ne 0 ]]; then
+    if ! verify_out="$("$BUILD/log_verify" --sent "$sent_first..$sent_last" "$LOG_DIR")"; then
         fail "log_verify --sent: $(echo "$verify_out" | tr '\n' ' ')"
         return
     fi
@@ -475,8 +473,10 @@ run_recovery() {
         return
     fi
     stop_storage -TERM "$setup_log"
-    local segment segment_bytes
-    segment="$(ls "$LOG_DIR"/log-*.bin 2>/dev/null | sort | tail -n 1)"
+    local segment segment_bytes segments
+    # Bash expands the glob in sorted order, so the last name is the newest day.
+    segments=("$LOG_DIR"/log-*.bin)
+    segment="${segments[-1]}"
     segment_bytes="$(stat -c %s "$segment" 2>/dev/null || echo 0)"
     if (( segment_bytes < 2000000 )); then
         fail "the segment holds only $segment_bytes bytes, not a full day (see $setup_log)"
@@ -534,8 +534,8 @@ run_recovery() {
     done
 
     round="end"
-    verify_out="$("$BUILD/log_verify" "$LOG_DIR")"
-    [[ $? -eq 0 ]] || fail "log_verify: $(echo "$verify_out" | tr '\n' ' ')"
+    verify_out="$("$BUILD/log_verify" "$LOG_DIR")" \
+        || fail "log_verify: $(echo "$verify_out" | tr '\n' ' ')"
     if (( ${#recover_list[@]} > 0 )); then
         echo "recovery: recover_ms $(p50_max "${recover_list[@]}");" \
              "first_accept since_scan_ms $(p50_max "${scan_list[@]}");" \
