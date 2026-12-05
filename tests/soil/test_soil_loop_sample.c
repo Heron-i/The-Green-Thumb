@@ -6,8 +6,10 @@
  * called), that missed slots are skipped with sample_overrun instead of
  * read in a burst, and that a failed read sends nothing then. Skipped and
  * failed slots still use a counter: they go out as one GAP just before the
- * next reading (PF-24). Runs against fake_i2c and fake_sock. Run under
- * make test / asan / memcheck. Implements SLS-01 through SLS-05.
+ * next reading (PF-24). The jitter window logs one sample_stats line per
+ * GT_SOIL_STATS_WINDOW_MS, and gt_soil_loop_finish logs the partial window
+ * and sends any pending GAP at stop. Runs against fake_i2c and fake_sock.
+ * Run under make test / asan / memcheck. Implements SLS-01 through SLS-09.
  *
  * What these tests cannot prove: real timing jitter. That's the 100 ms
  * tick in src/soil/soil_sensor_main.c, measured on the Pi. */
@@ -167,6 +169,126 @@ static void test_sls05_data_carries_read_ms(void)
     gt_soil_loop_destroy(harness.loop);
 }
 
+/* ---- SLS-06: one sample_stats line per 60 min window ----
+ * 60 reads at 0..59 min, each 110 µs late except the one at 30 min, which
+ * is 4000 µs late. No line while the window is open; the tick at 60 min
+ * (the window's end) logs exactly one for those 60 reads. With 60 samples
+ * the nearest-rank p99 is the 60th smallest, so p99_us = max_us = 4000. */
+static void test_sls06_sample_stats_per_window(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    const uint64_t reads_per_window = GT_SOIL_STATS_WINDOW_MS / HARNESS_PERIOD_MS;
+    /* Invariant: ticks 0..tick_index-1 each read once, and no line was logged. */
+    for (uint64_t tick_index = 0; tick_index < reads_per_window; tick_index++) {
+        uint64_t now_ms = tick_index * HARNESS_PERIOD_MS;
+        uint64_t lateness_us = tick_index == 30 ? 4000 : 110;
+        harness_push_raw(&harness, 400);
+        CHECK_EQ(gt_soil_loop_tick_us(harness.loop, now_ms, now_ms * 1000u + lateness_us), GT_OK);
+    }
+    CHECK_EQ(harness_count(&harness, "sample_stats"), 0);
+
+    harness_push_raw(&harness, 400);
+    CHECK_EQ(gt_soil_loop_tick_us(harness.loop, GT_SOIL_STATS_WINDOW_MS,
+                                  GT_SOIL_STATS_WINDOW_MS * 1000ull + 110), GT_OK);
+    CHECK_EQ(harness_count(&harness, "sample_stats"), 1);
+    int line = harness_find(&harness, "sample_stats");
+    CHECK(line >= 0 && strcmp(harness.logs.fields[line],
+                              "samples=60 p50_us=110 p99_us=4000 max_us=4000") == 0);
+    CHECK_EQ(harness.sock.n_sent, reads_per_window + 1);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
+/* ---- SLS-07: finish logs the partial window, once ----
+ * A stop 3 reads into a window (95, 110 and 300 µs late) still reports
+ * them: finish logs one sample_stats line for those 3. A second finish
+ * has an empty window and logs nothing, and a NULL loop is a no-op. */
+static void test_sls07_finish_logs_partial_window(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    const uint64_t lateness_us[3] = { 95, 110, 300 };
+    /* Invariant: ticks 0..tick_index-1 each read once. */
+    for (uint64_t tick_index = 0; tick_index < 3; tick_index++) {
+        uint64_t now_ms = tick_index * HARNESS_PERIOD_MS;
+        harness_push_raw(&harness, 400);
+        CHECK_EQ(gt_soil_loop_tick_us(harness.loop, now_ms,
+                                      now_ms * 1000u + lateness_us[tick_index]), GT_OK);
+    }
+
+    gt_soil_loop_finish(harness.loop, 150000);
+    CHECK_EQ(harness_count(&harness, "sample_stats"), 1);
+    int line = harness_find(&harness, "sample_stats");
+    CHECK(line >= 0 && strcmp(harness.logs.fields[line],
+                              "samples=3 p50_us=110 p99_us=300 max_us=300") == 0);
+
+    gt_soil_loop_finish(harness.loop, 160000);
+    CHECK_EQ(harness_count(&harness, "sample_stats"), 1);
+    gt_soil_loop_finish(NULL, 160000);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
+/* ---- SLS-08: finish sends the pending GAP ----
+ * DATA 0 goes out at 0 s; the reads at 60, 120 and 180 s fail, so 3 slots
+ * wait in the missed tracker. A stop at 200 s must not drop them (the rest
+ * of loss path 1, SoakTargets.md): finish sends one GAP {counter 1,
+ * 3 readings, read_ms 60000} and moves the counter to 4 = 1 DATA + 3 GAP
+ * readings, so soil_stop counter= still matches the log. A second finish
+ * has nothing pending and sends nothing. */
+static void test_sls08_finish_sends_pending_gap(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    harness_push_raw(&harness, 400);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, 0), GT_OK);
+    /* Invariant: slots 1..slot_index-1 each failed one read. */
+    for (uint64_t slot_index = 1; slot_index <= 3; slot_index++) {
+        harness_fail_next_read(&harness);
+        CHECK_EQ(gt_soil_loop_tick(harness.loop, slot_index * HARNESS_PERIOD_MS), GT_OK);
+    }
+    CHECK_EQ(harness.sock.n_sent, 1);
+    CHECK_EQ(gt_soil_loop_counter(harness.loop), 1);
+
+    gt_soil_loop_finish(harness.loop, 200000);
+    CHECK_EQ(harness.sock.n_sent, 2);
+    gt_msg gap;
+    CHECK_EQ(harness_sent(&harness, 1, &gap), GT_OK);
+    CHECK_EQ(gap.type, GT_MSG_GAP);
+    CHECK_EQ(gap.sensor_id, GT_SENSOR_SOIL);
+    CHECK_EQ(gap.counter, 1);
+    CHECK_EQ(gap.value, 3);
+    CHECK_EQ(gap.read_ms, HARNESS_PERIOD_MS);
+    CHECK_EQ(gt_soil_loop_counter(harness.loop), 4);
+
+    gt_soil_loop_finish(harness.loop, 210000);
+    CHECK_EQ(harness.sock.n_sent, 2);
+    CHECK_EQ(gt_soil_loop_counter(harness.loop), 4);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
+/* ---- SLS-09: finish with nothing pending sends nothing ----
+ * Two good reads (DATA 0 and 1), then a stop: no skipped slots, so finish
+ * sends no message and leaves the counter at 2. */
+static void test_sls09_finish_nothing_pending(void)
+{
+    soil_harness harness;
+    harness_start(&harness, HARNESS_PERIOD_MS, 0);
+    harness_push_raw(&harness, 400);
+    harness_push_raw(&harness, 410);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, 0), GT_OK);
+    CHECK_EQ(gt_soil_loop_tick(harness.loop, HARNESS_PERIOD_MS), GT_OK);
+    CHECK_EQ(harness.sock.n_sent, 2);
+
+    gt_soil_loop_finish(harness.loop, 90000);
+    CHECK_EQ(harness.sock.n_sent, 2);
+    CHECK_EQ(gt_soil_loop_counter(harness.loop), 2);
+
+    gt_soil_loop_destroy(harness.loop);
+}
+
 static const test_case_t tests[] = {
     {"SLS-01", "first tick opens, reads, sends the reading",
      test_sls01_first_tick_sends_reading},
@@ -177,6 +299,13 @@ static const test_case_t tests[] = {
      test_sls04_failed_read_sends_nothing},
     {"SLS-05", "each DATA carries the read's time as read_ms",
      test_sls05_data_carries_read_ms},
+    {"SLS-06", "one sample_stats line per 60 min window",
+     test_sls06_sample_stats_per_window},
+    {"SLS-07", "finish logs the partial window, once",
+     test_sls07_finish_logs_partial_window},
+    {"SLS-08", "finish sends the pending GAP", test_sls08_finish_sends_pending_gap},
+    {"SLS-09", "finish with nothing pending sends nothing",
+     test_sls09_finish_nothing_pending},
 };
 
 int main(void)

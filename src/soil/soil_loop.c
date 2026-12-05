@@ -21,7 +21,11 @@
  *   - every slot that took no reading (failed read, offline, sensor not
  *     open yet, or skipped by an overrun) is counted, and goes out as one
  *     GAP message just before the next reading (PF-24), so the log shows
- *     the loss and the counter counts slots. */
+ *     the loss and the counter counts slots.
+ *
+ * Jitter (SoakTargets.md C2): each read tried adds its lateness to a 60 min
+ * sample_stats window, logged when the window ends; gt_soil_loop_finish
+ * logs the partial window and sends any pending GAP at stop. */
 #include "soil_loop.h"
 
 #include <inttypes.h>
@@ -275,6 +279,15 @@ gt_status gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now
     if (loop == NULL) {
         return GT_ERR_INVAL;
     }
+    /* Close the window before this tick's read, so the read lands in the next one. */
+    if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
+        log_stats_line(loop, now_ms);
+    }
+
+    /* Close the window before this tick's read, so the read lands in the next one. */
+    if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
+        log_stats_line(loop, now_ms);
+    }
 
     /* Close the window before this tick's read, so the read lands in the next one. */
     if (gt_sample_stats_window_due(&loop->jitter, now_ms)) {
@@ -296,6 +309,22 @@ gt_status gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now
     gt_ipc_client_pump(loop->client, now_ms, &events);
     log_ipc_events(loop, events);
     return GT_OK;
+}
+
+/* Log the partial jitter window and send any pending GAP at stop (see
+ * soil_loop.h). */
+void gt_soil_loop_finish(gt_soil_loop *loop, uint64_t now_ms)
+{
+    if (loop == NULL) {
+        return;
+    }
+    log_stats_line(loop, now_ms);
+    /* Slots skipped since the last reading would otherwise die with the
+     * process (the rest of loss path 1): send them as one GAP now. */
+    gt_msg gap;
+    if (gt_missed_take_gap(&loop->missed, GT_SENSOR_SOIL, loop->counter, &gap)) {
+        hand_to_client(loop, &gap, now_ms);
+    }
 }
 
 /* The counter the next reading will carry (soil_loop.h). NULL-safe. */

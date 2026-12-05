@@ -57,15 +57,12 @@
 #include "supervisor.h"
 #include "supervisor_notify.h"
 #include "supervisor_options.h"
+#include "supervisor_signals.h"
 #include "supervisor_startup.h"
 
 /* The longest poll() waits: timers (heartbeat deadlines, backoff, the
  * shutdown grace) are checked at least this often. */
 #define LOOP_POLL_MS 100
-
-/* The write ends of the two self-pipes, for the signal handlers. */
-static int child_exit_write_fd = -1;
-static int stop_write_fd = -1;
 
 /* One gt_log_format line on stderr, component "supervisor". */
 static void log_line(gt_log_level level, const char *event, const char *fields)
@@ -76,50 +73,6 @@ static void log_line(gt_log_level level, const char *event, const char *fields)
     if (gt_log_format(line, sizeof line, &entry) == GT_OK) {
         fprintf(stderr, "%s\n", line);
     }
-}
-
-/* Write one byte to `fd` from a signal handler. errno is saved and
- * restored, because write() may change it under the interrupted code. A
- * full pipe already holds a wake-up byte, so a failed write loses nothing. */
-static void write_wake_byte(int fd)
-{
-    int saved_errno = errno;
-    const char wake_byte = 'w';
-    if (fd >= 0 && write(fd, &wake_byte, 1) < 0) {
-        /* nothing more a signal handler can do */
-    }
-    errno = saved_errno;
-}
-
-/* SIGCHLD: a child has exited; wake the loop so it is reaped at once. */
-static void on_child_exit_signal(int signum)
-{
-    (void)signum;
-    write_wake_byte(child_exit_write_fd);
-}
-
-/* SIGTERM / SIGINT: wake the loop to start the shutdown. */
-static void on_stop_signal(int signum)
-{
-    (void)signum;
-    write_wake_byte(stop_write_fd);
-}
-
-/* Install the handlers. No SA_RESTART, so poll() returns EINTR and the
- * loop goes round at once. SIGPIPE is ignored (the supervisor writes to
- * no sockets, but a stray SIGPIPE must never kill it); children get it
- * back to default before exec (supervisor_proc.c). */
-static void install_signals(void)
-{
-    struct sigaction action;
-    memset(&action, 0, sizeof action);
-    sigemptyset(&action.sa_mask);
-    action.sa_handler = on_child_exit_signal;
-    sigaction(SIGCHLD, &action, NULL);
-    action.sa_handler = on_stop_signal;
-    sigaction(SIGTERM, &action, NULL);
-    sigaction(SIGINT, &action, NULL);
-    signal(SIGPIPE, SIG_IGN);
 }
 
 /* Start-up step 1: create RUN_DIR if it is missing (DESIGN.md "IPC (all
@@ -306,16 +259,13 @@ static int run_supervisor(const gt_sup_options *options)
                                 .child_exit_pipe = { -1, -1 }, .stop_pipe = { -1, -1 } };
     int started = prepare_run_dir(options, &paths) && open_start_up_fds(&paths, &fds);
     if (started) {
-        /* The handlers that write to the wake pipes. */
-        child_exit_write_fd = fds.child_exit_pipe[1];
-        stop_write_fd = fds.stop_pipe[1];
-        install_signals();
+        /* The handlers that write to the wake pipes (supervisor_signals.c). */
+        gt_sup_install_signals(fds.child_exit_pipe[1], fds.stop_pipe[1]);
 
         /* 5. The children and the loop, until shutdown is done. */
         supervise(options, &paths, fds.sup_fd, fds.child_exit_pipe[0], fds.stop_pipe[0]);
 
-        child_exit_write_fd = -1;
-        stop_write_fd = -1;
+        gt_sup_clear_signal_fds();
     }
     gt_sup_release_start_up(paths.sup_sock, &fds);
     return started ? 0 : 1;

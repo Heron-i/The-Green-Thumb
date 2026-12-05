@@ -15,14 +15,18 @@
 
 #include "log_record.h"
 #include "storage.h"
+#include "verify_read.h"
 
 #define CORRUPT_SUFFIX     ".corrupt"
 #define CORRUPT_SUFFIX_LEN 8
 
-/* Where the stream has got to: the last good record, if any. */
+/* Where the stream has got to: the last good record, if any, and who to
+ * hand each good record to (gt_verify_dir_each; NULL for none). */
 typedef struct {
-    int       has_prev;
-    gt_record prev;
+    int                 has_prev;
+    gt_record           prev;
+    gt_verify_record_fn on_record;
+    void               *on_ctx;
 } stream_state;
 
 /* Record the first failure in the report. */
@@ -56,10 +60,10 @@ static gt_status count_corrupt(const gt_file_ops *ops, void *ctx, size_t *count_
     return GT_OK;
 }
 
-/* Read the whole segment `name` into a new malloc'd buffer (NULL for an
- * empty file); the caller frees it. The file is closed before returning. */
-static gt_status read_segment(const gt_file_ops *ops, void *ctx, const char *name,
-                              uint8_t **bytes_out, size_t *len_out)
+/* Read the whole segment `name` into a new malloc'd buffer (see
+ * verify_read.h; shared with log_dump.c). */
+gt_status gt_verify_read_segment(const gt_file_ops *ops, void *ctx, const char *name,
+                                 uint8_t **bytes_out, size_t *len_out)
 {
     int handle = -1;
     if (ops->open(ctx, name, 0, &handle) != GT_OK) {
@@ -140,6 +144,9 @@ static void tally_record(gt_verify_report *report, stream_state *stream, const g
     report->last_seq = record->seq;
     stream->has_prev = 1;
     stream->prev = *record;
+    if (stream->on_record != NULL) {
+        stream->on_record(stream->on_ctx, record);
+    }
 }
 
 /* Check one segment's bytes, continuing the stream, and count what it
@@ -167,7 +174,15 @@ static void check_segment(const char *name, const uint8_t *bytes, size_t len,
     }
 }
 
+/* Verify with no per-record callback (see log_verify.h). */
 gt_status gt_verify_dir_ops(const gt_file_ops *ops, void *ctx, gt_verify_report *report_out)
+{
+    return gt_verify_dir_each(ops, ctx, NULL, NULL, report_out);
+}
+
+/* Verify, handing each good record to on_record (see log_verify.h). */
+gt_status gt_verify_dir_each(const gt_file_ops *ops, void *ctx, gt_verify_record_fn on_record,
+                             void *on_ctx, gt_verify_report *report_out)
 {
     if (ops == NULL || report_out == NULL) {
         return GT_ERR_INVAL;
@@ -186,12 +201,14 @@ gt_status gt_verify_dir_ops(const gt_file_ops *ops, void *ctx, gt_verify_report 
 
     stream_state stream;
     memset(&stream, 0, sizeof stream);
+    stream.on_record = on_record;
+    stream.on_ctx = on_ctx;
     /* invariant: segments[0 .. segment_index - 1] all passed, in order */
     for (size_t segment_index = 0; status == GT_OK && report.ok && segment_index < segment_count;
          segment_index++) {
         uint8_t *bytes = NULL;
         size_t len = 0;
-        status = read_segment(ops, ctx, segments[segment_index], &bytes, &len);
+        status = gt_verify_read_segment(ops, ctx, segments[segment_index], &bytes, &len);
         if (status == GT_OK) {
             report.segments++;
             check_segment(segments[segment_index], bytes, len, &stream, &report);

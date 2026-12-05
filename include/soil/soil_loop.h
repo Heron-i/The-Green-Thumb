@@ -62,7 +62,20 @@ gt_soil_loop *gt_soil_loop_create(const gt_soil_loop_cfg *cfg, gt_ipc_client *cl
  *     reading (failed read, offline, not open, overrun; PF-24);
  *   - pump the client, so buffered readings drain even with no new one.
  * GT_OK, or GT_ERR_INVAL for NULL. Failures are logged, never returned:
- * the process keeps running. */
+ * the process keeps running.
+ *
+ * Jitter (SoakTargets.md C2): each scheduled read adds its lateness (now_us
+ * minus the slot's due time, in µs) to a GT_SOIL_STATS_WINDOW_MS window.
+ * The first tick at or past the window's end logs `sample_stats samples=N
+ * p50_us= p99_us= max_us=` for it, then starts the next. Offline probes
+ * run off the schedule and add nothing.
+ *
+ * gt_soil_loop_tick_us is the full form: now_us is the same moment as
+ * now_ms in µs (the caller reads the clock once and passes now_us / 1000
+ * as now_ms); only the jitter window uses it. gt_soil_loop_tick(loop,
+ * now_ms) is the same call with now_us = now_ms * 1000, for callers that
+ * don't measure jitter. */
+gt_status     gt_soil_loop_tick_us(gt_soil_loop *loop, uint64_t now_ms, uint64_t now_us);
 gt_status     gt_soil_loop_tick(gt_soil_loop *loop, uint64_t now_ms);
 /* The same tick, with now_us: the same moment in µs (the caller reads the
  * clock once and passes now_us / 1000 as now_ms). Only the jitter window
@@ -86,6 +99,11 @@ void          gt_soil_loop_finish(gt_soil_loop *loop, uint64_t now_ms);
  * next reading. soil_stop logs it as counter=N, which then equals DATA +
  * GAP readings in the log. 0 for NULL. */
 uint32_t      gt_soil_loop_counter(const gt_soil_loop *loop);
+/* Monotonic ms when the next scheduled reading is due: always the create
+ * time + k * period, however late or off-slot the ticks came. The main
+ * sleeps until the earlier of this and its next 100 ms tick, so a read is
+ * never late by the tick's offset after a slow tick. 0 for NULL. */
+uint64_t      gt_soil_loop_next_due_ms(const gt_soil_loop *loop);
 /* Close the sensor (if open) and the client, and free the loop. NULL-safe. */
 void          gt_soil_loop_destroy(gt_soil_loop *loop);
 

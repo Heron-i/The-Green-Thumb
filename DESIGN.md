@@ -472,8 +472,8 @@ The goal is to show the system stays stable over the 72 h soak, not to hit an ab
 
 | Measurement |  Method | Target |
 |---|---|---|
-| Storage startup and recovery scan: process start → scan complete |Timestamps in `recovery_event`, on a full-day segment with a truncated tail | < 1 s |
-| Time to accept new data: process start → `storage.sock` accepts its first record |Startup log vs. first `recv()` | < 1 s after the scan completes |
+| Storage startup and recovery scan: process start → scan complete |`storage_start`'s `recover_ms` (process start → open and its recovery returned), on a full-day segment with a truncated tail | < 1 s |
+| Time to accept new data: process start → `storage.sock` accepts its first record |The one `first_accept` line: `since_start_ms` and `since_scan_ms` (recovery done → first record accepted) | < 1 s after the scan completes |
 | Power-loss recovery: boot → storage accepting data |20 power pulls; timestamps from boot, `unclean_shutdown` and first accept; verifier run after each | Storage accepting data within the boot sequence; verifier passes every time |
 | End-to-end storage restart: `kill -9` → supervisor restart → recovery → hub reconnect → **first successful commit** | 50 kills; timestamps from `child_exit`, `recovery_event`, `storage_reconnected` and the first commit | ≤ supervisor backoff + 1 s |
 
