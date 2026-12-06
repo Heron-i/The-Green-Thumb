@@ -6,7 +6,7 @@
 #include "log_record.h"
 
 /* The plant-care analysis engine (DESIGN.md "Plant-care alert
- * correctness"; SoakTargets.md V11/V12). It reads stored records in log
+ * correctness"; SoakTargets.md C3). It reads stored records in log
  * order and raises alerts. Pure logic, like sample_stats: no clock, no
  * files, no printing. Time is each record's timestamp, and alerts go to a
  * callback, so the same records always give the same alerts, and tests
@@ -46,7 +46,7 @@
 #define GT_ANALYSIS_SOIL_WET_RAW        1200u
 #define GT_ANALYSIS_HYSTERESIS_PCT      5u      /* of the dry..wet span */
 #define GT_ANALYSIS_LOW_LIGHT_LUX_HOURS 6000.0  /* 1000 lux for 6 h a day */
-#define GT_ANALYSIS_INSUFFICIENT_PCT    50u     /* DESIGN.md gives no number */
+#define GT_ANALYSIS_INSUFFICIENT_PCT    50u     /* DESIGN.md: 50%, placeholder */
 /* ---- from DESIGN.md ---- */
 #define GT_ANALYSIS_CONFIRM_READINGS    3u
 #define GT_ANALYSIS_OVERWATERED_US      (48ull * 3600u * 1000000u)   /* wet > 48 h */

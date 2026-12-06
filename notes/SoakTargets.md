@@ -172,7 +172,7 @@ Open from the review, all due 2026-12-05 before the soak starts:
    - A partial day's lux-hours are scaled up as if light were even across the day. Proposed: judge only days with near-full coverage.
    - The low-light threshold (6000 lux-h/day) and the soil dry/wet thresholds are placeholders until O6 and the soak's light data.
 4. ~~`analysis.c` hard-coded `raw / 1.2`~~ **✅ 2026-12-05:** uses `gt_light_raw_to_lux`.
-5. **Docs:** DESIGN.md updated 2026-12-05 (the Analysis failure rows, *Plant-care alert correctness*, *I2C read failure rate*, *Sensor accuracy* tools). Still wrong: `analysis.h` and `plant_analyze_main.c` cite "SoakTargets.md V9–V12", which don't exist; they should point to C3.
+5. ~~**Docs:** DESIGN.md updated 2026-12-05 (the Analysis failure rows, *Plant-care alert correctness*, *I2C read failure rate*, *Sensor accuracy* tools). Still wrong: `analysis.h` and `plant_analyze_main.c` cite "SoakTargets.md V9–V12", which don't exist; they should point to C3.~~ **✅ 2026-12-06:** `analysis.h`, `plant_analyze_main.c` and `log_read.h` now cite C3; `analysis.h`'s `GT_ANALYSIS_INSUFFICIENT_PCT` comment matches DESIGN.md's 50% placeholder.
 
 ### C4. Individual process termination (needs L1)
 Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, before the soak relies on them: at least containment, crash detection and restart time, hang detection, and no restart storm. Includes the fault-injector script.

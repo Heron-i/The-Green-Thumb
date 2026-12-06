@@ -1,5 +1,5 @@
 /* plant_analyze: replay a stored log through the analysis engine and the
- * soil summary (SoakTargets.md V9-V12; DESIGN.md "Plant-care alert
+ * soil summary (SoakTargets.md C3; DESIGN.md "Plant-care alert
  * correctness" and the soil "Watering response" / "Drift" rows).
  *
  * Purpose: the offline check behind the alert and soil-accuracy rows. It

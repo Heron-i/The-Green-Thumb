@@ -8,7 +8,7 @@
 #include "storage_io.h"
 
 /* The stored log as a stream of records, for the offline tools that need
- * the values as numbers (plant_analyze; SoakTargets.md V10). log_verify
+ * the values as numbers (plant_analyze; SoakTargets.md C3). log_verify
  * checks the log and log_dump prints it as CSV; this only reads it,
  * oldest segment first, and hands
  * each good record to a callback in file order.

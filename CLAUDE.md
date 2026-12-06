@@ -23,7 +23,7 @@ Run `make` from WSL:
 
 ## Layout
 
-- `include/`, `src/` and `tests/` each split into the same component folders: `common/` (shared by several processes: ipc, heartbeat, gt_log, listen_sock, log_record, i2c_bus, sensor_health), `hub/`, `light/`, `soil/`, `storage/`, `supervisor/`, `verify/` (offline log verifier).
+- `include/`, `src/` and `tests/` each split into the same component folders: `common/` (shared by several processes: ipc, heartbeat, gt_log, listen_sock, log_record, i2c_bus, sensor_health), `analysis/` (offline plant-care analysis: `plant_analyze`, log reader, soil summary), `hub/`, `light/`, `soil/`, `storage/`, `supervisor/`, `verify/` (offline log verifier).
 - New code goes in the folder of the process that owns it; if two or more processes use it, it goes in `common/`. Tests go in the same folder as the code they test.
 - Shared test helpers (`check.h`, `fake_*.h`, `soil_loop_harness.h`) stay at the top of `tests/`.
 - Includes stay bare (`#include "hub.h"`): the Makefile adds every `include/*/` folder to the search path, so header names must stay unique across folders.
