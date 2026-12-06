@@ -20,7 +20,7 @@ These are the TPD3 items that **don't** block the 48 h soak. TPD3 is due **Wed 2
 ## Group: EVALUATION.md (3–4 pages, after the soak)
 | Item | Status | Description |
 |---|---|---|
-| Latency/timing, idle | ◐ | From the soak: jitter p50/p99 (the `sample_stats` lines: light built 2026-12-04, soil pending in C2) and fsync timing. The existing `light_probe` and rung 3–4 numbers add to it. |
+| Latency/timing, idle | ◐ | From the soak: jitter p50/p99 (the `sample_stats` lines: light built 2026-12-04, soil 2026-12-04, both ✅ on the Pi 2026-12-05) and fsync timing. The existing `light_probe` and rung 3–4 numbers add to it. Pre-soak idle numbers (SoakTargets.md C6 S1, 71 min): light p99 123–154 µs per 10 min window, soil p99 1126 µs over one 60 min window; C6 S2–S3 (loaded, faults, restarts) stayed under 10000 µs in every window (light ≤ 852, soil ≤ 1240). Still from the soak: the 48 h jitter and fsync timing. |
 | Latency/timing, loaded CPU | ☐ | A separate short run under a CPU hog (e.g. `stress-ng`), compared with idle. |
 | CPU and RSS per process | ☐ | From the `soak_monitor.sh` CSV, idle and across the soak. |
 | Domain-specific metric | ☐ | The metric chosen in SoakTargets.md Phase 3. |
