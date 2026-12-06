@@ -113,6 +113,8 @@ static void print_summary(const replay *run, const gt_log_read_report *report)
         printf("  alerts %-28s %lu\n", gt_alert_name((gt_alert_kind)kind),
                (unsigned long)run->analysis.alert_counts[kind]);
     }
+    printf("  light  partial_days=%lu (log started or ended mid-day; not judged)\n",
+           (unsigned long)run->analysis.partial_days);
     if (soil->hours > 0) {
         printf("  drift  hours=%lu first_mean=%.1f last_mean=%.1f change=%+.1f max_hourly_step=%.1f\n",
                (unsigned long)soil->hours, soil->first_mean, soil->last_mean,
