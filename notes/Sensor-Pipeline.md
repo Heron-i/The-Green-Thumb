@@ -929,11 +929,12 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
 | — | `make test`, `make asan`, `make memcheck` (WSL + GitHub CI) | ✅ green at every step |
 | — | `storage_faults.sh sigterm 20` / `kill9 50` | ✅ sigterm 20: 0 failed checks, 0 GAP readings, 1773/1773 committed · kill9 50: 0 failed checks, 0 corrupt files, 18742 sent = 13249 committed + 5493 GAP-covered (recorded 2026-10-26, WSL2) |
 | — | 20 power pulls on the Pi | ☐ Not run |
+| — | Storage on the Pi under the service, C6 runs (2026-12-05) | ✅ Every run `storage_stop clean=1`, `refused=0`, committed = hub sent. **S2b** (`dd` write loop on the same card, 19 min): no `storage_write_error` / `fsync_error` / `storage_degraded`, 1182 committed. **S2e** (`kill -9` at 5 min): `child_exit … cause=external` → new storage 1.0 s later, `unclean_shutdown`, `recover_ms=1`, `first_accept since_scan_ms=762`; hub `storage_unreachable` → `storage_reconnected`, `seq_resume next_seq=311`; no `recovery_gap` (all 311 records were written), 311 + 919 = 1230 committed = sent, `log_verify` PASS `gaps=0` |
 | C1 | `storage_main -c`, `recover_ms`, `first_accept` (SAR-09–14, SLB-10, SPL-09–12); fault shim; `storage_faults.sh` `inject` / `outage` / `recovery` modes | ◐ Code 2026-12-04; Mac-only checks of the changed tests (ASan + UBSan) passed. ☐ `make test` / `asan` / `memcheck` in WSL |
 | C1 | Rerun on current code: `sigterm 20`, `KEEP=1 kill9 50` (with the torn-tail count) | ☐ WSL · ☐ Pi |
 | C1 | `inject write 20`, `inject fsync 20` | ☐ WSL · ☐ Pi |
 | C1 | `outage 200 15` | ☐ WSL · ☐ Pi |
-| C1 | `recovery 20` (p50 / max of `recover_ms` and `since_scan_ms`) | ☐ WSL · ☐ Pi |
+| C1 | `recovery 20` (p50 / max of `recover_ms` and `since_scan_ms`) | ☐ WSL · ☐ Pi. One Pi sample from C6 S2e (small segment): `recover_ms=1`, `since_scan_ms=762` |
 
 ## Verification (Mechanism D)
 - **Every step:** `make test && make asan && make memcheck` in WSL; GitHub CI runs the same.
@@ -969,7 +970,7 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
 - **Disk full and read-only file system:** `ENOSPC`, the 64 KB `statvfs` reserve, and `EROFS` (`storage_disk_full`, `storage_readonly`). Each needs a "disk full" status out of the file seam first.
 - ~~**The hub side of hop 2:** reading `seq_resume` and picking the next `seq` by the max rule (Decisions, PF-03), and the 1024-record queue.~~ **Done (2026-10-28, H4–H9):** `src/hub/hub_sender.c`; see *Hub steps*.
 - **The heartbeat to `sup.sock`:** Mechanism E (Lily). Comes from the rx thread (*Decisions*, PF-10, confirmed 2026-12-01); built in step E7.
-- **The clock wait, on the Pi:** on an empty log `storage_main` now waits up to 120 s for the clock (PF-20), but WSL's clock is always synced, so the wait has not been seen running. Check it on the Pi with the network unplugged.
+- ~~**The clock wait, on the Pi:** on an empty log `storage_main` now waits up to 120 s for the clock (PF-20), but WSL's clock is always synced, so the wait has not been seen running. Check it on the Pi with the network unplugged.~~ **Done (2026-12-04, SoakTargets O3):** `clock_wait_done waited_s=120 synced=0`, first segment `log-20261204.bin`.
 - **On-Pi runs:** the fault rounds and power pulls above.
 
 ## Log (Mechanism D)
@@ -985,6 +986,17 @@ Every reading the hub forwards reaches the microSD card in a form that survives 
   - macOS has no `SOCK_SEQPACKET` for local sockets, no `SOCK_CLOEXEC` / `MSG_NOSIGNAL`, and its leak checker hangs on tests that `fork()`; the socket tests (LBD, SSV) run only on Linux.
 
   Next: run `storage_faults.sh` in WSL and the power pulls on the Pi, then the hub's hop-2 sender (or Mechanism E). (The `storage_faults.sh` runs were recorded 2026-10-26; the hop-2 sender landed 2026-10-28, H4–H9.)
+- **2026-12-05:** Storage on the Pi under the service through the C6 runs (SoakTargets.md C6). Every run ended `clean=1` with committed = hub sent.
+  - S2b: a 19 min `dd` loop on the same card gave no write or fsync errors.
+  - S2e: a `kill -9` gave a new storage 1.0 s later, `recover_ms=1`, and a first reading accepted 762 ms after the scan; the hub resumed at seq 311 with nothing lost.
+  - S2c crossed a real midnight UTC (17:00 local): `log-20261205.bin` → `log-20261206.bin`, with nothing lost.
+  - No tests run in this session.
+
+  Surprises:
+  - **The `kill -9` left no `recovery_gap`.** Records storage has passed to `write()` sit in the page cache and survive a killed process, so a hole appears only when the kill lands on records received but not yet written (Notes-with-Claude.md). A power cut loses the page cache too, which is what the power pulls test.
+  - **Most of the 762 ms to the first accept is the hub's reconnect wait,** not storage: the scan itself took 1 ms.
+
+  Next: C1's runs in WSL and on the Pi after the soak (`sigterm 20`, `kill9 50`, `inject`, `outage`, `recovery 20`), and the 20 power pulls.
 
 # Mechanism E: supervisor
 
@@ -1042,6 +1054,7 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 | E8 | `src/supervisor/supervisor_main.c` + `make supervisor`; event → log line wording in `src/supervisor/supervisor_log.c`. WSL end-to-end run (kill -9 hub, kill -STOP storage, SIGTERM shutdown) passed 2026-12-02 | `test_sup_log.c` (SLG) |
 | E9 | `tools/green-thumb.service` (`Type=notify`, `Restart=always`, `WatchdogSec=10`, `TimeoutStopSec=30`, `OOMScoreAdjust=-500`); READY / WATCHDOG / STOPPING to systemd from `supervisor_main` via `src/supervisor/sd_notify.c` (no libsystemd). WSL check with a stand-in NOTIFY_SOCKET passed 2026-12-02 | `test_sd_notify.c` (SNF) |
 | E10 | On the Pi: a supervised run of all four children, one `kill -9` and one `SIGSTOP`; then C4. ✅ 2026-12-03: start order storage → hub → light → soil; hub `kill -9` → `cause=external`, restart 1.0 s later, seq resumed at 213; storage `SIGSTOP` → `heartbeat_timeout` → restart, `recovery_gap` covering 311–328 (18 readings uncommitted at the kill); `log_verify --sent 0..779` PASS, `lost=0`, over 2 segments. Found and fixed: `KillMode=mixed` (the default `control-group` SIGTERMed every child at once, skipping the ordered stop); `soil_stop` now logs `counter=` (SLN) | — |
+| C6 | On the Pi under the service, SoakTargets.md C6 runs (2026-12-05): undisturbed runs and one hang and one kill | ✅ Every start in order storage → hub → light → soil, `child_ready` at 2–4 ms (storage, light), about 100 ms (hub) and about 515 ms (soil: its 500 ms seesaw reset). Undisturbed runs (S1, S2a–c): 0 restarts, every exit `cause=shutdown`. **S2d** hub `SIGSTOP`: `heartbeat_timeout child=hub progress=373` → `signal=9 cause=supervisor` → new hub 1.0 s later, ready in 104 ms. **S2e** storage `kill -9`: `cause=external` → new storage 1.0 s later, ready in 3 ms. Ordered stop every time (soil, light, hub, storage). ☐ S3 (one `kill -9` per child, then a service restart) |
 
 ### Install on the Pi (step E9)
 Run from the repo directory on the Pi, as the user the service should run as (it must be in group `i2c`; `light_probe` working shows it is).
@@ -1079,6 +1092,9 @@ SoakTargets.md path 3: messages a sensor already handed to the kernel die with a
   2. Light sent 0–4, then the hub was killed with `kill -9`. The supervisor restarted it 1 s later.
   3. The new hub logged `hub_state_loaded light_expected=5`. Light then sent 8–9, and the hub logged `sensor_seq_gap expected=5 got=8`.
   4. `log_verify --sent 0..7` gave PASS with `data=7 gaps=1 gap_readings=3`.
+- **Seen on the Pi (2026-12-05), twice under the service:**
+  - Lily's check (SoakTargets path 3): a hub `SIGSTOP` was killed at `heartbeat_timeout`. The new hub logged `hub_state_loaded light_expected=1025 soil_expected=18` and `sensor_seq_gap … expected=1025 got=1030`, and a GAP of 5 was stored; `log_verify --sent 0..2512` PASS.
+  - C6 S2d: the same steps gave `hub_state_loaded light_expected=366 soil_expected=7` and `sensor_seq_gap … expected=366 got=371`, a stored GAP of 5, and light `counter=1213` = 1208 DATA + 5. `log_verify --sent 0..1229` PASS `lost=0`. Both times the frozen hub was holding 5 light readings, about the 5 s until `heartbeat_timeout`.
 
 **Decided with E9 (2026-12-02):** `OOMScoreAdjust=-500` for the whole service rather than storage alone (DESIGN.md's wording). Lowering one child's `oom_score_adj` needs root; the service runs as a normal user.
 
@@ -1089,4 +1105,4 @@ SoakTargets.md path 3: messages a sensor already handed to the kernel die with a
 - Check: `tail -n 3 ~/soak/monitor.csv`. Errors, if any, go to `~/soak/monitor.out`.
 - Stop: `pkill -f soak_monitor.sh`
 - `--once` writes one line and exits; `-i 10` is for short checks. It doesn't restart after a reboot (a reboot mid-soak is already a failure).
-- Checked in WSL 2026-12-04 (M1, M2): 37 columns on every line; against a running `supervisor_main`, the five PIDs match `child_start`, and a hub `kill -9` shows as a new `hub_pid` with the other four unchanged. **☐ On the Pi:** `-i 10` for about 10 min under the service: `temp_c`, `throttled` and `service=active` filled in, and the file still grows after the SSH session closes.
+- Checked in WSL 2026-12-04 (M1, M2): 37 columns on every line; against a running `supervisor_main`, the five PIDs match `child_start`, and a hub `kill -9` shows as a new `hub_pid` with the other four unchanged. **✅ On the Pi (2026-12-05, SoakTargets L5):** `-i 10` for about 25 min under the service: `temp_c` 41–43, `throttled=0x0`, `service=active`, `ntp_sync=yes`; 80 lines in 13.5 min with none missing across an SSH close and reconnect. It first failed with `Permission denied`, because git had no executable bit for the script (fixed in PR #162).
