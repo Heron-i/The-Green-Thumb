@@ -694,27 +694,26 @@ _Update at the end of the day, when asked: tick the step table, and add one Log 
 | — | On-Pi `light_probe` run | ✅ Pass (2026-11-30): checks 1–4 PASS; 300/300 reads, interval mean 1000.000 ms (997.6–1002.4), jitter p50 72 µs, **p99 110 µs** (limit 10 ms), one 2.5 ms outlier; raw count followed a hand cover (≈250 → 19) |
 | — | IPC ladder rung 3 on the Pi (light → `hub_main` → `storage_main`, 10 min) | ✅ Pass (2026-11-30): `light_stop counter=599 sent=599`, `hub_stop sent=599`, `storage_stop clean=1 committed=599`; `log_verify --sent 0..598` PASS, `lost=0`; 598.25 s of run = exactly 599 readings; no `i2c_read_error`, `sensor_seq_gap` or `sample_overrun` |
 | — | IPC ladder rung 4 on the Pi (hub `kill -9` / `kill -STOP`) | ✅ Pass (2026-11-30): **49.5 s kill** → disconnect + reconnect, no overflow, `counter=182` = `data=182`, `gaps=0`. **267 s kill** → overflow after 64 s, reconnect 1.4 s after the hub restarted, one GAP of 204 readings, 353 data + 204 = 557 readings = the run length. **134 s STOP** → no light events, no `sample_overrun`, backlog of 134 committed within 1 s of CONT. `log_verify` PASS on both runs |
-| — | IPC ladder rung 6 on the Pi (real hub) | ✅ In effect (2026-11-30): rungs 3–4 ran against `hub_main` + `storage_main`, not `hub_listen`. Rung 5 against it is still to do |
+| — | IPC ladder rung 6 on the Pi (real hub) | ✅ In effect (2026-11-30): rungs 3–4 ran against `hub_main` + `storage_main`, not `hub_listen`. Rung 5 ran against it too (2026-12-05) |
 | S0 | Soil seesaw driver (`src/soil/soil_sensor.c`), SSO/SSR/SSC tests, `soil_probe` | ✅ Done (2026-10-28): SSO 7/7, SSR 10/10, SSC 2/2; `make test`, `make asan`, `make memcheck` green in WSL |
-| — | On-Pi `soil_probe` run | ✅ Pass (2026-10-28): checks 1–4 PASS on the Pi; sensor alive. Raw air/wet counts and jitter numbers not yet recorded |
+| — | On-Pi `soil_probe` run | ✅ Pass (2026-10-28): checks 1–4 PASS on the Pi; sensor alive. **Counts recorded 2026-12-05 (SoakTargets O6):** open air mean 340.7 (CV 0.57%), wet soil in the pot mean 1002.3 (CV 1.99%), jitter p99 96–101 µs; dry still owed |
 | S1 | `gt_soil_reinit` (shared `init_chip`, mirrors `gt_light_reinit`) | ✅ Done (2026-10-28): SSI 4/4; `make test`, `make asan`, `make memcheck` green in WSL |
 | S2 | `src/soil/soil_loop.c`: schedule, health, 5 s offline probe, open retry, IPC send/pump | ✅ Done (2026-10-28): SLC 4/4, SLS 4/4, SLH 4/4, SLI 2/2; `make test`, `make asan`, `make memcheck` green in WSL |
-| S3 | `src/soil/soil_sensor_main.c` + `make soil_sensor` | ✅ Builds in WSL (2026-10-28); first real run is rung 5 |
-| — | IPC ladder rung 5 on the Pi (soil → hub → storage, with unplug/replug and `log_verify --sent`) | ⏸ Deferred (2026-10-28; again 2026-11-30): needs the sensor in a real plant's soil |
-| — | Soil at the real 60 s period on the Pi (about 1 h, steady counters) | ⏸ Deferred (2026-10-28): hardware test, to be done later |
+| S3 | `src/soil/soil_sensor_main.c` + `make soil_sensor` | ✅ Builds in WSL (2026-10-28); ✅ runs on the Pi under the supervisor (rung 5, 2026-12-05) |
+| — | IPC ladder rung 5 on the Pi (soil → hub → storage, with unplug/replug and `log_verify --sent`) | ✅ Pass (2026-12-05, rosemary pot, SoakTargets C6 S1 + S2c): S1 71 min, light 4260 + soil 71 = 4331 committed, `log_verify` PASS `lost=0` `gaps=0`. S2c: soil out 11 min → `sensor_offline` → `sensor_reinit` / `sensor_online` on replug, GAP of 11; counters = DATA + GAP |
+| — | Soil at the real 60 s period on the Pi (about 1 h, steady counters) | ✅ Pass (2026-12-05, S1): 71 readings, spacings 59999195–60000177 µs, `off_period=0`, soil `sample_stats` p99 1126 µs |
 | — | Hop-2 (hub→storage) format | ✅ Decided 2026-10-23: the 24 B record (see Decisions) |
-| PF-23 | Reading times: message v2 `read_ms`, the hub stamps receive time − age | ✅ Code (2026-12-04): HAC 18, HEV 4, HEL 15, LLP-13, SLS-05, IOV-06; ☐ on-Pi frozen-hub check |
-| PF-24 | Skipped slots (failed read, offline, not open, overrun) sent as one GAP before the next reading | ✅ Code (2026-12-04): MSL 7, IOV-07, LLP 15, SLS 5, SLN 2, SLH 5; ☐ on-Pi unplug check |
-| L2 | Light jitter in the running process: `src/common/sample_stats.c`, a `sample_stats` line per 10 min window and at stop | ✅ Code (2026-12-04): SSA 5/5, SSW 3/3, SSF 6/6, LLP 17/17 (LLP-16/17 new); ☐ `make asan` / `make memcheck`; ☐ on-Pi check. Soil's copy is Lucas's (SoakTargets.md C2) |
-| L5 | `tools/soak_monitor.sh`: one CSV line per 60 s (time, NTP sync, service state, temperature, throttle flags, free disk, log size and segments; PID, CPU ticks, VmRSS, VmHWM for each of the five processes) | ✅ Code (2026-12-04): WSL checks M1–M2 (37 columns on every line; PIDs match `child_start`; hub `kill -9` → new `hub_pid` only); ☐ on-Pi `-i 10` check under the service |
+| PF-23 | Reading times: message v2 `read_ms`, the hub stamps receive time − age | ✅ Code (2026-12-04): HAC 18, HEV 4, HEL 15, LLP-13, SLS-05, IOV-06; ✅ on the Pi (2026-12-05): 75 s hub `SIGSTOP`, 385 sent = 385 committed, stored light times 1 s ± 1 ms through the freeze |
+| PF-24 | Skipped slots (failed read, offline, not open, overrun) sent as one GAP before the next reading | ✅ Code (2026-12-04): MSL 7, IOV-07, LLP 15, SLS 5, SLN 2, SLH 5; ✅ on the Pi (2026-12-05): light unplugged 58 s → one stored GAP of 59; soil in C6 S2c → GAP of 11 |
+| L2 | Light jitter in the running process: `src/common/sample_stats.c`, a `sample_stats` line per 10 min window and at stop | ✅ Code (2026-12-04): SSA 5/5, SSW 3/3, SSF 6/6, LLP 17/17 (LLP-16/17 new); ☐ `make asan` / `make memcheck`; ✅ on the Pi (2026-12-05): one line per 10 min, p99 123–852 µs across C6 S1/S2 (852 under SD write load). Soil's copy (SoakTargets.md C2/C6): ✅ on the Pi 2026-12-05, p99 77–1240 µs |
+| L5 | `tools/soak_monitor.sh`: one CSV line per 60 s (time, NTP sync, service state, temperature, throttle flags, free disk, log size and segments; PID, CPU ticks, VmRSS, VmHWM for each of the five processes) | ✅ Code (2026-12-04): WSL checks M1–M2 (37 columns on every line; PIDs match `child_start`; hub `kill -9` → new `hub_pid` only); ✅ on the Pi (2026-12-05): `-i 10` for about 25 min under the service, `temp_c` 41–43, `throttled=0x0`, `service=active`, no lines missing across an SSH close |
+| C6 | Sampling checks on the Pi under the service (SoakTargets.md C6): S1 normal, S2a–e degraded, S3 restarts | ✅ S1 and S2a–e (2026-12-05): every run `log_verify` PASS, `lost=0`, `off_period=0`, every p99 < 10 ms; ☐ S3 |
 
 ### Not done yet
 Since 2026-10-28 every piece on the path light sensor → hub → storage is built and tested in WSL: the IPC client (Steps 10–24), the hub and its hop-2 sender (H1–H9), and the light process (H10). Lucas's soil process is built too (S0–S3). What's left, next item first:
-- **On-Pi IPC ladder rung 5** (postponed 2026-11-30): the soil process joins the light process on one hub, with unplug/replug and `log_verify --sent`. It needs the soil sensor in a real plant. `light_probe` and rungs 3, 4 and 6 passed on 2026-11-30 (see the table above).
+- **C6 S3 on the Pi** (SoakTargets.md C6): `kill -9` each process in turn, then a service restart. Then the 48 h soak, with its first 2–4 h watched in place of the Phase 5 rehearsal.
+- **O6 dry reading** (SoakTargets.md O6): after the soak, once the rosemary's top 2–3 cm is dry.
 - **PF-22** (found on the Pi 2026-11-30, Pipeline-Findings.md): the one-listener lock can be dodged by deleting the run directory.
-- **PF-23 and PF-24 on the Pi:** both are fixed in code (2026-12-04). They still need one run each on a fresh build: freeze the hub for 60 s, and unplug the light sensor for 30 s.
-- **Light `sample_stats` on the Pi** (built 2026-12-04): the same fresh build should log one line about every 10 min with p99 well under 10 ms, and one just before `light_stop`. The soil version is Lucas's (SoakTargets.md C2).
-- **`soak_monitor.sh` on the Pi** (built 2026-12-04): about 10 min at `-i 10` under the service. `temp_c`, `throttled` and `service=active` should be filled in, and the CSV should keep growing after the SSH session closes (*Mechanism E → Soak monitor*).
 - **Records from before a restart across midnight** land in the next day's segment (PF-21, Pipeline-Findings.md). PF-06 only fixed storage running through midnight.
 - **Storage:** disk full, the read-only file system, the heartbeat and the on-Pi power pulls are still open. See *Mechanism D: storage* at the end of this file, and its *Not done yet*.
 
@@ -815,6 +814,34 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
   - **Executable bit:** git doesn't mark `tools/soak_monitor.sh` as executable on its own, so commit it with `git add --chmod=+x`.
 
   Next: O2 across midnight UTC, then the PF-23/PF-24, `sample_stats` and `soak_monitor.sh` Pi checks on a fresh build.
+- **2026-12-05:** The Pi checks from 12-04 passed, and rung 5 and the C6 sampling runs ran with the soil probe in a rosemary pot. Pi on `main` at `2f78a46` (only `tools/` changed since 12-04, so `make supervisor` had nothing to rebuild), under the service. Details are in SoakTargets.md (L2, L3, L5, O2, O6, C6).
+  - **Pi checks from 12-04:**
+    - PF-23: a 75 s hub freeze kept stored light times 1 s ± 1 ms apart.
+    - PF-24: a 58 s light unplug stored one GAP of 59.
+    - Light `sample_stats`: one line per 10 min, p99 155–441 µs.
+    - `soak_monitor.sh -i 10`: about 25 min, no lines missing across an SSH close.
+    - O2: an unsynced spell across midnight UTC, then the rollover when the clock synced; `log_verify` PASS.
+  - **Soil calibration (O6), partly done:** open air 340.7 and wet soil 1002.3 (raw means over 30 samples, CV 0.57% and 1.99%). The soil was wet, so the dry reading waits until after the soak.
+  - **Rung 5 and C6:** every run gave `log_verify` PASS, `lost=0`, `off_period=0`, and p99 < 10 ms for both sensors.
+    - S1, normal (71 min): light 4260 + soil 71 committed, no GAPs. Soil p50 77 µs, where the build before the drift fix was about 12 ms late on every read.
+    - S2a, CPU load: light p99 ≤ 380 µs, soil 324 µs.
+    - S2b, SD write load: light p99 ≤ 852 µs, soil 1240 µs, the worst so far.
+    - S2c, unplugs: soil out 11 min and light out about 60 s; each went offline → reinit → online, with stored GAPs of 11 and 59.
+    - S2d, hub freeze: `heartbeat_timeout` → new hub 1.0 s later; `hub.state` turned the 5 readings the frozen hub held into a stored GAP.
+    - S2e, storage `kill -9`: new storage 1.0 s later, `recover_ms=1`, first reading accepted 762 ms after the scan, nothing lost.
+  - **Tests:** none run in this session. (Lily's C3 driver-count cases LRC, LRU, LLP-20/21, SRC and SLT-08/09 passed earlier today, SoakTargets.md C3.)
+  - **Decided:** the Phase 5 rehearsal is skipped. The first 2–4 h of the soak are watched instead, and the light cover check moves to the soak's start and end.
+
+  Surprises:
+  - **A 30 s soil unplug can't take soil offline:** it reads every 60 s and goes offline on the 10th failed read, so it takes about 10 min. SoakTargets S2c is now 11 min.
+  - **A storage `kill -9` left no `recovery_gap`:** records already passed to `write()` sit in the page cache and survive the kill (Notes-with-Claude.md). SoakTargets S2e no longer expects one.
+  - **A real midnight UTC rollover fell in S2c** (17:00 local), with `segments=2` and nothing lost: the first synced rollover under the service.
+  - **Jitter p50 was lower under CPU load** (light 75 vs about 105 µs, soil 10 vs about 75 µs), likely because busy cores don't drop into sleep states.
+  - **The open-air soil reading (about 340) is above Adafruit's ~200**, so it may overlap dry soil. This matters for O7 and the dry threshold.
+  - **Soil's hourly p99 is its max**, because 60 samples are too few for a separate p99. One read near 1.1 ms in each hourly window set it.
+  - **`mv` onto a folder name that already exists** put a run's log inside the earlier one, twice. The logs were moved back out, and SoakTargets C6 now warns about it.
+
+  Next: C6 S3, then start the 48 h soak and watch its first 2–4 h; O6's dry reading after the soak.
 
 # Mechanism D: storage
 
