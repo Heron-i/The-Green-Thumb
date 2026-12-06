@@ -84,14 +84,46 @@ static void check_timeout(gt_analysis *analysis, gt_analysis_track *track, uint8
     }
 }
 
-/* Judge one finished UTC day's light: insufficient data when too little
- * of the day was covered, otherwise low_light when the day's total
- * (scaled up for the missing part) is under the threshold. Both are
- * stamped at the day's end, when the answer became known. */
-static void judge_day(gt_analysis *analysis, uint64_t day_index, double lux_hours,
-                      uint64_t covered_us)
+/* Judge a partial UTC day (the log started or stopped during it), whose
+ * observation window is window_us long: insufficient data when light
+ * readings are missing inside the window, otherwise nothing is raised and
+ * the day is only counted. Never scaled up to a full day. */
+static void judge_partial_day(gt_analysis *analysis, uint64_t day_end_us, uint64_t covered_us,
+                              uint64_t window_us)
 {
-    uint64_t day_end_us = (day_index + 1u) * GT_ANALYSIS_DAY_US;
+    if (window_us == 0) {
+        return;   /* nothing of this day was observed */
+    }
+    uint64_t window_pct = covered_us >= window_us ? 100u : covered_us * 100u / window_us;
+    if (window_pct < 100u - analysis->cfg.insufficient_pct) {
+        raise_alert(analysis, GT_ALERT_INSUFFICIENT_DATA, GT_SENSOR_LIGHT, day_end_us,
+                    (uint32_t)window_pct);
+        return;
+    }
+    analysis->partial_days++;
+}
+
+/* Judge one finished UTC day's light. The day's observation window ends
+ * at the earlier of the day's end and window_end_us (where the log got
+ * to). A partial day goes to judge_partial_day. A complete day gives
+ * insufficient data when too little of it was covered, otherwise
+ * low_light when its total (scaled up for the missing part) is under the
+ * threshold. Alerts are stamped at the day's end, when the answer became
+ * known. */
+static void judge_day(gt_analysis *analysis, uint64_t day_index, double lux_hours,
+                      uint64_t covered_us, uint64_t window_end_us)
+{
+    uint64_t day_start_us = day_index * GT_ANALYSIS_DAY_US;
+    uint64_t day_end_us = day_start_us + GT_ANALYSIS_DAY_US;
+    uint64_t window_start_us = analysis->first_us > day_start_us ? analysis->first_us : day_start_us;
+    uint64_t window_stop_us = window_end_us < day_end_us ? window_end_us : day_end_us;
+    /* Compared before subtracting: uint64_t can't go negative, it would wrap. */
+    uint64_t window_us = window_stop_us > window_start_us ? window_stop_us - window_start_us : 0;
+    if (window_us + analysis->cfg.light_period_us < GT_ANALYSIS_DAY_US) {
+        judge_partial_day(analysis, day_end_us, covered_us, window_us);
+        return;
+    }
+
     uint64_t covered_pct = covered_us >= GT_ANALYSIS_DAY_US
                                ? 100u : covered_us * 100u / GT_ANALYSIS_DAY_US;
     if (covered_us == 0 || covered_pct < 100u - analysis->cfg.insufficient_pct) {
@@ -118,8 +150,10 @@ static void open_day(gt_analysis *analysis, uint64_t day_index)
 
 /* Move the day totals up to now_us's UTC day: judge the open day, report
  * any whole days in between with no records as insufficient data (at most
- * MAX_SKIPPED_DAYS), then open the new day. A record from an earlier day
- * (the clock stepped back) leaves the open day as it is. */
+ * MAX_SKIPPED_DAYS), then open the new day. The log has reached now_us, so
+ * every day judged here was observed to its end (only the log's first day
+ * can be partial here). A record from an earlier day (the clock stepped
+ * back) leaves the open day as it is. */
 static void roll_day(gt_analysis *analysis, uint64_t now_us)
 {
     uint64_t now_day = now_us / GT_ANALYSIS_DAY_US;
@@ -130,14 +164,15 @@ static void roll_day(gt_analysis *analysis, uint64_t now_us)
     if (now_day <= analysis->day_index) {
         return;
     }
-    judge_day(analysis, analysis->day_index, analysis->day_lux_hours, analysis->day_covered_us);
+    judge_day(analysis, analysis->day_index, analysis->day_lux_hours, analysis->day_covered_us,
+              now_us);
     uint64_t empty_days = now_day - analysis->day_index - 1u;
     if (empty_days > MAX_SKIPPED_DAYS) {
         empty_days = MAX_SKIPPED_DAYS;
     }
     /* Invariant: the first empty_index days after the judged one were reported. */
     for (uint64_t empty_index = 0; empty_index < empty_days; empty_index++) {
-        judge_day(analysis, analysis->day_index + 1u + empty_index, 0.0, 0);
+        judge_day(analysis, analysis->day_index + 1u + empty_index, 0.0, 0, now_us);
     }
     open_day(analysis, now_day);
 }
@@ -241,6 +276,27 @@ static void data_record(gt_analysis *analysis, const gt_record *record)
     }
 }
 
+/* The time up to which `record` shows the log was running: a DATA covers
+ * one period of its sensor, a GAP its missed readings x period. A GAP for
+ * all sensors, or an unknown sensor, covers only its own timestamp. Capped
+ * at UINT64_MAX instead of wrapping past it. */
+static uint64_t record_end_us(const gt_analysis *analysis, const gt_record *record)
+{
+    uint64_t period_us;
+    if (record->sensor_id == GT_SENSOR_LIGHT) {
+        period_us = analysis->cfg.light_period_us;
+    } else if (record->sensor_id == GT_SENSOR_SOIL) {
+        period_us = analysis->cfg.soil_period_us;
+    } else {
+        return record->timestamp_us;
+    }
+    uint64_t readings = record->type == GT_REC_GAP ? record->value : 1u;
+    if (readings != 0 && period_us > (UINT64_MAX - record->timestamp_us) / readings) {
+        return UINT64_MAX;
+    }
+    return record->timestamp_us + readings * period_us;
+}
+
 void gt_analysis_feed(gt_analysis *analysis, const gt_record *record)
 {
     if (analysis == NULL || record == NULL) {
@@ -249,6 +305,14 @@ void gt_analysis_feed(gt_analysis *analysis, const gt_record *record)
     uint64_t now_us = record->timestamp_us;
     if (now_us > analysis->last_us) {
         analysis->last_us = now_us;
+    }
+    if (!analysis->has_first) {
+        analysis->has_first = 1;
+        analysis->first_us = now_us;
+    }
+    uint64_t covers_to_us = record_end_us(analysis, record);
+    if (covers_to_us > analysis->end_us) {
+        analysis->end_us = covers_to_us;
     }
     check_timeout(analysis, &analysis->light, GT_SENSOR_LIGHT, analysis->cfg.light_timeout_us,
                   now_us);
@@ -267,6 +331,7 @@ void gt_analysis_finish(gt_analysis *analysis)
     if (analysis == NULL || !analysis->day_open) {
         return;
     }
-    judge_day(analysis, analysis->day_index, analysis->day_lux_hours, analysis->day_covered_us);
+    judge_day(analysis, analysis->day_index, analysis->day_lux_hours, analysis->day_covered_us,
+              analysis->end_us);
     analysis->day_open = 0;
 }

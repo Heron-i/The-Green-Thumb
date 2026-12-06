@@ -24,14 +24,27 @@
  *                      overwatered_us (48 h). Clears below wet_raw -
  *                      hysteresis_raw. Missing readings don't break the
  *                      wet spell (no evidence it dried).
- *   low_light          judged at the end of each UTC day: that day's light
- *                      total in lux-hours, scaled up for missing readings,
- *                      below low_light_lux_hours.
+ *   low_light          judged at the end of each complete UTC day (below):
+ *                      that day's light total in lux-hours, scaled up for
+ *                      the missing readings (at most x1.11 at the default
+ *                      90% coverage), below low_light_lux_hours.
  *   analysis_insufficient_data
  *                      instead of low_light, when more than
  *                      insufficient_pct of the day's light readings are
- *                      missing (gaps, offline, or the log starting or
- *                      ending mid-day). value = percent of the day covered.
+ *                      missing (gaps, sensor offline). value = percent of
+ *                      the day covered.
+ *
+ * Partial days. A day's observation window runs from the later of its
+ * midnight and the log's first record to the earlier of its next midnight
+ * and the log's end (end_us: the latest time any record covers; a DATA
+ * covers one period of its sensor, a GAP missed x period). A day whose
+ * window is within one light period of 24 h is complete and judged as
+ * above. Any other day is partial, because the log started or stopped
+ * during it: missing readings inside its window are still an outage
+ * (analysis_insufficient_data when under 100 - insufficient_pct of the
+ * window is covered; value = percent of the window), but otherwise it
+ * raises nothing and only counts in partial_days. A total from part of a
+ * day is never scaled up to 24 h, so it can't give a false low_light.
  *   sensor_offline     no DATA from a sensor for longer than its timeout
  *                      (the hub's: 3 s light, 180 s soil), or a GAP for it
  *                      covering longer than that. sensor_online when DATA
@@ -46,7 +59,7 @@
 #define GT_ANALYSIS_SOIL_WET_RAW        1200u
 #define GT_ANALYSIS_HYSTERESIS_PCT      5u      /* of the dry..wet span */
 #define GT_ANALYSIS_LOW_LIGHT_LUX_HOURS 6000.0  /* 1000 lux for 6 h a day */
-#define GT_ANALYSIS_INSUFFICIENT_PCT    50u     /* DESIGN.md: 50%, placeholder */
+#define GT_ANALYSIS_INSUFFICIENT_PCT    10u     /* missing > 10% (under 90% covered) */
 /* ---- from DESIGN.md ---- */
 #define GT_ANALYSIS_CONFIRM_READINGS    3u
 #define GT_ANALYSIS_OVERWATERED_US      (48ull * 3600u * 1000000u)   /* wet > 48 h */
@@ -119,6 +132,10 @@ typedef struct {
     double            day_lux_hours;
     uint64_t          day_covered_us;   /* light readings x period this day */
     uint64_t          last_us;      /* newest record time seen */
+    int               has_first;    /* a record has been seen: first_us is set */
+    uint64_t          first_us;     /* the log's first record time (window start) */
+    uint64_t          end_us;       /* latest time any record covers (window end) */
+    uint32_t          partial_days; /* days the log only partly covered, sensor fine: not judged */
     uint32_t          alert_counts[GT_ALERT_KIND_COUNT];
 } gt_analysis;
 
@@ -138,8 +155,10 @@ gt_status gt_analysis_init(gt_analysis *analysis, const gt_analysis_cfg *cfg,
  * record has moved past, then the record's own effect. NULL is a no-op. */
 void gt_analysis_feed(gt_analysis *analysis, const gt_record *record);
 
-/* The log has ended: judge the open UTC day (usually partial, so usually
- * analysis_insufficient_data). A second call does nothing. NULL is a no-op. */
+/* The log has ended: judge the open UTC day, with its window ending at
+ * end_us. Usually that day is partial, so it only counts in partial_days
+ * unless light readings are missing inside it. A second call does
+ * nothing. NULL is a no-op. */
 void gt_analysis_finish(gt_analysis *analysis);
 
 /* The alert's log name ("soil_dry", "sensor_offline", ...), or NULL for a
