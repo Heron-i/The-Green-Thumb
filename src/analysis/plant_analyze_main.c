@@ -9,7 +9,7 @@
  *
  * Output (stdout), one item per line, oldest first:
  *   ALERT timestamp_us=T event=soil_dry sensor=soil value=V
- *   HOUR  timestamp_us=T soil_mean=M count=N
+ *   HOUR  timestamp_us=T soil_mean=M count=N min=A max=B
  *   WATERING timestamp_us=T from=A peak=B samples=S halfway_samples=H PASS|FAIL
  * then a SUMMARY block: alert counts per kind, drift totals, watering
  * PASS count, the thresholds used (PLACEHOLDERs until calibration), and
@@ -52,8 +52,9 @@ static void print_alert(void *alert_ctx, const gt_alert *alert)
 static void print_hour(void *ctx, const gt_soil_hour *hour)
 {
     (void)ctx;
-    printf("HOUR timestamp_us=%llu soil_mean=%.1f count=%lu\n",
-           (unsigned long long)hour->hour_start_us, hour->mean_raw, (unsigned long)hour->count);
+    printf("HOUR timestamp_us=%llu soil_mean=%.1f count=%lu min=%lu max=%lu\n",
+           (unsigned long long)hour->hour_start_us, hour->mean_raw, (unsigned long)hour->count,
+           (unsigned long)hour->min_raw, (unsigned long)hour->max_raw);
 }
 
 /* gt_watering_fn: one WATERING line with its pass/fail. */

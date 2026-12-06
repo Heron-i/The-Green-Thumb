@@ -33,7 +33,9 @@ static void close_hour(gt_soil_summary *summary)
     }
     gt_soil_hour hour = { .hour_start_us = summary->hour_index * GT_SOIL_HOUR_US,
                           .mean_raw = summary->hour_sum / summary->hour_count,
-                          .count = summary->hour_count };
+                          .count = summary->hour_count,
+                          .min_raw = summary->hour_min,
+                          .max_raw = summary->hour_max };
     if (summary->hours == 0) {
         summary->first_mean = hour.mean_raw;
     } else {
@@ -53,7 +55,8 @@ static void close_hour(gt_soil_summary *summary)
     summary->hour_open = 0;
 }
 
-/* Add one reading to its UTC hour, closing the previous hour first. */
+/* Add one reading to its UTC hour (sum, count, lowest and highest),
+ * closing the previous hour first. */
 static void add_to_hour(gt_soil_summary *summary, uint32_t raw, uint64_t now_us)
 {
     uint64_t now_hour = now_us / GT_SOIL_HOUR_US;
@@ -65,6 +68,14 @@ static void add_to_hour(gt_soil_summary *summary, uint32_t raw, uint64_t now_us)
         summary->hour_index = now_hour;
         summary->hour_sum = 0.0;
         summary->hour_count = 0;
+        summary->hour_min = raw;   /* the first reading is both extremes so far */
+        summary->hour_max = raw;
+    }
+    if (raw < summary->hour_min) {
+        summary->hour_min = raw;
+    }
+    if (raw > summary->hour_max) {
+        summary->hour_max = raw;
     }
     summary->hour_sum += raw;
     summary->hour_count++;

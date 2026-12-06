@@ -516,7 +516,7 @@ This covers the *Failure-mode table → Sensor (I2C)* and *Hub (sensor goes quie
 
 ### Sensor accuracy
 
-These measurements show the raw counts mean something before the analysis engine relies on them. The method and spread are reported along with pass/fail, because the reference instruments are cheap. Tools: `light_probe` and `soil_probe` print the repeatability CV against its limit under check 4 (`-n` readings at `-p` ms), and `light_probe -r LUX` prints the mean's % error against a reference meter reading, one light level per run. These lines say PASS or FAIL but don't change the probe's exit code. `plant_analyze` reports watering response (`WATERING` lines: samples to climb half the dry..wet span) and drift (`HOUR` means and the largest hour-to-hour step) from a stored log.
+These measurements show the raw counts mean something before the analysis engine relies on them. The method and spread are reported along with pass/fail, because the reference instruments are cheap. Tools: `light_probe` and `soil_probe` print the repeatability CV against its limit under check 4 (`-n` readings at `-p` ms), and `light_probe -r LUX` prints the mean's % error against a reference meter reading, one light level per run. These lines say PASS or FAIL but don't change the probe's exit code. `plant_analyze` reports watering response (`WATERING` lines: samples to climb half the dry..wet span) and drift (`HOUR` means, min and max, and the largest hour-to-hour step) from a stored log.
 
 | Measurement | Method | Target |
 |---|---|---|
