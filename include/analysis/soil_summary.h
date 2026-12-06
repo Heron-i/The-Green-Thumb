@@ -10,8 +10,8 @@
  * analysis.h: feed records in log order, results come out through two
  * callbacks.
  *
- * Drift: one gt_soil_hour per UTC hour with soil readings (the hour's mean
- * raw count), plus totals over the run: first and last hour's mean and the
+ * Drift: one gt_soil_hour per UTC hour with soil readings (the hour's mean,
+ * lowest and highest raw count), plus totals over the run: first and last hour's mean and the
  * largest change between two consecutive hours, so a step change stands
  * out. Whether a step is "explained by the environment" is a person's
  * call; this only finds it.
@@ -35,6 +35,8 @@ typedef struct {
     uint64_t hour_start_us;
     double   mean_raw;
     uint32_t count;
+    uint32_t min_raw;           /* the hour's lowest reading */
+    uint32_t max_raw;           /* the hour's highest reading */
 } gt_soil_hour;
 
 typedef struct {
@@ -60,6 +62,7 @@ typedef struct {
     uint64_t          hour_index;
     double            hour_sum;
     uint32_t          hour_count;
+    uint32_t          hour_min, hour_max;   /* lowest / highest reading this hour */
     /* drift totals over the hours reported so far */
     uint32_t          hours;
     double            first_mean, last_mean, max_step;
