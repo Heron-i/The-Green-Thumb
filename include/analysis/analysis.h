@@ -36,8 +36,9 @@
  *
  * Partial days. A day's observation window runs from the later of its
  * midnight and the log's first record to the earlier of its next midnight
- * and the log's end (end_us: the latest time any record covers; a DATA
- * covers one period of its sensor, a GAP missed x period). A day whose
+ * and the log's end (end_us: the latest time any record covers; a light
+ * DATA covers one light period, a soil DATA only its own time, a GAP
+ * missed x its sensor's period). A day whose
  * window is within one light period of 24 h is complete and judged as
  * above. Any other day is partial, because the log started or stopped
  * during it: missing readings inside its window are still an outage

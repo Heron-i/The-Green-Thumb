@@ -276,16 +276,20 @@ static void data_record(gt_analysis *analysis, const gt_record *record)
     }
 }
 
-/* The time up to which `record` shows the log was running: a DATA covers
- * one period of its sensor, a GAP its missed readings x period. A GAP for
- * all sensors, or an unknown sensor, covers only its own timestamp. Capped
- * at UINT64_MAX instead of wrapping past it. */
+/* The time up to which `record` shows the log was running: a light DATA
+ * covers one light period, a GAP for one sensor its missed readings x that
+ * sensor's period (the hub writes it only once readings resume, so the
+ * log ran through it). A soil DATA covers only its own timestamp: it
+ * proves the log was running then, not for the 60 s until the next soil
+ * reading would be due (counting those made a healthy short run look like
+ * missing light). A GAP for all sensors, or an unknown sensor, also covers
+ * only its own timestamp. Capped at UINT64_MAX instead of wrapping. */
 static uint64_t record_end_us(const gt_analysis *analysis, const gt_record *record)
 {
     uint64_t period_us;
     if (record->sensor_id == GT_SENSOR_LIGHT) {
         period_us = analysis->cfg.light_period_us;
-    } else if (record->sensor_id == GT_SENSOR_SOIL) {
+    } else if (record->sensor_id == GT_SENSOR_SOIL && record->type == GT_REC_GAP) {
         period_us = analysis->cfg.soil_period_us;
     } else {
         return record->timestamp_us;
