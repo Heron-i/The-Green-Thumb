@@ -5,7 +5,9 @@
  * Purpose: prove the partial-day rules in analysis.h. A day's observation
  * window runs from the later of its midnight and the log's first record to
  * the earlier of its next midnight and the log's end (the latest time any
- * record covers: a DATA covers one period, a GAP missed x period).
+ * record covers: a light DATA covers one light period, a soil DATA only
+ * its own time, a GAP missed x period; mixed 1 s / 60 s runs are in
+ * test_analysis_mixed_window.c, AMW).
  *   - complete day (window + one light period >= 24 h): judged as in
  *     test_analysis_light_day.c (ALD);
  *   - partial day, light covering under 90% of the window: a real outage
