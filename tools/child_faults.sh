@@ -107,16 +107,73 @@
 # if it was running. /var/lib/plantpi is not touched. Don't run it during
 # a soak. --local works as above (offline sensors, data checks reduced).
 #
+# Disconnect mode (DESIGN.md Test tooling, the fault injector's "closes its
+# socket (disconnect)"; Mechanism E rows "Process restarts must not require
+# restarting peers" and "Failures are visible"; Failure-mode table rows
+# Sensor -> hub and Hub -> storage):
+#   disconnect light|soil|hub COUNT [--hold SECONDS]
+#     light / soil  cut that sensor's connection to hub.sock (sensor -> hub)
+#     hub           cut the hub's connection to storage.sock (hub -> storage)
+#     --hold S      after the cut, refuse the client's reconnects for S s (a
+#                   held outage); 0 (default) = a plain drop
+# No process is killed. The cut is made inside the client by an LD_PRELOAD
+# shim (tools/fault_shim/sock_fault_shim.c, built by make fault_shim): the
+# script writes "ID HOLD_MS" to $WORK/sockfault/<program>, and at the
+# client's next send / recv on that socket the shim shuts the connection
+# down (the client sees EPIPE or end-of-file, the peer sees end-of-file)
+# and logs "injected id=N ... t_us=" to $WORK/shim.log. Every timing below
+# starts at that t_us, not at the write: soil only sends once a minute, so
+# its cut can land up to 60 s after the write.
+# Like storm mode it starts its own supervisor_main (with LD_PRELOAD set;
+# the shim only acts in the target), on scratch directories. Pi mode stops
+# the green-thumb service for the run and starts it again at the end if it
+# was running; /var/lib/plantpi is not touched.
+# Each injection (65-90 s apart, as above):
+#   1. injected: the shim's injected line for this ID;
+#   2. detected on both ends: the client's ipc_disconnect (sensor) or
+#      storage_unreachable (hub), and the peer's sensor_disconnected (hub)
+#      or hub_disconnected (storage);
+#   3. reconnected: ipc_reconnect, or storage_reconnected then seq_resume,
+#      timed from the end of the hold; target <= 2000 ms (DESIGN.md "Peer
+#      reconnect", the client backoff cap); none during the hold;
+#   4. contained: all five PIDs unchanged; no supervisor child_exit or
+#      heartbeat fault (heartbeats use sup.sock, which the cut never
+#      touches); no hub sensor_restart, sensor_seq_gap or ipc_duplicate (a
+#      reconnect carries on counting); no sample_overrun; the other link
+#      undisturbed (a sensor cut: no storage_unreachable, the other sensor
+#      keeps its connection and no hub sensor_timeout for it; a hub cut: no
+#      sensor disconnect and no hub sensor_timeout at all).
+# One CSV row per injection goes to $WORK/disconnects.csv. At the end the
+# same checks are made over the whole run, then the data checks above,
+# with BOTH sensors' counters checked (nothing restarted, so nothing is
+# lost by design) and any GAP for sensor "all" a failure, plus the missing
+# data accounting:
+#   - the target sensor's GAP readings = its *_stop refused= (every reading
+#     its full ring refused during the hold is covered by one GAP);
+#   - the ring (64 readings: 64 s of light, 64 min of soil) must overflow
+#     when the hold is more than 5 s longer than it, and must not when it
+#     is more than 5 s shorter (e.g. light --hold 90 overflows, --hold 30
+#     doesn't); the other sensor refuses nothing;
+#   - hub target: the hub refused nothing (hub_stop refused=0) and the log
+#     holds no GAP (its 1024-record queue outlasts any short hold).
+# --local runs only the hub target: offline sensors send nothing, so they
+# would never reach the shim's send.
+#
 # On a pass the CSV is copied to ./child_faults-MODE-TARGET-<time>.csv and
 # the work directory removed; KEEP=1 keeps it even when every check passes.
 # Linux only. Needs bash 4.4 or later and GNU date (date +%s%6N).
 #
 # Usage: tools/child_faults.sh kill|stop storage|hub|light|soil COUNT [--local BUILD_DIR]
 #        tools/child_faults.sh storm storage|hub|light|soil SECONDS [--local BUILD_DIR]
+#        tools/child_faults.sh disconnect light|soil|hub COUNT [--hold SECONDS] [--local BUILD_DIR]
 #   e.g. tools/child_faults.sh kill hub 10
 #        tools/child_faults.sh stop storage 3 --local build
 #        tools/child_faults.sh storm soil 600
 #        STORM_FAIL=missing tools/child_faults.sh storm hub 600 --local build
+#        tools/child_faults.sh disconnect light 5
+#        tools/child_faults.sh disconnect light 3 --hold 90
+#        tools/child_faults.sh disconnect hub 2 --hold 10 --local build
+# Build first: make supervisor log_verify log_dump (disconnect: also make fault_shim).
 set -u
 
 INJECT_GAP_MIN_S="${INJECT_GAP_MIN_S:-65}"   # wait before each injection, at least
@@ -141,12 +198,18 @@ SUP_BACKOFF_MIN_MS=1000
 SUP_BACKOFF_MAX_MS=30000
 SUP_DEGRADED_AFTER=10
 SUP_DEGRADED_RETRY_MS=300000
+# Disconnect mode (see the header).
+SOIL_INJECT_WAIT_S=75    # soil sends once a minute, so its cut can take that long
+RING_SLOTS=64            # GT_IPC_RING_SLOTS (include/common/ipc.h): keep in step
+RING_MARGIN_S=5          # holds this close to the ring's length aren't judged
 
 usage() {
     echo "usage: $0 kill|stop storage|hub|light|soil COUNT [--local BUILD_DIR]" >&2
     echo "       $0 storm storage|hub|light|soil SECONDS [--local BUILD_DIR]" >&2
+    echo "       $0 disconnect light|soil|hub COUNT [--hold SECONDS] [--local BUILD_DIR]" >&2
     echo "  KEEP=1 keeps the work directory even when every check passes" >&2
     echo "  storm: STORM_FAIL=exit|missing, STORM_RESTART_MAX (25), BACKOFF_TOL_MS (1000)" >&2
+    echo "  disconnect --local: hub target only (offline sensors send nothing)" >&2
     exit 2
 }
 
@@ -155,22 +218,46 @@ TARGET="${2:-}"
 COUNT="${3:-}"           # storm mode: the window in seconds
 LOCAL=0
 BUILD=build
-[[ "$MODE" =~ ^(kill|stop|storm)$ ]] || usage
-[[ "$TARGET" =~ ^(storage|hub|light|soil)$ ]] || usage
+HOLD_S=0                 # disconnect mode: --hold
+[[ "$MODE" =~ ^(kill|stop|storm|disconnect)$ ]] || usage
+if [[ "$MODE" == "disconnect" ]]; then
+    [[ "$TARGET" =~ ^(hub|light|soil)$ ]] || usage
+else
+    [[ "$TARGET" =~ ^(storage|hub|light|soil)$ ]] || usage
+fi
 [[ "$COUNT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$STORM_FAIL" =~ ^(exit|missing)$ ]] || usage
 [[ "$STORM_RESTART_MAX" =~ ^[0-9]+$ && "$BACKOFF_TOL_MS" =~ ^[0-9]+$ ]] || usage
-if [[ "${4:-}" == "--local" ]]; then
-    LOCAL=1
-    BUILD="${5:-build}"
-elif [[ -n "${4:-}" ]]; then
-    usage
+set -- "${@:4}"
+# Invariant: the options before $1 have been read.
+while (( $# > 0 )); do
+    case "$1" in
+        --local)
+            LOCAL=1
+            if [[ -n "${2:-}" && "$2" != --* ]]; then
+                BUILD="$2"
+                shift
+            fi
+            ;;
+        --hold)
+            [[ "$MODE" == "disconnect" && "${2:-}" =~ ^[0-9]+$ ]] || usage
+            HOLD_S="$2"
+            shift
+            ;;
+        *) usage ;;
+    esac
+    shift
+done
+if [[ "$MODE" == "disconnect" && "$LOCAL" -eq 1 && "$TARGET" != "hub" ]]; then
+    echo "$0: disconnect $TARGET needs the real sensors (Pi mode): offline sensors" >&2
+    echo "  send nothing, so the shim never sees a send to cut. --local: hub only." >&2
+    exit 2
 fi
 # OWN_SUP=1: this script starts supervisor_main itself, with stderr to a
-# file (--local, and storm mode on the Pi too); 0: the systemd service.
-# LOCAL still means "no I2C": the sensors are offline.
+# file (--local, and storm and disconnect mode on the Pi too); 0: the
+# systemd service. LOCAL still means "no I2C": the sensors are offline.
 OWN_SUP="$LOCAL"
-[[ "$MODE" == "storm" ]] && OWN_SUP=1
+[[ "$MODE" == "storm" || "$MODE" == "disconnect" ]] && OWN_SUP=1
 
 # The program name of each child (supervisor_options.c), for pgrep -x.
 declare -A PROGRAM=([storage]=storage_main [hub]=hub_main [light]=light_sensor [soil]=soil_sensor)
@@ -182,6 +269,10 @@ for tool in supervisor_main storage_main hub_main light_sensor soil_sensor log_v
         exit 2
     fi
 done
+if [[ "$MODE" == "disconnect" && ! -f "$BUILD/sock_fault_shim.so" ]]; then
+    echo "$0: $BUILD/sock_fault_shim.so not found; run: make fault_shim" >&2
+    exit 2
+fi
 
 WORK="$(mktemp -d /tmp/gt-child-faults-XXXXXX)"
 CSV="$WORK/injections.csv"
@@ -207,7 +298,7 @@ fail() {
 
 # On any exit: stop a supervisor this script started (its children get
 # SIGTERM from PR_SET_PDEATHSIG) and wait for it, start the service again
-# if storm mode stopped it, then stop the sudo keep-alive. A kill/stop
+# if storm or disconnect mode stopped it, then stop the sudo keep-alive. A kill/stop
 # run's service is left as it is, so an aborted run can be looked at.
 # shellcheck disable=SC2329  # called through trap cleanup EXIT below
 cleanup() {
@@ -519,7 +610,8 @@ check_data() {
     stored_light="$(field light "$tally")"
     stored_soil="$(field soil "$tally")"
     stored_all="$(field all "$tally")"
-    if [[ "$TARGET" == "light" || "$TARGET" == "soil" ]]; then
+    # Disconnect mode restarts nothing, so both sensors are checked (below).
+    if [[ ( "$TARGET" == "light" || "$TARGET" == "soil" ) && "$MODE" != "disconnect" ]]; then
         local other=soil other_counter="$soil_counter" other_stored="$stored_soil"
         local other_counter_ok="$soil_counter_ok"
         [[ "$TARGET" == "soil" ]] && { other=light; other_counter="$light_counter";
@@ -539,6 +631,9 @@ check_data() {
         "$BUILD/log_verify" --cadence "$LOG_DIR" | grep "^cadence" | sed 's/^/  /'
     elif (( ! light_counter_ok || ! soil_counter_ok )); then
         echo "  (counter vs. stored comparison skipped: a stop line is missing, see above)"
+    elif [[ "$MODE" == "disconnect" ]] && (( stored_all > 0 )); then
+        # Only a storage restart writes a GAP for sensor "all"; nothing restarts here.
+        fail "unexpected storage recovery GAP (sensor all, $stored_all readings) during a disconnect campaign"
     elif (( stored_all > 0 )); then
         local counter_total=$(( light_counter + soil_counter ))
         local stored_total=$(( stored_light + stored_soil + stored_all ))
@@ -900,6 +995,353 @@ run_storm_campaign() {
     storm_finish
 }
 
+# ---- disconnect mode (see the header) ----
+
+# Per target: the socket the shim cuts, and the log lines (extended
+# regexes) that show the cut and the reconnect from each end.
+declare -A CUT_SOCKET=([light]=hub.sock [soil]=hub.sock [hub]=storage.sock)
+declare -A CLIENT_DOWN=([light]=" light ipc_disconnect( |$)"
+                        [soil]=" soil_sensor ipc_disconnect( |$)"
+                        [hub]=" hub storage_unreachable( |$)")
+declare -A PEER_DOWN=([light]=" hub sensor_disconnected sensor=light( |$)"
+                      [soil]=" hub sensor_disconnected sensor=soil( |$)"
+                      [hub]=" storage hub_disconnected( |$)")
+declare -A CLIENT_UP=([light]=" light ipc_reconnect( |$)"
+                      [soil]=" soil_sensor ipc_reconnect( |$)"
+                      [hub]=" hub storage_reconnected( |$)")
+declare -A OVERFLOW_LINE=([light]=" light ipc_overflow( |$)"
+                          [soil]=" soil_sensor ipc_overflow( |$)"
+                          [hub]=" hub hub_queue_full( |$)")
+# Lines no disconnect run may have (header, step 4), for any target; then
+# the ones that would show the cut reaching the link that wasn't cut.
+NEVER_LINES=" supervisor (child_exit|heartbeat_timeout|heartbeat_stalled) | hub (sensor_restart|sensor_seq_gap|ipc_duplicate)( |$)| (light|soil_sensor) sample_overrun( |$)"
+declare -A UNRELATED_LINES=(
+    [light]=" soil_sensor ipc_disconnect( |$)| hub sensor_timeout sensor=soil( |$)| hub storage_unreachable( |$)| storage hub_disconnected( |$)"
+    [soil]=" light ipc_disconnect( |$)| hub sensor_timeout sensor=light( |$)| hub storage_unreachable( |$)| storage hub_disconnected( |$)"
+    [hub]=" (light|soil_sensor) ipc_disconnect( |$)| hub sensor_timeout( |$)")
+# --local: offline sensors go quiet on their own, so the hub logs
+# sensor_timeout with or without a cut; on the Pi it stays a failure.
+if [[ "$LOCAL" -eq 1 ]]; then
+    UNRELATED_LINES[hub]=" (light|soil_sensor) ipc_disconnect( |$)"
+fi
+
+# Wait up to $2 s for the first line of the shim's log matching the
+# extended regex $1; print it and return 0, or return 1 on timeout.
+wait_shim_line() {
+    local pattern="$1" deadline=$((SECONDS + $2)) line
+    # Invariant: no shim line matched when last checked.
+    while (( SECONDS <= deadline )); do
+        line="$(grep -E -m 1 -- "$pattern" "$SHIM_LOG" 2>/dev/null)"
+        if [[ -n "$line" ]]; then
+            echo "$line"
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
+
+# Stop the service (Pi mode), then start our own supervisor on the real
+# binaries with the shim preloaded, and wait for all four children's first
+# heartbeats. The target's control file exists from the start ("0 0": ID 0
+# is never an injection), so the target's shim_start line says control=yes.
+start_disconnect_system() {
+    if [[ "$LOCAL" -eq 0 ]]; then
+        if systemctl is-active --quiet "$SERVICE"; then
+            service_was_active=1
+        fi
+        sudo systemctl stop "$SERVICE"
+    fi
+    local build_abs program="${PROGRAM[$TARGET]}"
+    build_abs="$(cd "$BUILD" && pwd)"
+    mkdir -p "$LOG_DIR" "$RUN_DIR" "$SOCK_FAULT_DIR"
+    echo "0 0" >"$SOCK_FAULT_DIR/$program"
+    campaign_start_us="$(now_us)"
+    LD_PRELOAD="$build_abs/sock_fault_shim.so" GT_SOCK_FAULT_DIR="$SOCK_FAULT_DIR" \
+        GT_FAULT_LOG="$SHIM_LOG" "$BUILD/supervisor_main" "$BUILD" "$LOG_DIR" "$RUN_DIR" 2>"$SUP_LOG" &
+    sup_pid=$!
+
+    local ready_count=0
+    # Invariant: ready_count child_ready lines seen so far, from this start.
+    for _ in $(seq 1 100); do
+        ready_count="$(log_since "$campaign_start_us" | grep -c " supervisor child_ready ")"
+        (( ready_count >= ${#CHILDREN[@]} )) && break
+        sleep 0.2
+    done
+    if (( ready_count < ${#CHILDREN[@]} )); then
+        fail "only $ready_count of ${#CHILDREN[@]} children sent a first heartbeat (see $SUP_LOG)"
+        return 1
+    fi
+    if ! grep -q "^shim_start proc=$program control=yes " "$SHIM_LOG" 2>/dev/null; then
+        fail "the shim is not active in $program (no 'shim_start proc=$program control=yes' in $SHIM_LOG)"
+        return 1
+    fi
+}
+
+# One disconnect injection (header, steps 1-4). Appends a CSV row and the
+# timings to the arrays the summary reads.
+disconnect_once() {
+    local program="${PROGRAM[$TARGET]}" before after trigger_us inject_line inject_us hold_end_us
+    local inject_after_ms="" detect_ms="" peer_detect_ms="" reconnect_ms="" overflow_lines=0
+    local contained=1 reconnected=0 inject_wait_s="$WAIT_S"
+    before="$(pid_snapshot)"
+    if [[ -z "$(field "$TARGET" "$before")" ]]; then
+        fail "$TARGET is not running before the injection ($before)"
+        return
+    fi
+
+    # 1. Injected: write the new ID (rename, so the shim never reads half a
+    # line), then wait for the shim to make the cut at the next send / recv.
+    trigger_us="$(now_us)"
+    echo "$injection_number $(( HOLD_S * 1000 ))" >"$SOCK_FAULT_DIR/$program.new"
+    mv -f "$SOCK_FAULT_DIR/$program.new" "$SOCK_FAULT_DIR/$program"
+    [[ "$TARGET" == "soil" ]] && inject_wait_s="$SOIL_INJECT_WAIT_S"
+    if ! inject_line="$(wait_shim_line "^injected id=$injection_number " "$inject_wait_s")"; then
+        fail "the shim did not cut $program's ${CUT_SOCKET[$TARGET]} within $inject_wait_s s"
+        return
+    fi
+    injected_count=$(( injected_count + 1 ))
+    inject_us="$(field t_us "$inject_line")"
+    hold_end_us=$(( inject_us + HOLD_S * 1000000 ))
+    inject_after_ms=$(( (inject_us - trigger_us) / 1000 ))
+    # The log window starts at the earlier of the trigger and the cut: a
+    # wall-clock step between the two (seen in WSL: the cut stamped 846 ms
+    # before the trigger) would otherwise hide the lines the cut caused.
+    local since_us=$(( inject_us < trigger_us ? inject_us : trigger_us ))
+
+    # 2. Detected on both ends.
+    local client_line peer_line detected=1
+    if client_line="$(wait_line "$since_us" "${CLIENT_DOWN[$TARGET]}" "$WAIT_S")"; then
+        detect_ms=$(( (${client_line%% *} - inject_us) / 1000 ))
+    else
+        fail "no '${CLIENT_DOWN[$TARGET]%%(*}' within $WAIT_S s of the cut"
+        detected=0
+    fi
+    if peer_line="$(wait_line "$since_us" "${PEER_DOWN[$TARGET]}" "$WAIT_S")"; then
+        peer_detect_ms=$(( (${peer_line%% *} - inject_us) / 1000 ))
+    else
+        fail "no '${PEER_DOWN[$TARGET]%%(*}' within $WAIT_S s of the cut"
+        detected=0
+    fi
+    detected_count=$(( detected_count + detected ))
+
+    # 3. Reconnected, timed from the end of the hold (the cut itself when
+    # --hold is 0). A reconnect during the hold means the hold didn't work.
+    local reconnect_line resume_line
+    if reconnect_line="$(wait_line "$since_us" "${CLIENT_UP[$TARGET]}" \
+            $(( HOLD_S + RECONNECT_WAIT_S )))"; then
+        if (( ${reconnect_line%% *} < hold_end_us )); then
+            fail "reconnected $(( (hold_end_us - ${reconnect_line%% *}) / 1000 )) ms before the ${HOLD_S}s hold ended"
+        else
+            reconnect_ms=$(( (${reconnect_line%% *} - hold_end_us) / 1000 ))
+            reconnected=1
+        fi
+        if [[ "$TARGET" == "hub" ]] && ! resume_line="$(wait_line "${reconnect_line%% *}" \
+                " hub seq_resume( |$)" "$RECONNECT_WAIT_S")"; then
+            fail "storage_reconnected but no seq_resume within $RECONNECT_WAIT_S s"
+            reconnected=0
+        fi
+    else
+        fail "no '${CLIENT_UP[$TARGET]%%(*}' within $(( HOLD_S + RECONNECT_WAIT_S )) s of the cut"
+    fi
+    reconnected_count=$(( reconnected_count + reconnected ))
+    overflow_lines="$(log_since "$since_us" | grep -cE -- "${OVERFLOW_LINE[$TARGET]}")"
+
+    # 4. Contained: no PID changed, and nothing outside the cut link noticed.
+    after="$(pid_snapshot)"
+    if [[ "$before" != "$after" ]]; then
+        fail "containment: PIDs changed ($before -> $after)"
+        contained=0
+    fi
+    local unexpected
+    unexpected="$(log_since "$since_us" | grep -E -- "$NEVER_LINES|${UNRELATED_LINES[$TARGET]}")"
+    if [[ -n "$unexpected" ]]; then
+        fail "containment: $(echo "$unexpected" | wc -l) unexpected lines, first: $(echo "$unexpected" | head -n 1)"
+        contained=0
+    fi
+    contained_count=$(( contained_count + contained ))
+
+    echo "$injection,$TARGET,$HOLD_S,$trigger_us,$inject_us,$inject_after_ms,$detect_ms,$peer_detect_ms,$reconnect_ms,$overflow_lines,$contained,$reconnected" >>"$CSV"
+    detect_times+=("$detect_ms")
+    peer_detect_times+=("$peer_detect_ms")
+    reconnect_times+=("$reconnect_ms")
+    echo "  $injection: cut ${inject_after_ms}ms after the trigger; detected client=${detect_ms:-?}ms peer=${peer_detect_ms:-?}ms; reconnect=${reconnect_ms:-?}ms after the hold; overflow lines=$overflow_lines; contained=$contained"
+}
+
+# Whole-run containment, before the ordered stop (whose own child_exit
+# lines would otherwise count): the PIDs at the start and now, every line
+# since all four children were ready, and the shim's own log (every cut
+# was one this script counted, and only in the target).
+check_disconnect_run() {
+    injection="run"
+    local run_after unexpected program="${PROGRAM[$TARGET]}" shim_cuts other_cuts
+    run_after="$(pid_snapshot)"
+    [[ "$run_after" == "$run_before" ]] \
+        || fail "containment: PIDs changed over the run ($run_before -> $run_after)"
+    unexpected="$(log_since "$run_start_us" | grep -E -- "$NEVER_LINES|${UNRELATED_LINES[$TARGET]}")"
+    if [[ -n "$unexpected" ]]; then
+        fail "containment: $(echo "$unexpected" | wc -l) unexpected lines over the run, first: $(echo "$unexpected" | head -n 1)"
+    fi
+    shim_cuts="$(grep -c "^injected " "$SHIM_LOG")"
+    other_cuts="$(grep "^injected " "$SHIM_LOG" | grep -vc " proc=$program ")"
+    (( shim_cuts == injected_count )) \
+        || fail "the shim made $shim_cuts cuts, $injected_count seen in time (a late cut?)"
+    (( other_cuts == 0 )) || fail "the shim cut $other_cuts connections outside $program"
+    echo "  run: $run_after; $shim_cuts cuts, all in $program"
+}
+
+# The missing-data accounting (header list), after check_data has written
+# campaign.log and log_dump.csv.
+check_accounting() {
+    injection="accounting"
+    local campaign_log="$WORK/campaign.log" dump="$WORK/log_dump.csv" hub_refused
+    hub_refused="$(field refused "$(grep " hub hub_stop " "$campaign_log" | tail -n 1)")"
+    echo "  hub: refused=${hub_refused:-none}"
+    [[ "$hub_refused" == "0" ]] \
+        || fail "the hub refused ${hub_refused:-?} records (hub_stop refused=); its queue should outlast the cut"
+    if [[ "$LOCAL" -eq 1 ]]; then
+        echo "  (sensor accounting skipped: offline sensors in --local mode)"
+        return
+    fi
+    if [[ ! -s "$dump" ]]; then
+        fail "no log_dump CSV, so no sensor accounting"
+        return
+    fi
+
+    local sensor stop_line refused gap_readings period_s ring_s
+    # Invariant: every sensor before $sensor has had its GAP = refused check.
+    for sensor in light soil; do
+        if [[ "$sensor" == "light" ]]; then
+            stop_line="$(grep " light light_stop " "$campaign_log" | tail -n 1)"
+            period_s=1
+        else
+            stop_line="$(grep " soil_sensor soil_stop " "$campaign_log" | tail -n 1)"
+            period_s=60
+        fi
+        refused="$(field refused "$stop_line")"
+        gap_readings="$(awk -F, -v name="$sensor" \
+            'NR > 1 && $3 == "GAP" && $4 == name { readings += $6 } END { print readings + 0 }' "$dump")"
+        echo "  $sensor: refused=${refused:-none} GAP readings=$gap_readings"
+        if [[ ! "$refused" =~ ^[0-9]+$ ]]; then
+            fail "no refused= in $sensor's stop line, so no GAP = refused check"
+            continue
+        fi
+        (( gap_readings == refused )) || fail "$sensor: $gap_readings GAP readings but refused=$refused" \
+            "(i2c_read_error / sensor_offline lines add GAPs of their own: look for them)"
+        if [[ "$sensor" != "$TARGET" ]]; then
+            (( refused == 0 )) || fail "$sensor refused $refused readings, but its link was never cut"
+            continue
+        fi
+        ring_s=$(( RING_SLOTS * period_s ))
+        if (( HOLD_S > ring_s + RING_MARGIN_S )); then
+            (( refused > 0 )) || fail "a ${HOLD_S}s hold outlasts $sensor's ${ring_s}s ring, but it refused nothing"
+        elif (( HOLD_S + RING_MARGIN_S < ring_s )); then
+            (( refused == 0 )) || fail "$sensor refused $refused readings in a ${HOLD_S}s hold, shorter than its ${ring_s}s ring"
+        else
+            echo "  ($sensor: a ${HOLD_S}s hold is within ${RING_MARGIN_S}s of the ${ring_s}s ring: overflow not judged)"
+        fi
+    done
+    if [[ "$TARGET" == "hub" ]]; then
+        local gap_records
+        gap_records="$(awk -F, 'NR > 1 && $3 == "GAP"' "$dump" | wc -l)"
+        (( gap_records == 0 )) || fail "$gap_records GAP records after a hub -> storage cut (expected none)"
+    fi
+}
+
+# PASS if the failure count is still $1, else FAIL.
+status_since() {
+    if (( failures == $1 )); then echo PASS; else echo FAIL; fi
+}
+
+# The disconnect summary (one line per group), then exit 0 when every
+# check passed, else 1.
+disconnect_finish() {
+    injection="summary"
+    local detect_stats peer_stats reconnect_stats failures_before="$failures"
+    detect_stats="$(percentiles "${detect_times[@]}")"
+    peer_stats="$(percentiles "${peer_detect_times[@]}")"
+    reconnect_stats="$(percentiles "${reconnect_times[@]}")"
+    if [[ "$reconnect_stats" != "n=0" ]] && (( $(pick max "$reconnect_stats") > RECONNECT_MAX_MS )); then
+        fail "reconnect max $(pick max "$reconnect_stats") ms > $RECONNECT_MAX_MS"
+    fi
+    local reconnect_status=PASS injected_status=PASS detected_status=PASS contained_status=PASS
+    (( failures == failures_before && reconnected_count == COUNT )) || reconnect_status=FAIL
+    (( injected_count == COUNT )) || injected_status=FAIL
+    (( detected_count == COUNT )) || detected_status=FAIL
+    [[ "$contained_count" -eq "$COUNT" && "$run_status" == "PASS" ]] || contained_status=FAIL
+
+    echo "injected: $injected_count/$COUNT cuts of ${PROGRAM[$TARGET]}'s ${CUT_SOCKET[$TARGET]}, hold ${HOLD_S}s  $injected_status"
+    echo "detected (both ends): $detected_count/$COUNT; client ms: $detect_stats; peer ms: $peer_stats  $detected_status"
+    echo "reconnected: $reconnected_count/$COUNT; hold end -> reconnect ms: $reconnect_stats (target max <= $RECONNECT_MAX_MS)  $reconnect_status"
+    echo "contained: $contained_count/$COUNT injections, whole run $run_status (no PID changed, no restart or heartbeat fault, other link undisturbed)  $contained_status"
+    echo "data: $data_text  $data_status"
+    echo "accounting: $accounting_text  $accounting_status"
+    echo "child_faults: disconnect $TARGET x$COUNT (hold ${HOLD_S}s), $failures failed checks (CSV: $CSV)"
+    if [[ "$failures" -eq 0 && "$KEEP" != "1" ]]; then
+        cp "$CSV" "./child_faults-disconnect-$TARGET-$(date +%Y%m%d-%H%M%S).csv"
+        rm -rf "$WORK"
+        exit 0
+    fi
+    echo "child_faults: kept $WORK"
+    [[ "$failures" -eq 0 ]] && exit 0
+    exit 1
+}
+
+# The whole disconnect campaign; never returns.
+run_disconnect_campaign() {
+    CSV="$WORK/disconnects.csv"
+    SHIM_LOG="$WORK/shim.log"
+    SOCK_FAULT_DIR="$WORK/sockfault"
+    echo "injection,target,hold_s,trigger_us,inject_us,inject_after_ms,detect_ms,peer_detect_ms,reconnect_ms,overflow_lines,contained,reconnected" >"$CSV"
+    detect_times=(); peer_detect_times=(); reconnect_times=()
+    injected_count=0; detected_count=0; reconnected_count=0; contained_count=0
+    run_status="NOT RUN"; data_status="NOT RUN"; accounting_status="NOT RUN"
+    data_text="not checked"; accounting_text="not checked"
+    echo "child_faults: disconnect $TARGET x$COUNT, hold ${HOLD_S}s ($([[ "$LOCAL" -eq 1 ]] \
+        && echo "local, $WORK" || echo "Pi, own supervisor in $WORK"))"
+    if [[ "$LOCAL" -eq 0 ]]; then
+        echo "  this stops the $SERVICE service for about $(( COUNT * (INJECT_GAP_MAX_S + HOLD_S) / 60 + 3 )) min at most (started"
+        echo "  again at the end if it is running now). Don't run it during a soak. Ctrl-C within 10 s to cancel."
+        sleep 10
+    fi
+    if ! start_disconnect_system; then
+        stop_system
+        disconnect_finish
+    fi
+    run_before="$(pid_snapshot)"
+    run_start_us="$(now_us)"
+    echo "  before: $run_before"
+
+    # Invariant: injections 1..injection_number-1 are done and recorded.
+    for injection_number in $(seq 1 "$COUNT"); do
+        injection="#$injection_number"
+        gap_s=$(( INJECT_GAP_MIN_S + RANDOM % (INJECT_GAP_MAX_S - INJECT_GAP_MIN_S + 1) ))
+        echo "  $injection: waiting ${gap_s}s"
+        sleep "$gap_s"
+        disconnect_once
+    done
+
+    echo "  settling ${SETTLE_S}s, then stopping"
+    sleep "$SETTLE_S"
+    local failures_before="$failures"
+    check_disconnect_run
+    run_status="$(status_since "$failures_before")"
+    stop_system
+
+    failures_before="$failures"
+    check_data "$campaign_start_us"
+    data_status="$(status_since "$failures_before")"
+    data_text="log_verify --sent PASS lost=0, dropped=0, both counters = DATA + GAP, no 'all' GAP"
+    [[ "$LOCAL" -eq 1 ]] && data_text="log_verify only (offline sensors in --local mode)"
+
+    failures_before="$failures"
+    check_accounting
+    accounting_status="$(status_since "$failures_before")"
+    accounting_text="GAP readings = refused per sensor; ring overflow as the hold predicts; hub refused nothing"
+    [[ "$LOCAL" -eq 1 ]] && accounting_text="hub refused nothing (sensor accounting needs the Pi)"
+    disconnect_finish
+}
+
 # ---- main ----
 if [[ "$LOCAL" -eq 0 ]]; then
     sudo -v || exit 2
@@ -909,6 +1351,7 @@ if [[ "$LOCAL" -eq 0 ]]; then
 fi
 
 [[ "$MODE" == "storm" ]] && run_storm_campaign
+[[ "$MODE" == "disconnect" ]] && run_disconnect_campaign
 
 echo "injection,target,mode,inject_us,old_pid,new_pid,exit_ms,detect_ms,ready_ms,fork_to_ready_ms,reconnect_ms,contained,reconnected" >"$CSV"
 exit_times=()

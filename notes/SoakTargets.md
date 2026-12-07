@@ -201,8 +201,27 @@ Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, befo
 - `storm hub 600`: 11 starts, 10 restarts; 11/11 gaps within policy; `child_degraded` at t = 151 s; the supervisor, storage, light and soil PIDs were unchanged, with 0 exits or heartbeat faults. The data checks were skipped by design (the data path goes through the hub).
 - The `green-thumb` unit was not installed on the Pi at the time ("Unit green-thumb.service not loaded"), so nothing else was using the sensors during the runs.
 
+**◐ Disconnect mode built (2026-12-07, Lucas):** `tools/child_faults.sh disconnect light|soil|hub COUNT [--hold SECONDS] [--local BUILD_DIR]`. It cuts one data-socket connection without killing anything:
+- `light` / `soil`: the sensor → `hub.sock` link. `hub`: the hub → `storage.sock` link.
+- The cut is made by an LD_PRELOAD shim, `tools/fault_shim/sock_fault_shim.c` (`make fault_shim`), with no change to production code. On a trigger file it does `shutdown()` on the client's connection at its next send / recv, then refuses its reconnects for `--hold` seconds (0 = a plain drop).
+- Like storm mode, it starts its own supervisor (Pi: stops `green-thumb` for the run, never touches `/var/lib/plantpi`).
+- Per injection it checks:
+  - the cut was seen at both ends;
+  - the link reconnected ≤ 2000 ms after the hold (plus `seq_resume` for the hub);
+  - containment: no PID changed; no `child_exit` / heartbeat fault; no `sensor_restart`, `sensor_seq_gap`, `ipc_duplicate` or `sample_overrun`; the other link undisturbed.
+- At the end: `log_verify --sent` PASS `lost=0`, `dropped=0`, both sensors' counter = DATA + GAP, and GAP readings = `refused=` per sensor. A hold longer than the 64-slot ring must overflow, a shorter one must not.
+- Pi runs to do (build: `make supervisor log_verify log_dump fault_shim`):
+  ```
+  tools/child_faults.sh disconnect light 5
+  tools/child_faults.sh disconnect soil 3
+  tools/child_faults.sh disconnect hub 5
+  tools/child_faults.sh disconnect hub 3 --hold 30
+  tools/child_faults.sh disconnect light 3 --hold 90
+  ```
+- WSL `--local` (hub only, since offline sensors send nothing), 2026-12-07: `disconnect hub 3` and `disconnect hub 2 --hold 10`, 0 failed checks each; reconnect 200 ms after a plain drop, 1.22 s after a 10 s hold. Negative control (shim loaded, no control file): no cuts, normal run.
+
 Still owed after the soak:
-- The socket-close "disconnect" injection.
+- The socket-close "disconnect" injection: built (above); the Pi runs are still owed.
 - The full counts: 50 kills and 20 hangs per process (about 6 h of Pi time).
 - The run results in Sensor-Pipeline.md's Status.
 
