@@ -194,8 +194,15 @@ Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, befo
 - Expected for 10 min: 10 restarts (about 1, 3, 7, 15, 31, 61, 91, 121, 151 and 451 s).
 - One CSV row per start: `child_faults-storm-TARGET-<time>.csv`.
 
+**✅ Restart-storm Pi runs (2026-12-07), 0 failed checks each:**
+- `storm soil 600`: 11 starts, 10 restarts (≤ 25); 11/11 gaps within policy; `child_degraded` once at failure 10 (t = 151 s).
+  - The supervisor, storage, hub and light PIDs were unchanged, with 0 exits or heartbeat faults.
+  - Light kept working: 601 readings stored = its counter 601, `log_verify` PASS with `lost=0`, cadence 0 skipped, intervals 999.000–1000.997 ms.
+- `storm hub 600`: 11 starts, 10 restarts; 11/11 gaps within policy; `child_degraded` at t = 151 s; the supervisor, storage, light and soil PIDs were unchanged, with 0 exits or heartbeat faults. The data checks were skipped by design (the data path goes through the hub).
+- The `green-thumb` unit was not installed on the Pi at the time ("Unit green-thumb.service not loaded"), so nothing else was using the sensors during the runs.
+
 Still owed after the soak:
-- The restart-storm runs on the Pi (results below once run), and the socket-close "disconnect" injection.
+- The socket-close "disconnect" injection.
 - The full counts: 50 kills and 20 hangs per process (about 6 h of Pi time).
 - The run results in Sensor-Pipeline.md's Status.
 
@@ -317,7 +324,7 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 |---|---|---|
 | Soil readings reach storage on the Pi (rung 5) | ✅ (C6 S1, 2026-12-05: 71 readings, `lost=0`, on period) | — |
 | Soil unplug / replug handled | ✅ (SLH tests in WSL; pending GAP at stop SLS-08/09, 2026-12-04; on the Pi with the plant, C6 S2c 2026-12-05: offline → reinit → online, GAP of 11) | — |
-| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05; C4 pre-soak part: `child_ready` and `tools/child_faults.sh`, 2026-12-05) | The rest of C4: restart-storm Pi runs (mode built 2026-12-07), full kill/hang counts, results recorded |
+| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05; C4 pre-soak part: `child_ready` and `tools/child_faults.sh`, 2026-12-05) | The rest of C4: full kill/hang counts, the disconnect injection, results recorded (restart storm ✅ on the Pi 2026-12-07) |
 | Heartbeats from every process | ✅ (all four beat on the Pi under the supervisor, 2026-12-03; storage's stopped beats caught as `heartbeat_timeout`) | — |
 
 **Paths that still lose readings without a GAP:**
