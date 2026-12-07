@@ -62,8 +62,9 @@ typedef struct {
 /* Parse -d/-n/-p/-r into *opts_out, starting from the defaults (sample count
  * from `sensor`). Returns 0, or -1 after printing usage to stderr (fewer
  * than 2 samples, a period below sensor->min_period_ms, -r on a sensor
- * with no ref_tol_pct or with a reference <= 0, or an unknown option). Resets getopt's position (optind) first, so it can be called
- * more than once. */
+ * with no ref_tol_pct, a reference that isn't wholly a finite number or
+ * is <= 0, or an unknown option). Resets getopt's position (optind) first,
+ * so it can be called more than once. */
 int gt_probe_parse_opts(int argc, char **argv, const gt_probe_sensor *sensor,
                         gt_probe_opts *opts_out);
 
@@ -96,6 +97,15 @@ void gt_probe_stats_add_good(gt_probe_stats *stats, uint32_t raw);
 /* Count one failed read; the raw totals are untouched. */
 void gt_probe_stats_add_error(gt_probe_stats *stats);
 
+/* Mean of the good reads' raw counts: raw_sum / good_reads. 0.0 with no
+ * good reads. */
+double gt_probe_mean(const gt_probe_stats *stats);
+
+/* Sample standard deviation of the good reads' raw counts (divides by
+ * good_reads - 1, since the reads are a sample of the sensor's output).
+ * -1.0 with fewer than 2 good reads. */
+double gt_probe_stddev(const gt_probe_stats *stats);
+
 /* Coefficient of variation of the good reads' raw counts, in percent:
  * sample standard deviation / mean * 100 (the spread DESIGN.md's
  * repeatability rows limit). A linear unit like lux = raw / 1.2 has the
@@ -107,6 +117,14 @@ double gt_probe_cv_percent(const gt_probe_stats *stats);
  * (measured - reference) / reference * 100. Negative reads low. 0.0 when
  * reference is 0 (parse_opts refuses that). */
 double gt_probe_error_percent(double measured, double reference);
+
+/* Repeatability verdict: 1 if cv_pct is strictly below limit_pct
+ * (DESIGN.md: CV < 2% light, < 5% soil), else 0. */
+int gt_probe_repeat_passes(double cv_pct, double limit_pct);
+
+/* Accuracy verdict: 1 if error_pct is within +/-tol_pct, the ends
+ * included (DESIGN.md: within +/-20% of the reference), else 0. */
+int gt_probe_accuracy_passes(double error_pct, double tol_pct);
 
 /* Nearest-rank percentile of `count` ascending values, e.g. pct = 99. */
 int64_t gt_probe_percentile(const int64_t *sorted, int count, int pct);
