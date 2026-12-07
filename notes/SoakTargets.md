@@ -201,7 +201,7 @@ Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, befo
 - `storm hub 600`: 11 starts, 10 restarts; 11/11 gaps within policy; `child_degraded` at t = 151 s; the supervisor, storage, light and soil PIDs were unchanged, with 0 exits or heartbeat faults. The data checks were skipped by design (the data path goes through the hub).
 - The `green-thumb` unit was not installed on the Pi at the time ("Unit green-thumb.service not loaded"), so nothing else was using the sensors during the runs.
 
-**◐ Disconnect mode built (2026-12-07, Lucas):** `tools/child_faults.sh disconnect light|soil|hub COUNT [--hold SECONDS] [--local BUILD_DIR]`. It cuts one data-socket connection without killing anything:
+**✅ Disconnect mode built and run on the Pi (2026-12-07, Lucas):** `tools/child_faults.sh disconnect light|soil|hub COUNT [--hold SECONDS] [--local BUILD_DIR]`. It cuts one data-socket connection without killing anything:
 - `light` / `soil`: the sensor → `hub.sock` link. `hub`: the hub → `storage.sock` link.
 - The cut is made by an LD_PRELOAD shim, `tools/fault_shim/sock_fault_shim.c` (`make fault_shim`), with no change to production code. On a trigger file it does `shutdown()` on the client's connection at its next send / recv, then refuses its reconnects for `--hold` seconds (0 = a plain drop).
 - Like storm mode, it starts its own supervisor (Pi: stops `green-thumb` for the run, never touches `/var/lib/plantpi`).
@@ -210,7 +210,7 @@ Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, befo
   - the link reconnected ≤ 2000 ms after the hold (plus `seq_resume` for the hub);
   - containment: no PID changed; no `child_exit` / heartbeat fault; no `sensor_restart`, `sensor_seq_gap`, `ipc_duplicate` or `sample_overrun`; the other link undisturbed.
 - At the end: `log_verify --sent` PASS `lost=0`, `dropped=0`, both sensors' counter = DATA + GAP, and GAP readings = `refused=` per sensor. A hold longer than the 64-slot ring must overflow, a shorter one must not.
-- Pi runs to do (build: `make supervisor log_verify log_dump fault_shim`):
+- Pi runs (build: `make supervisor log_verify log_dump fault_shim`):
   ```
   tools/child_faults.sh disconnect light 5
   tools/child_faults.sh disconnect soil 3
@@ -218,10 +218,16 @@ Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, befo
   tools/child_faults.sh disconnect hub 3 --hold 30
   tools/child_faults.sh disconnect light 3 --hold 90
   ```
+- **✅ Pi results (2026-12-07), 0 failed checks in all five runs.** Every cut was detected at both ends within 0 ms. No PID changed in any run, and there were no restarts or heartbeat faults. Each run's `log_verify --sent` passed with `lost=0`, and both counters = DATA + GAP. Output saved in `~/c4-evaluation/disconnect/` on the Pi.
+  - `light 5`: reconnect 1000 ms after each cut (the sensor's next 1 s tick); 512 records, 0 GAP.
+  - `soil 3`: the cut lands at soil's next send, 36.5–52.0 s after the trigger; reconnect 107 ms; 439 records, 0 GAP.
+  - `hub 5`: reconnect 200–297 ms, with `seq_resume`; 454 records, seqs 0..453 unbroken, 0 GAP.
+  - `hub 3 --hold 30`: reconnect 1399–1499 ms after the hold ended. The hub's queue held the 30 s outages (hub `refused=0`, 0 GAP); 424 records.
+  - `light 3 --hold 90`: the ring overflowed once per cut, as predicted; light `refused=79` = 79 GAP readings in 3 GAPs (about 26 per cut = 90 readings − 64 slots). Reconnect 1, 2 and 1002 ms after the hold. Light's counter 571 = DATA + GAP.
+  - Slowest reconnect: 1499 ms (hub after a 30 s hold), against the ≤ 2000 ms target.
 - WSL `--local` (hub only, since offline sensors send nothing), 2026-12-07: `disconnect hub 3` and `disconnect hub 2 --hold 10`, 0 failed checks each; reconnect 200 ms after a plain drop, 1.22 s after a 10 s hold. Negative control (shim loaded, no control file): no cuts, normal run.
 
 Still owed after the soak:
-- The socket-close "disconnect" injection: built (above); the Pi runs are still owed.
 - The full counts: 50 kills and 20 hangs per process (about 6 h of Pi time).
 - The run results in Sensor-Pipeline.md's Status.
 
@@ -343,7 +349,7 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 |---|---|---|
 | Soil readings reach storage on the Pi (rung 5) | ✅ (C6 S1, 2026-12-05: 71 readings, `lost=0`, on period) | — |
 | Soil unplug / replug handled | ✅ (SLH tests in WSL; pending GAP at stop SLS-08/09, 2026-12-04; on the Pi with the plant, C6 S2c 2026-12-05: offline → reinit → online, GAP of 11) | — |
-| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05; C4 pre-soak part: `child_ready` and `tools/child_faults.sh`, 2026-12-05) | The rest of C4: full kill/hang counts, the disconnect injection, results recorded (restart storm ✅ on the Pi 2026-12-07) |
+| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05; C4 pre-soak part: `child_ready` and `tools/child_faults.sh`, 2026-12-05) | The rest of C4: full kill/hang counts, results recorded (restart storm and disconnect injection ✅ on the Pi 2026-12-07) |
 | Heartbeats from every process | ✅ (all four beat on the Pi under the supervisor, 2026-12-03; storage's stopped beats caught as `heartbeat_timeout`) | — |
 
 **Paths that still lose readings without a GAP:**
