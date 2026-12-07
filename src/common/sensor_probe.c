@@ -46,7 +46,17 @@ int gt_probe_parse_opts(int argc, char **argv, const gt_probe_sensor *sensor,
         case 'd': opts_out->dev = optarg; break;
         case 'n': opts_out->samples = atoi(optarg); break;
         case 'p': opts_out->period_ms = atol(optarg); break;
-        case 'r': opts_out->has_ref = 1; opts_out->ref = atof(optarg); break;
+        case 'r': {
+            /* strtod sets `end` (a char *) to the first character it didn't
+             * use: nothing used, or text left over, means not a number. */
+            char *end = NULL;
+            opts_out->has_ref = 1;
+            opts_out->ref = strtod(optarg, &end);
+            if (end == optarg || *end != '\0' || !isfinite(opts_out->ref)) {
+                goto usage;
+            }
+            break;
+        }
         default:  goto usage;
         }
     }
@@ -108,19 +118,45 @@ void gt_probe_stats_add_error(gt_probe_stats *stats)
     stats->failed_reads++;
 }
 
-double gt_probe_cv_percent(const gt_probe_stats *stats)
+double gt_probe_mean(const gt_probe_stats *stats)
 {
-    if (stats->good_reads < 2 || stats->raw_sum == 0) {
+    if (stats->good_reads == 0) {
+        return 0.0;
+    }
+    return (double)stats->raw_sum / stats->good_reads;
+}
+
+double gt_probe_stddev(const gt_probe_stats *stats)
+{
+    if (stats->good_reads < 2) {
         return -1.0;
     }
     double count = stats->good_reads;
-    double mean = (double)stats->raw_sum / count;
+    double mean = gt_probe_mean(stats);
     /* Sample variance: (sum of squares - count * mean^2) / (count - 1). */
     double variance = (stats->raw_sq_sum - count * mean * mean) / (count - 1.0);
     if (variance < 0.0) {
         variance = 0.0;   /* rounding on identical reads can dip just below 0 */
     }
-    return sqrt(variance) / mean * 100.0;
+    return sqrt(variance);
+}
+
+double gt_probe_cv_percent(const gt_probe_stats *stats)
+{
+    if (stats->good_reads < 2 || stats->raw_sum == 0) {
+        return -1.0;
+    }
+    return gt_probe_stddev(stats) / gt_probe_mean(stats) * 100.0;
+}
+
+int gt_probe_repeat_passes(double cv_pct, double limit_pct)
+{
+    return cv_pct < limit_pct;
+}
+
+int gt_probe_accuracy_passes(double error_pct, double tol_pct)
+{
+    return fabs(error_pct) <= tol_pct;
 }
 
 double gt_probe_error_percent(double measured, double reference)
@@ -297,7 +333,7 @@ static void print_evaluation(const sampling_run *run, const gt_probe_opts *opts)
         printf("      repeat:   cv %.2f%%", cv_pct);
         if (sensor->cv_limit_pct > 0.0) {
             printf(" (limit %.0f%%) %s", sensor->cv_limit_pct,
-                   cv_pct < sensor->cv_limit_pct ? "PASS" : "FAIL");
+                   gt_probe_repeat_passes(cv_pct, sensor->cv_limit_pct) ? "PASS" : "FAIL");
         }
         printf("\n");
     }
@@ -308,7 +344,7 @@ static void print_evaluation(const sampling_run *run, const gt_probe_opts *opts)
         double error_pct = gt_probe_error_percent(mean, opts->ref);
         printf("      accuracy: mean %.1f vs reference %.1f: %+.1f%% (limit +/-%.0f%%) %s\n",
                mean, opts->ref, error_pct, sensor->ref_tol_pct,
-               fabs(error_pct) <= sensor->ref_tol_pct ? "PASS" : "FAIL");
+               gt_probe_accuracy_passes(error_pct, sensor->ref_tol_pct) ? "PASS" : "FAIL");
     }
 }
 
