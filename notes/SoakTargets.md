@@ -182,8 +182,20 @@ Fault-isolation tests from DESIGN.md's *Fault isolation and restart* table, befo
 - The supervisor logs `child_ready child=X pid=N since_start_ms=V` once per start, at the new child's first heartbeat (`gt_sup_take_ready`; SRY-01–06, SLG-07). This is the end point of the restart-time target.
 - `tools/child_faults.sh kill|stop TARGET COUNT [--local BUILD_DIR]`. Per injection it checks detection, restart, containment (only the target's PID changes) and, for hub and storage, peer reconnect. At the end it checks the data: `log_verify --sent`, `dropped=0`, and counter = DATA + GAP for every sensor that wasn't the target. Injections are 65–90 s apart, so each one gets the 1 s backoff.
 
+**◐ Restart-storm mode built (2026-12-07):** `tools/child_faults.sh storm TARGET SECONDS [--local BUILD_DIR]`, e.g. `storm soil 600`.
+- It starts its own `supervisor_main` on a scratch bin directory. There the target is a stub that exits 1 (or, with `STORM_FAIL=missing`, is absent, so exec fails with 127), so every start of the target fails.
+- Pi mode stops the `green-thumb` service for the run, starts it again afterwards if it was running, and never touches `/var/lib/plantpi`. Don't run it during a soak.
+- It checks:
+  - restarts in the window ≤ 25;
+  - every gap matches `gt_sup_backoff_ms` (1 → 2 → 4 … 30 s; `restart_in_ms` exact, the real gap within +1 s);
+  - one `child_degraded failures=10` at the 10th failure, then the 5 min retry;
+  - the supervisor's and the other three children's PIDs unchanged, with no `child_exit` / heartbeat fault for them;
+  - for a light or soil target, the other sensor's data checks.
+- Expected for 10 min: 10 restarts (about 1, 3, 7, 15, 31, 61, 91, 121, 151 and 451 s).
+- One CSV row per start: `child_faults-storm-TARGET-<time>.csv`.
+
 Still owed after the soak:
-- A **no restart storm** mode (DESIGN.md: a child that exits at once, 10 min, ≤ 25 restarts) and the socket-close "disconnect" injection.
+- The restart-storm runs on the Pi (results below once run), and the socket-close "disconnect" injection.
 - The full counts: 50 kills and 20 hangs per process (about 6 h of Pi time).
 - The run results in Sensor-Pipeline.md's Status.
 
@@ -305,7 +317,7 @@ Power pulls and PF-09 (C5) and the analysis engine (C3) don't block either soak.
 |---|---|---|
 | Soil readings reach storage on the Pi (rung 5) | ✅ (C6 S1, 2026-12-05: 71 readings, `lost=0`, on period) | — |
 | Soil unplug / replug handled | ✅ (SLH tests in WSL; pending GAP at stop SLS-08/09, 2026-12-04; on the Pi with the plant, C6 S2c 2026-12-05: offline → reinit → online, GAP of 11) | — |
-| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05; C4 pre-soak part: `child_ready` and `tools/child_faults.sh`, 2026-12-05) | The rest of C4: restart-storm mode, full kill/hang counts, results recorded |
+| Supervisor starts, watches and restarts every process | ◐ (E0–E10: WSL tests and run; on the Pi under systemd 2026-12-03, start order, hub `kill -9` restart, storage hang restart, ordered stop; 3 h 26 min with 0 restarts and an ordered stop, 2026-12-05; C4 pre-soak part: `child_ready` and `tools/child_faults.sh`, 2026-12-05) | The rest of C4: restart-storm Pi runs (mode built 2026-12-07), full kill/hang counts, results recorded |
 | Heartbeats from every process | ✅ (all four beat on the Pi under the supervisor, 2026-12-03; storage's stopped beats caught as `heartbeat_timeout`) | — |
 
 **Paths that still lose readings without a GAP:**

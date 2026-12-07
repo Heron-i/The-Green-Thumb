@@ -70,13 +70,53 @@
 #     --sent check are skipped (said in the output). It still checks every
 #     restart, containment and log_verify.
 #
+# Storm mode (DESIGN.md Evaluation plan, "No restart storm"; Failure-mode
+# table, Supervisor rows "Child fails to start" and "Restart storm"):
+#   storm TARGET SECONDS  the TARGET child fails every start for SECONDS
+#         (600 = DESIGN.md's 10 min), counted from its first start.
+# It never touches the service's unit, build directory or log: it starts
+# its own supervisor_main with a scratch bin directory in $WORK/bin, where
+# every other child is a symlink to the real binary and TARGET is:
+#   STORM_FAIL=exit (default)  a stub script that exits 1 at once
+#   STORM_FAIL=missing         left out, so execv fails and the child exits 127
+# Both count as a failed start (exit within 1 s, or code 127), so the
+# supervisor's backoff (gt_sup_backoff_ms, supervisor.h) should give:
+#   failure k = 1..9  wait min(1 s x 2^(k-1), 30 s): restarts at about
+#                     1, 3, 7, 15, 31, 61, 91, 121, 151 s;
+#   failure 10        child_degraded failures=10, then one try per 5 min
+#                     (451 s), so 10 restarts in 10 min.
+# Checked, with one CSV row per TARGET start ($WORK/restarts.csv):
+#   - restarts (TARGET starts inside the window, minus the first) <=
+#     STORM_RESTART_MAX (25, DESIGN.md);
+#   - every start has a child_exit (code 1, or 127 when missing) and a
+#     child_start_failed; its restart_in_ms equals the policy's wait; the
+#     next child_start came that long after the exit (-50 ms ..
+#     +BACKOFF_TOL_MS, default 1000), and no restart due before the stop
+#     is missing;
+#   - exactly one child_degraded failures=10, at the 10th failure (none if
+#     the window ends first: it needs about 152 s);
+#   - unrelated processes stay up: the supervisor's and the other three
+#     children's PIDs don't change, and none of them logs child_exit,
+#     heartbeat_timeout or heartbeat_stalled before the stop;
+#   - light or soil TARGET: the data checks above for the other sensor
+#     (counter = DATA + GAP; log_verify --sent in Pi mode) and the
+#     log_verify --cadence line for the jitter target. A hub or storage
+#     TARGET breaks the data path by design, so those are skipped.
+# Pi mode stops the green-thumb service for the run (the children need
+# its I2C sensors and the run's sockets) and starts it again at the end
+# if it was running. /var/lib/plantpi is not touched. Don't run it during
+# a soak. --local works as above (offline sensors, data checks reduced).
+#
 # On a pass the CSV is copied to ./child_faults-MODE-TARGET-<time>.csv and
 # the work directory removed; KEEP=1 keeps it even when every check passes.
 # Linux only. Needs bash 4.4 or later and GNU date (date +%s%6N).
 #
 # Usage: tools/child_faults.sh kill|stop storage|hub|light|soil COUNT [--local BUILD_DIR]
+#        tools/child_faults.sh storm storage|hub|light|soil SECONDS [--local BUILD_DIR]
 #   e.g. tools/child_faults.sh kill hub 10
 #        tools/child_faults.sh stop storage 3 --local build
+#        tools/child_faults.sh storm soil 600
+#        STORM_FAIL=missing tools/child_faults.sh storm hub 600 --local build
 set -u
 
 INJECT_GAP_MIN_S="${INJECT_GAP_MIN_S:-65}"   # wait before each injection, at least
@@ -91,27 +131,46 @@ DETECT_MAX_MS=6000
 READY_AFTER_DETECT_MAX_MS=2000
 RECONNECT_MAX_MS=2000
 KEEP="${KEEP:-0}"
+# Storm mode (see the header).
+STORM_FAIL="${STORM_FAIL:-exit}"                 # exit: stub exits 1; missing: exec fails (127)
+STORM_RESTART_MAX="${STORM_RESTART_MAX:-25}"     # DESIGN.md: <= 25 restarts in 10 min
+BACKOFF_TOL_MS="${BACKOFF_TOL_MS:-1000}"         # a restart may come this much late
+BACKOFF_EARLY_MS=50      # ... or this much early (log stamps vs. the supervisor's clock)
+# gt_sup_backoff_ms's constants (include/supervisor/supervisor.h): keep in step.
+SUP_BACKOFF_MIN_MS=1000
+SUP_BACKOFF_MAX_MS=30000
+SUP_DEGRADED_AFTER=10
+SUP_DEGRADED_RETRY_MS=300000
 
 usage() {
     echo "usage: $0 kill|stop storage|hub|light|soil COUNT [--local BUILD_DIR]" >&2
+    echo "       $0 storm storage|hub|light|soil SECONDS [--local BUILD_DIR]" >&2
     echo "  KEEP=1 keeps the work directory even when every check passes" >&2
+    echo "  storm: STORM_FAIL=exit|missing, STORM_RESTART_MAX (25), BACKOFF_TOL_MS (1000)" >&2
     exit 2
 }
 
 MODE="${1:-}"
 TARGET="${2:-}"
-COUNT="${3:-}"
+COUNT="${3:-}"           # storm mode: the window in seconds
 LOCAL=0
 BUILD=build
-[[ "$MODE" == "kill" || "$MODE" == "stop" ]] || usage
+[[ "$MODE" =~ ^(kill|stop|storm)$ ]] || usage
 [[ "$TARGET" =~ ^(storage|hub|light|soil)$ ]] || usage
 [[ "$COUNT" =~ ^[1-9][0-9]*$ ]] || usage
+[[ "$STORM_FAIL" =~ ^(exit|missing)$ ]] || usage
+[[ "$STORM_RESTART_MAX" =~ ^[0-9]+$ && "$BACKOFF_TOL_MS" =~ ^[0-9]+$ ]] || usage
 if [[ "${4:-}" == "--local" ]]; then
     LOCAL=1
     BUILD="${5:-build}"
 elif [[ -n "${4:-}" ]]; then
     usage
 fi
+# OWN_SUP=1: this script starts supervisor_main itself, with stderr to a
+# file (--local, and storm mode on the Pi too); 0: the systemd service.
+# LOCAL still means "no I2C": the sensors are offline.
+OWN_SUP="$LOCAL"
+[[ "$MODE" == "storm" ]] && OWN_SUP=1
 
 # The program name of each child (supervisor_options.c), for pgrep -x.
 declare -A PROGRAM=([storage]=storage_main [hub]=hub_main [light]=light_sensor [soil]=soil_sensor)
@@ -130,8 +189,9 @@ failures=0
 injection="setup"        # named in fail() messages
 sup_pid=""
 sudo_keeper_pid=""
+service_was_active=0     # storm mode, Pi: start the service again at the end
 JOURNAL=(journalctl)     # becomes (sudo journalctl) if the user can't read it
-if [[ "$LOCAL" -eq 1 ]]; then
+if [[ "$OWN_SUP" -eq 1 ]]; then
     LOG_DIR="$WORK/log"
     RUN_DIR="$WORK/run"
     SUP_LOG="$WORK/supervisor.log"
@@ -145,12 +205,20 @@ fail() {
     failures=$((failures + 1))
 }
 
-# On any exit: stop a local supervisor (its children get SIGTERM from
-# PR_SET_PDEATHSIG) and the sudo keep-alive. A Pi run's service is left as
-# it is, so an aborted run can be looked at.
+# On any exit: stop a supervisor this script started (its children get
+# SIGTERM from PR_SET_PDEATHSIG) and wait for it, start the service again
+# if storm mode stopped it, then stop the sudo keep-alive. A kill/stop
+# run's service is left as it is, so an aborted run can be looked at.
 # shellcheck disable=SC2329  # called through trap cleanup EXIT below
 cleanup() {
-    [[ -n "$sup_pid" && "$LOCAL" -eq 1 ]] && kill -TERM "$sup_pid" 2>/dev/null
+    if [[ -n "$sup_pid" && "$OWN_SUP" -eq 1 ]]; then
+        kill -TERM "$sup_pid" 2>/dev/null
+        wait "$sup_pid" 2>/dev/null
+    fi
+    if (( service_was_active )); then
+        echo "child_faults: starting $SERVICE again"
+        sudo systemctl start "$SERVICE"
+    fi
     [[ -n "$sudo_keeper_pid" ]] && kill "$sudo_keeper_pid" 2>/dev/null
 }
 trap cleanup EXIT
@@ -165,7 +233,7 @@ now_us() {
 # start with a timestamp (e.g. usage text) are left out.
 log_since() {
     local since_us="$1"
-    if [[ "$LOCAL" -eq 1 ]]; then
+    if [[ "$OWN_SUP" -eq 1 ]]; then
         cat "$SUP_LOG" 2>/dev/null
     else
         "${JOURNAL[@]}" -u "$SERVICE" --no-pager -o cat --since "@$((since_us / 1000000))" 2>/dev/null
@@ -195,7 +263,7 @@ field() {
 
 # The supervisor's PID: the service's MainPID, or the local one.
 supervisor_pid() {
-    if [[ "$LOCAL" -eq 1 ]]; then
+    if [[ "$OWN_SUP" -eq 1 ]]; then
         echo "$sup_pid"
     else
         systemctl show -p MainPID --value "$SERVICE"
@@ -250,7 +318,7 @@ start_system() {
 
 # Stop the system in order (soil, light, hub, storage) and wait for it.
 stop_system() {
-    if [[ "$LOCAL" -eq 1 ]]; then
+    if [[ "$OWN_SUP" -eq 1 ]]; then
         kill -TERM "$sup_pid" 2>/dev/null
         wait "$sup_pid" 2>/dev/null
         sup_pid=""
@@ -434,13 +502,16 @@ check_data() {
 
     # A missing stop line leaves its counter empty, which bash would compare
     # as "" or count as 0; name it instead, and skip comparisons that need it.
+    # In storm mode the target is a stub that never writes one.
     local light_counter_ok=1 soil_counter_ok=1
     if [[ ! "$light_counter" =~ ^[0-9]+$ ]]; then
-        fail "no 'light light_stop counter=' line in the campaign log ($campaign_log)"
+        [[ "$MODE" == "storm" && "$TARGET" == "light" ]] \
+            || fail "no 'light light_stop counter=' line in the campaign log ($campaign_log)"
         light_counter_ok=0
     fi
     if [[ ! "$soil_counter" =~ ^[0-9]+$ ]]; then
-        fail "no 'soil_sensor soil_stop counter=' line in the campaign log ($campaign_log)"
+        [[ "$MODE" == "storm" && "$TARGET" == "soil" ]] \
+            || fail "no 'soil_sensor soil_stop counter=' line in the campaign log ($campaign_log)"
         soil_counter_ok=0
     fi
 
@@ -460,9 +531,11 @@ check_data() {
         elif (( other_counter_ok )) && [[ "$other_counter" != "$other_stored" ]]; then
             fail "$other: counter=$other_counter but stored $other_stored (DATA + GAP)"
         fi
-        local restarts
-        restarts="$(grep -c " hub sensor_restart" "$campaign_log")"
-        (( restarts == COUNT )) || fail "$restarts hub sensor_restart lines for $COUNT injections"
+        if [[ "$MODE" != "storm" ]]; then   # a storm stub never connects to the hub
+            local restarts
+            restarts="$(grep -c " hub sensor_restart" "$campaign_log")"
+            (( restarts == COUNT )) || fail "$restarts hub sensor_restart lines for $COUNT injections"
+        fi
         "$BUILD/log_verify" --cadence "$LOG_DIR" | grep "^cadence" | sed 's/^/  /'
     elif (( ! light_counter_ok || ! soil_counter_ok )); then
         echo "  (counter vs. stored comparison skipped: a stop line is missing, see above)"
@@ -524,6 +597,309 @@ finish() {
     exit 1
 }
 
+# ---- storm mode (see the header) ----
+
+# The wait gt_sup_backoff_ms (src/supervisor/supervisor_watch.c) gives
+# before the next start of a child that has failed $1 times in a row.
+backoff_ms() {
+    local failures="$1" wait_ms="$SUP_BACKOFF_MIN_MS" doubled_for=1
+    if (( failures == 0 )); then
+        echo 0
+        return
+    fi
+    if (( failures >= SUP_DEGRADED_AFTER )); then
+        echo "$SUP_DEGRADED_RETRY_MS"
+        return
+    fi
+    # Invariant: wait_ms is the minimum doubled (doubled_for - 1) times.
+    while (( doubled_for < failures && wait_ms < SUP_BACKOFF_MAX_MS )); do
+        wait_ms=$(( wait_ms * 2 ))
+        doubled_for=$(( doubled_for + 1 ))
+    done
+    echo $(( wait_ms < SUP_BACKOFF_MAX_MS ? wait_ms : SUP_BACKOFF_MAX_MS ))
+}
+
+# How many restarts the policy gives in a window of $1 ms when every
+# start fails at once (information for the summary).
+policy_restarts() {
+    local window_ms="$1" elapsed_ms=0 restarts=0 wait_ms
+    # Invariant: `restarts` restarts fall within the first elapsed_ms.
+    while :; do
+        wait_ms="$(backoff_ms $(( restarts + 1 )))"
+        (( elapsed_ms + wait_ms < window_ms )) || break
+        elapsed_ms=$(( elapsed_ms + wait_ms ))
+        restarts=$(( restarts + 1 ))
+    done
+    echo "$restarts"
+}
+
+# Build $WORK/bin: a symlink to the real binary for every child but the
+# target; the target is a stub that exits 1 (STORM_FAIL=exit) or is left
+# out (missing). The stub is run once here, so a noexec /tmp shows up as
+# a setup failure instead of as exit code 126 in every row.
+make_storm_bin() {
+    local build_abs child program stub_status
+    build_abs="$(cd "$BUILD" && pwd)"
+    STORM_BIN="$WORK/bin"
+    mkdir -p "$STORM_BIN"
+    for child in "${CHILDREN[@]}"; do
+        program="${PROGRAM[$child]}"
+        if [[ "$child" != "$TARGET" ]]; then
+            ln -s "$build_abs/$program" "$STORM_BIN/$program"
+        elif [[ "$STORM_FAIL" == "exit" ]]; then
+            printf '#!/bin/sh\n# child_faults.sh storm stub: every start fails at once.\nexit 1\n' \
+                >"$STORM_BIN/$program"
+            chmod +x "$STORM_BIN/$program"
+            "$STORM_BIN/$program"
+            stub_status=$?
+            if (( stub_status != 1 )); then
+                fail "the $program stub exited $stub_status, not 1 (is $WORK on a noexec mount?)"
+                return 1
+            fi
+        fi
+    done
+}
+
+# Stop the service (Pi mode), start our own supervisor on $WORK/bin, wait
+# for the target's first start (the window starts there: storm_first_us)
+# and for the other three children's first heartbeats. A target that never
+# beats still lets the next child start after the supervisor's 5 s.
+start_storm_system() {
+    if [[ "$LOCAL" -eq 0 ]]; then
+        if systemctl is-active --quiet "$SERVICE"; then
+            service_was_active=1
+        fi
+        sudo systemctl stop "$SERVICE"
+    fi
+    make_storm_bin || return 1
+    mkdir -p "$LOG_DIR" "$RUN_DIR"
+    campaign_start_us="$(now_us)"
+    "$BUILD/supervisor_main" "$STORM_BIN" "$LOG_DIR" "$RUN_DIR" 2>"$SUP_LOG" &
+    sup_pid=$!
+
+    local first_start
+    if ! first_start="$(wait_line "$campaign_start_us" \
+            " supervisor child_start child=$TARGET pid=" 30)"; then
+        fail "the supervisor never started $TARGET (see $SUP_LOG)"
+        return 1
+    fi
+    storm_first_us="${first_start%% *}"
+
+    local ready_count=0 others=$(( ${#CHILDREN[@]} - 1 ))
+    # Invariant: ready_count other children had sent a first heartbeat when last checked.
+    for _ in $(seq 1 150); do
+        ready_count="$(log_since "$campaign_start_us" | grep " supervisor child_ready " \
+                       | grep -vc "child=$TARGET ")"
+        (( ready_count >= others )) && return 0
+        sleep 0.2
+    done
+    fail "only $ready_count of $others other children sent a first heartbeat"
+    return 1
+}
+
+# Let the storm run until storm_first_us + COUNT s, printing progress once
+# a minute, then note the PIDs and the stop time and stop the system.
+run_storm() {
+    window_end_us=$(( storm_first_us + COUNT * 1000000 ))
+    storm_before="$(pid_snapshot)"
+    echo "  before: $storm_before"
+    local now remaining_s starts
+    # Invariant: the window had not ended at the last now_us.
+    while :; do
+        now="$(now_us)"
+        (( now < window_end_us )) || break
+        remaining_s=$(( (window_end_us - now + 999999) / 1000000 ))
+        sleep $(( remaining_s < 60 ? remaining_s : 60 ))
+        starts="$(log_since "$storm_first_us" | grep -c " supervisor child_start child=$TARGET ")"
+        echo "  t=$(( ($(now_us) - storm_first_us) / 1000000 ))s: $TARGET started $starts times"
+    done
+    storm_after="$(pid_snapshot)"
+    echo "  after:  $storm_after"
+    storm_stop_us="$(now_us)"
+    stop_system
+}
+
+# Check the storm from the supervisor's lines before the stop (header
+# list) and write one CSV row per target start. Sets the storm_* values
+# storm_finish prints; each group's status is PASS when it added no failure.
+check_storm() {
+    injection="storm"
+    local storm_log="$WORK/storm.log"
+    log_since "$campaign_start_us" | awk -v stop="$storm_stop_us" '$1 < stop' >"$storm_log"
+    echo "start,start_us,pid,exit_us,exit_code,uptime_ms,failures,restart_in_ms,expected_ms,actual_gap_ms,in_window,ok" \
+        >"$STORM_CSV"
+    local expected_code=1
+    [[ "$STORM_FAIL" == "missing" ]] && expected_code=127
+
+    local start_lines
+    mapfile -t start_lines < <(grep -E " supervisor child_start child=$TARGET pid=" "$storm_log")
+    storm_starts=${#start_lines[@]}
+    local in_window=0 index exit10_us="" failures_before="$failures"
+    storm_policy_ok=0
+    # Invariant: starts 1..index each have one CSV row, and their checks are done.
+    for (( index = 0; index < storm_starts; index++ )); do
+        local number=$(( index + 1 )) start_line="${start_lines[index]}"
+        local start_us="${start_line%% *}" pid expected exit_line
+        local exit_us="" code="" restart_in="" uptime_ms="" gap_ms="" window_flag=0 row_ok=1
+        pid="$(field pid "$start_line")"
+        expected="$(backoff_ms "$number")"   # start n fails: that is failure n in a row
+        if (( start_us < window_end_us )); then
+            window_flag=1
+            in_window=$(( in_window + 1 ))
+        fi
+        exit_line="$(grep -E -m 1 " supervisor child_exit child=$TARGET pid=$pid( |$)" "$storm_log")"
+        if [[ -z "$exit_line" ]]; then
+            fail "start #$number (pid $pid) has no child_exit before the stop"
+            row_ok=0
+        else
+            exit_us="${exit_line%% *}"
+            code="$(field code "$exit_line")"
+            restart_in="$(field restart_in_ms "$exit_line")"
+            uptime_ms=$(( (exit_us - start_us) / 1000 ))
+            if [[ "$code" != "$expected_code" ]]; then
+                fail "start #$number (pid $pid) exited with code $code, expected $expected_code"
+                row_ok=0
+            fi
+            if ! grep -Eq " supervisor child_start_failed child=$TARGET pid=$pid( |$)" "$storm_log"; then
+                fail "start #$number (pid $pid): no child_start_failed"
+                row_ok=0
+            fi
+            if [[ "$restart_in" != "$expected" ]]; then
+                fail "failure #$number: restart_in_ms=$restart_in, the policy says $expected"
+                row_ok=0
+            fi
+            if (( index + 1 < storm_starts )); then
+                local next_us="${start_lines[index + 1]%% *}"
+                gap_ms=$(( (next_us - exit_us) / 1000 ))
+                if (( gap_ms < expected - BACKOFF_EARLY_MS || gap_ms > expected + BACKOFF_TOL_MS )); then
+                    fail "failure #$number: restarted after $gap_ms ms, the policy says $expected ms"
+                    row_ok=0
+                fi
+            elif (( exit_us / 1000 + expected + BACKOFF_TOL_MS < storm_stop_us / 1000 )); then
+                fail "failure #$number: the restart due $expected ms after it never came"
+                row_ok=0
+            fi
+            (( number == SUP_DEGRADED_AFTER )) && exit10_us="$exit_us"
+        fi
+        storm_policy_ok=$(( storm_policy_ok + row_ok ))
+        echo "$number,$start_us,$pid,$exit_us,$code,$uptime_ms,$number,$restart_in,$expected,$gap_ms,$window_flag,$row_ok" \
+            >>"$STORM_CSV"
+    done
+    (( storm_starts > 0 )) || fail "no child_start for $TARGET before the stop"
+    backoff_status=PASS
+    (( failures == failures_before )) || backoff_status=FAIL
+
+    # The restart count against DESIGN.md's limit.
+    failures_before="$failures"
+    storm_restarts=$(( in_window > 0 ? in_window - 1 : 0 ))
+    storm_policy="$(policy_restarts $(( COUNT * 1000 )))"
+    (( storm_restarts <= STORM_RESTART_MAX )) \
+        || fail "$storm_restarts restarts in ${COUNT}s, more than $STORM_RESTART_MAX"
+    restart_status=PASS
+    (( failures == failures_before )) || restart_status=FAIL
+
+    # child_degraded: once, at the 10th failure in a row, or not at all.
+    failures_before="$failures"
+    local degraded_lines
+    mapfile -t degraded_lines < <(grep -E " supervisor child_degraded child=$TARGET( |$)" "$storm_log")
+    if [[ -n "$exit10_us" ]]; then
+        if (( ${#degraded_lines[@]} != 1 )); then
+            fail "${#degraded_lines[@]} child_degraded lines for $TARGET, expected 1"
+        else
+            local degraded_us="${degraded_lines[0]%% *}" degraded_failures
+            degraded_failures="$(field failures "${degraded_lines[0]}")"
+            local apart_us=$(( degraded_us > exit10_us ? degraded_us - exit10_us : exit10_us - degraded_us ))
+            [[ "$degraded_failures" == "$SUP_DEGRADED_AFTER" ]] \
+                || fail "child_degraded says failures=$degraded_failures, expected $SUP_DEGRADED_AFTER"
+            (( apart_us <= 1000000 )) \
+                || fail "child_degraded is $(( apart_us / 1000 )) ms from the 10th failure's exit"
+        fi
+        degraded_text="logged once at failure $SUP_DEGRADED_AFTER (t=$(( (exit10_us - storm_first_us) / 1000000 ))s)"
+    else
+        (( ${#degraded_lines[@]} == 0 )) || fail "child_degraded before the 10th failure"
+        degraded_text="not reached: the window ended before failure $SUP_DEGRADED_AFTER (needs about 152 s)"
+    fi
+    degraded_status=PASS
+    (( failures == failures_before )) || degraded_status=FAIL
+
+    # Unrelated processes: same PIDs, no exit or heartbeat fault before the stop.
+    failures_before="$failures"
+    local child before_pid after_pid other_faults
+    storm_others=""
+    for child in sup "${CHILDREN[@]}"; do
+        [[ "$child" == "$TARGET" ]] && continue
+        before_pid="$(field "$child" "$storm_before")"
+        after_pid="$(field "$child" "$storm_after")"
+        if [[ -z "$before_pid" || "$before_pid" != "$after_pid" ]]; then
+            fail "unrelated: $child pid ${before_pid:-none} -> ${after_pid:-none}"
+        fi
+        storm_others+=" $child"
+    done
+    other_faults="$(grep -E " supervisor (child_exit|heartbeat_timeout|heartbeat_stalled) " "$storm_log" \
+                    | grep -v "child=$TARGET ")"
+    storm_other_faults=0
+    if [[ -n "$other_faults" ]]; then
+        storm_other_faults="$(echo "$other_faults" | wc -l)"
+        fail "unrelated: $storm_other_faults exits or heartbeat faults, first: $(echo "$other_faults" | head -n 1)"
+    fi
+    unrelated_status=PASS
+    (( failures == failures_before )) || unrelated_status=FAIL
+}
+
+# The storm summary (one line per group, header list), then exit 0 when
+# every check passed, else 1.
+storm_finish() {
+    injection="summary"
+    echo "storm $TARGET (STORM_FAIL=$STORM_FAIL) ${COUNT}s: starts=$storm_starts restarts=$storm_restarts (max $STORM_RESTART_MAX; policy gives $storm_policy)  $restart_status"
+    echo "backoff: $storm_policy_ok/$storm_starts starts within policy (+${BACKOFF_TOL_MS} ms)  $backoff_status"
+    echo "degraded: $degraded_text  $degraded_status"
+    echo "unrelated:$storm_others unchanged, $storm_other_faults exits/heartbeat faults  $unrelated_status"
+    echo "data: $data_text  $data_status"
+    echo "child_faults: storm $TARGET x${COUNT}s, $failures failed checks (CSV: $STORM_CSV)"
+    if [[ "$failures" -eq 0 && "$KEEP" != "1" ]]; then
+        cp "$STORM_CSV" "./child_faults-storm-$TARGET-$(date +%Y%m%d-%H%M%S).csv"
+        rm -rf "$WORK"
+        exit 0
+    fi
+    echo "child_faults: kept $WORK"
+    [[ "$failures" -eq 0 ]] && exit 0
+    exit 1
+}
+
+# The whole storm campaign; never returns.
+run_storm_campaign() {
+    STORM_CSV="$WORK/restarts.csv"
+    storm_starts=0; storm_restarts=0; storm_policy="?"; storm_policy_ok=0
+    storm_others=""; storm_other_faults=0; degraded_text="not checked"
+    restart_status="NOT RUN"; backoff_status="NOT RUN"; degraded_status="NOT RUN"
+    unrelated_status="NOT RUN"; data_status="NOT RUN"; data_text="not checked"
+    echo "child_faults: storm $TARGET for ${COUNT}s, STORM_FAIL=$STORM_FAIL ($([[ "$LOCAL" -eq 1 ]] \
+        && echo "local, $WORK" || echo "Pi, own supervisor in $WORK"))"
+    if [[ "$LOCAL" -eq 0 ]]; then
+        echo "  this stops the $SERVICE service for about $(( COUNT / 60 + 1 )) min (started again at the end"
+        echo "  if it is running now). Don't run it during a soak. Ctrl-C within 10 s to cancel."
+        sleep 10
+    fi
+    if ! start_storm_system; then
+        stop_system
+        storm_finish
+    fi
+    run_storm
+    check_storm
+    if [[ "$TARGET" == "light" || "$TARGET" == "soil" ]]; then
+        local failures_before="$failures"
+        check_data "$campaign_start_us"
+        data_text="the other sensor's data checked (see above)"
+        [[ "$LOCAL" -eq 1 ]] && data_text="log_verify only (offline sensors in --local mode)"
+        data_status=PASS
+        (( failures == failures_before )) || data_status=FAIL
+    else
+        data_text="skipped: the data path goes through the $TARGET"
+        data_status="-"
+    fi
+    storm_finish
+}
+
 # ---- main ----
 if [[ "$LOCAL" -eq 0 ]]; then
     sudo -v || exit 2
@@ -531,6 +907,8 @@ if [[ "$LOCAL" -eq 0 ]]; then
     ( while sleep 60; do sudo -n true; done ) &
     sudo_keeper_pid=$!
 fi
+
+[[ "$MODE" == "storm" ]] && run_storm_campaign
 
 echo "injection,target,mode,inject_us,old_pid,new_pid,exit_ms,detect_ms,ready_ms,fork_to_ready_ms,reconnect_ms,contained,reconnected" >"$CSV"
 exit_times=()
