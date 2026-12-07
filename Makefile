@@ -163,7 +163,14 @@ $(BUILD)/storage_fault_shim.so: tools/fault_shim/storage_fault_shim.c
 	@mkdir -p $(BUILD)
 	$(CC) -std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror -g -O1 -fPIC -shared $< -o $@ -ldl
 
-fault_shim: $(BUILD)/storage_fault_shim.so
+# LD_PRELOAD socket shim (see tools/fault_shim/sock_fault_shim.c): cuts a
+# sensor's hub.sock or the hub's storage.sock connection on purpose, for
+# tools/child_faults.sh disconnect (SoakTargets.md C4). Same flags.
+$(BUILD)/sock_fault_shim.so: tools/fault_shim/sock_fault_shim.c
+	@mkdir -p $(BUILD)
+	$(CC) -std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror -g -O1 -fPIC -shared $< -o $@ -ldl
+
+fault_shim: $(BUILD)/storage_fault_shim.so $(BUILD)/sock_fault_shim.so
 
 # Every test binary runs even if an earlier one fails; failures are listed
 # at the end and the target still exits nonzero for CI.
