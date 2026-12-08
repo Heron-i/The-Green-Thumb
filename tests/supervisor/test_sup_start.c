@@ -8,7 +8,7 @@
  * aren't registered, and retrying a failed spawn after the backoff. Runs
  * against tests/fake_proc.h, so there are no real processes; time is
  * passed in, so nothing sleeps. Run under make test / asan / memcheck.
- * Implements SST-01 through SST-10.
+ * Implements SST-01 through SST-11.
  *
  * What these tests cannot prove: that a real fork / exec starts the
  * program (step E5), or what happens when a running child exits or hangs
@@ -27,6 +27,7 @@ static char *const STORAGE_ARGV[] = { "storage_main", "/var/lib/plantpi", "/run/
 static char *const HUB_ARGV[]     = { "hub_main", "/run/plantpi/hub.sock", "/run/plantpi/storage.sock", NULL };
 static char *const LIGHT_ARGV[]   = { "light_sensor", "/run/plantpi/hub.sock", NULL };
 static char *const SOIL_ARGV[]    = { "soil_sensor", "/run/plantpi/hub.sock", NULL };
+static char *const NOTIFY_ARGV[]  = { "plant_notify", "/var/lib/plantpi", "/var/lib/plantpi-notify", NULL };
 
 /* Arbitrary supervisor start time (not 0, so a forgotten time shows). */
 #define START_MS 50000u
@@ -83,7 +84,7 @@ static void test_sst01_empty_starts_nothing(void)
 }
 
 /* ---- SST-02: add_child rejects bad registrations ----
- * child_id 0 and 5 (outside 1..4), a NULL argv and a NULL supervisor are
+ * child_id 0 and 6 (outside 1..5), a NULL argv and a NULL supervisor are
  * GT_ERR_INVAL. Registering storage twice is too, and the second call
  * doesn't replace the first argv. */
 static void test_sst02_add_child_rejects_bad(void)
@@ -288,7 +289,7 @@ static void test_sst08_spawn_error_retries(void)
  * for storage is dropped (not started). After storage starts as pid 1000:
  * a beat naming the hub with storage's pid is dropped (the hub isn't
  * running), so is one for the unregistered light and ones with child_id
- * 0 or 5; storage's own beat is accepted and sets its has_beaten. */
+ * 0 or 6; storage's own beat is accepted and sets its has_beaten. */
 static void test_sst09_beats_routed_by_child(void)
 {
     gt_supervisor supervisor;
@@ -317,6 +318,32 @@ static void test_sst09_beats_routed_by_child(void)
     beat.child_id = GT_CHILD_STORAGE;
     CHECK_EQ(gt_sup_beat(&supervisor, &beat, START_MS + 100u), 1);
     CHECK_EQ(supervisor.children[GT_CHILD_STORAGE].watch.has_beaten, 1);
+}
+
+/* ---- SST-11: the notifier starts last, after soil ----
+ * All five registered (the service with -N): each child beats 100 ms
+ * after it starts. plant_notify is spawned fifth, only after soil has
+ * beaten, with its own argv; then nothing more starts. It reads what the
+ * others store, so it comes up once they are all running. */
+static void test_sst11_notify_starts_last(void)
+{
+    gt_supervisor supervisor;
+    fake_proc fake;
+    gt_sup_event events[EVENT_CAPACITY];
+    setup_all_children(&supervisor, &fake);
+    CHECK_EQ(gt_sup_add_child(&supervisor, GT_CHILD_NOTIFY, NOTIFY_ARGV), GT_OK);
+
+    uint64_t after_soil_ms = bring_up(&supervisor, 4);
+    CHECK_EQ(fake.spawn_count, 4);
+    CHECK(fake.spawned_argv[3] == SOIL_ARGV);
+
+    CHECK_EQ(gt_sup_step(&supervisor, after_soil_ms, events, EVENT_CAPACITY), 1u);
+    CHECK_EQ(events[0].kind, GT_SUP_EV_START);
+    CHECK_EQ(events[0].child_id, GT_CHILD_NOTIFY);
+    CHECK(fake.spawned_argv[4] == NOTIFY_ARGV);
+    CHECK_EQ(beat_from(&supervisor, GT_CHILD_NOTIFY, after_soil_ms + 100u), 1);
+    CHECK_EQ(gt_sup_step(&supervisor, after_soil_ms + 100u, events, EVENT_CAPACITY), 0u);
+    CHECK_EQ(fake.spawn_count, 5);
 }
 
 /* ---- SST-10: NULL args and no event room are safe ----
@@ -354,6 +381,7 @@ static const test_case_t tests[] = {
     {"SST-08", "a spawn error backs off 1 s, then retries", test_sst08_spawn_error_retries},
     {"SST-09", "beats reach only the child they name", test_sst09_beats_routed_by_child},
     {"SST-10", "NULL args and no event room are safe", test_sst10_null_and_no_room},
+    {"SST-11", "the notifier starts last, after soil", test_sst11_notify_starts_last},
 };
 
 int main(void)

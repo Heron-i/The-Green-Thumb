@@ -38,9 +38,12 @@
  * "supervisor" (the shared sink, PF-18). Children inherit stderr, so under
  * systemd every process's lines land in the same journal.
  *
- * Usage: supervisor_main [-i /dev/i2c-1] [-x light|soil]... BIN_DIR LOG_DIR RUN_DIR
- *   e.g. supervisor_main build /var/lib/plantpi /run/plantpi
- *   -x leaves a child out (e.g. -x soil for a run without the plant). */
+ * Usage: supervisor_main [-i /dev/i2c-1] [-x light|soil]... [-N NOTIFY_STATE_DIR]
+ *                        BIN_DIR LOG_DIR RUN_DIR
+ *   e.g. supervisor_main -N /var/lib/plantpi-notify build /var/lib/plantpi /run/plantpi
+ *   -x leaves a child out (e.g. -x soil for a run without the plant).
+ *   -N also starts plant_notify (SMS), last, reading LOG_DIR and keeping
+ *   its own state in NOTIFY_STATE_DIR; without -N it isn't started. */
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -145,6 +148,8 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
                                  (char *)paths->hub_sock, NULL };
     char *const soil_argv[] = { (char *)paths->soil_program, "-d", (char *)options->i2c_dev,
                                 (char *)paths->hub_sock, NULL };
+    char *const notify_argv[] = { (char *)paths->notify_program, (char *)options->log_dir,
+                                  (char *)options->notify_state_dir, NULL };
 
     gt_supervisor supervisor;
     gt_sup_init(&supervisor, gt_sup_proc_ops_linux(), NULL);
@@ -156,11 +161,14 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
     if (!options->skip_soil) {
         gt_sup_add_child(&supervisor, GT_CHILD_SOIL, soil_argv);
     }
+    if (options->notify_state_dir != NULL) {
+        gt_sup_add_child(&supervisor, GT_CHILD_NOTIFY, notify_argv);
+    }
 
     char fields[GT_LOG_LINE_MAX];
-    snprintf(fields, sizeof fields, "bin=%s log=%s run=%s light=%d soil=%d",
+    snprintf(fields, sizeof fields, "bin=%s log=%s run=%s light=%d soil=%d notify=%d",
              options->bin_dir, options->log_dir, options->run_dir,
-             !options->skip_light, !options->skip_soil);
+             !options->skip_light, !options->skip_soil, options->notify_state_dir != NULL);
     log_line(GT_LOG_INFO, "sup_start", fields);
 
     /* systemd's NOTIFY_SOCKET: off (and silent) when started by hand. */
@@ -280,7 +288,8 @@ int main(int argc, char **argv)
     gt_sup_options options;
     if (!gt_sup_parse_options(argc, argv, &options)) {
         fprintf(stderr,
-                "usage: %s [-i /dev/i2c-1] [-x light|soil]... BIN_DIR LOG_DIR RUN_DIR\n"
+                "usage: %s [-i /dev/i2c-1] [-x light|soil]... [-N NOTIFY_STATE_DIR] "
+                "BIN_DIR LOG_DIR RUN_DIR\n"
                 "  e.g. %s build /var/lib/plantpi /run/plantpi\n", argv[0], argv[0]);
         return 2;
     }

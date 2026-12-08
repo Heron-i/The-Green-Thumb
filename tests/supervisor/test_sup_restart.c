@@ -9,7 +9,7 @@
  * an unkillable child is reported every 5 s and never replaced; failed
  * starts and the 10th failure in a row are reported; 60 s of health
  * resets the count; and exits that don't fit in this pass's events wait
- * for the next pass instead of being lost. Every one of the four children
+ * for the next pass instead of being lost. Every one of the five children
  * is watched and replaced the same way, a restarted child is judged only
  * by its own beats, and a child that crashes at once on every start is
  * held to a handful of restarts in 10 minutes by gt_sup_step itself.
@@ -33,6 +33,7 @@ static char *const STORAGE_ARGV[] = { "storage_main", "/var/lib/plantpi", "/run/
 static char *const HUB_ARGV[]     = { "hub_main", "/run/plantpi/hub.sock", "/run/plantpi/storage.sock", NULL };
 static char *const LIGHT_ARGV[]   = { "light_sensor", "/run/plantpi/hub.sock", NULL };
 static char *const SOIL_ARGV[]    = { "soil_sensor", "/run/plantpi/hub.sock", NULL };
+static char *const NOTIFY_ARGV[]  = { "plant_notify", "/var/lib/plantpi", "/var/lib/plantpi-notify", NULL };
 
 #define START_MS 50000u
 
@@ -41,8 +42,9 @@ static char *const SOIL_ARGV[]    = { "soil_sensor", "/run/plantpi/hub.sock", NU
 #define HUB_PID     (FAKE_PROC_FIRST_PID + 1u)
 #define LIGHT_PID   (FAKE_PROC_FIRST_PID + 2u)
 #define SOIL_PID    (FAKE_PROC_FIRST_PID + 3u)
+#define NOTIFY_PID  (FAKE_PROC_FIRST_PID + 4u)
 /* The pid the next spawn after bring-up gets (the first restart). */
-#define FIRST_RESTART_PID (FAKE_PROC_FIRST_PID + 4u)
+#define FIRST_RESTART_PID (FAKE_PROC_FIRST_PID + 5u)
 
 /* An exit code a crashing child might return. */
 #define CRASH_EXIT_CODE 1
@@ -82,7 +84,7 @@ static const gt_sup_event *find_event(const gt_sup_event events[], size_t event_
     return NULL;
 }
 
-/* All four children registered and brought up (pids 1000-1003), each
+/* All five children registered and brought up (pids 1000-1004), each
  * beating 100 ms after its start, then run healthily (every child beats
  * once a second, every step reports nothing) for 2 s, so no later exit
  * counts as "within 1 s of fork". Returns the time reached. */
@@ -95,6 +97,7 @@ static uint64_t setup_all_running(gt_supervisor *supervisor, fake_proc *fake)
     gt_sup_add_child(supervisor, GT_CHILD_HUB, HUB_ARGV);
     gt_sup_add_child(supervisor, GT_CHILD_LIGHT, LIGHT_ARGV);
     gt_sup_add_child(supervisor, GT_CHILD_SOIL, SOIL_ARGV);
+    gt_sup_add_child(supervisor, GT_CHILD_NOTIFY, NOTIFY_ARGV);
 
     /* Invariant: `started` children are running and have beaten. */
     for (int started = 0; started < GT_CHILD_COUNT; started++) {
@@ -565,8 +568,8 @@ static void test_srs12_spawn_errors_degrade(void)
 }
 
 /* ---- SRS-13: every child is timed out and replaced ----
- * For each of storage, hub, light and soil in turn (each on a fresh
- * supervisor): that child stops beating while the other three keep on.
+ * For each of storage, hub, light, soil and the notifier in turn (each on
+ * a fresh supervisor): that child stops beating while the other four keep on.
  * At last beat + 4999 nothing happens; at + 5000 one TIMEOUT for that
  * child and one SIGKILL to its pid, and no other child is touched. Once
  * reaped, it starts again 1 s later with the same argv and a new pid.
@@ -576,9 +579,9 @@ static void test_srs13_every_child_watched(void)
     /* Each child's argv and bring-up pid, indexed by gt_child_id (entry 0
      * unused, like gt_supervisor's children array). */
     char *const *const argv_for_child[GT_CHILD_COUNT + 1] = {
-        NULL, STORAGE_ARGV, HUB_ARGV, LIGHT_ARGV, SOIL_ARGV };
+        NULL, STORAGE_ARGV, HUB_ARGV, LIGHT_ARGV, SOIL_ARGV, NOTIFY_ARGV };
     const uint32_t pid_for_child[GT_CHILD_COUNT + 1] = {
-        0u, STORAGE_PID, HUB_PID, LIGHT_PID, SOIL_PID };
+        0u, STORAGE_PID, HUB_PID, LIGHT_PID, SOIL_PID, NOTIFY_PID };
 
     /* Invariant: every child before silent_child_id was killed on time
      * and replaced. */
@@ -675,7 +678,7 @@ static void test_srs14_restart_ignores_old_pid(void)
 
 /* ---- SRS-15: a crash loop starts <= 25 times in 10 min ----
  * The hub exits with code 1 the moment it starts, every time; the other
- * three keep beating. gt_sup_step runs every 100 ms for 10 simulated
+ * four keep beating. gt_sup_step runs every 100 ms for 10 simulated
  * minutes. Every restart comes no sooner than the wait its EXIT reported,
  * and within one step after it; there are at most 25 restarts; the hub
  * reaches the degraded state, reported exactly once; and no other child

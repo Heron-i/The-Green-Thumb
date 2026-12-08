@@ -132,7 +132,7 @@ static void test_hbd05_unknown_type_rejected(void)
 }
 
 /* ---- HBD-06: a bad child_id is rejected ----
- * 0 and GT_CHILD_COUNT + 1 (5), just outside 1..4, so an off-by-one in
+ * 0 and GT_CHILD_COUNT + 1 (6), just outside 1..5, so an off-by-one in
  * either bound fails here. */
 static void test_hbd06_bad_child_id_rejected(void)
 {

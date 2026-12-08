@@ -7,7 +7,7 @@
  * child path is built from the right directory, with a too-long directory
  * name refused rather than cut short. Pure strings: no sockets, no
  * processes. Run under make test / asan / memcheck.
- * Implements SUO-01 through SUO-08.
+ * Implements SUO-01 through SUO-09.
  *
  * Rejected cases may print getopt's own message to stderr; that output is
  * expected.
@@ -188,6 +188,31 @@ static void test_suo08_hub_state_path(void)
     CHECK(text_is(paths.hub_state, "/run/plantpi/hub.state"));
 }
 
+/* ---- SUO-09: -N turns the notifier on, with its state dir ----
+ * Without -N there is no state directory (the notifier isn't started);
+ * -N DIR keeps DIR, still with exactly three directories after it, and
+ * the notifier's program is <bin>/plant_notify. */
+static void test_suo09_notify_option(void)
+{
+    const char *const without_words[] = { "supervisor_main", "build", "/var/lib/plantpi",
+                                           "/run/plantpi", NULL };
+    const char *const with_words[] = { "supervisor_main", "-N", "/var/lib/plantpi-notify",
+                                       "build", "/var/lib/plantpi", "/run/plantpi", NULL };
+    sample_args args;
+    gt_sup_options options;
+    gt_sup_paths paths;
+
+    CHECK_EQ(parse_words(&args, without_words, &options), 1);
+    CHECK(options.notify_state_dir == NULL);
+
+    CHECK_EQ(parse_words(&args, with_words, &options), 1);
+    CHECK(text_is(options.notify_state_dir, "/var/lib/plantpi-notify"));
+    CHECK(text_is(options.bin_dir, "build"));
+    CHECK(text_is(options.run_dir, "/run/plantpi"));
+    CHECK_EQ(gt_sup_build_paths(&options, &paths), 1);
+    CHECK(text_is(paths.notify_program, "build/plant_notify"));
+}
+
 static const test_case_t tests[] = {
     { "SUO-01", "three directories alone give the defaults", test_suo01_defaults },
     { "SUO-02", "-i replaces the default I2C device", test_suo02_i2c_device },
@@ -197,6 +222,7 @@ static const test_case_t tests[] = {
     { "SUO-06", "each path is built from the right directory", test_suo06_paths_built },
     { "SUO-07", "a too-long directory name is refused", test_suo07_directory_too_long },
     { "SUO-08", "the hub's state file goes in RUN_DIR", test_suo08_hub_state_path },
+    { "SUO-09", "-N turns the notifier on, with its state dir", test_suo09_notify_option },
 };
 
 int main(void) { return RUN_TESTS(tests); }

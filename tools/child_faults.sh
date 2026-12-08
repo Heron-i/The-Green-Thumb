@@ -4,7 +4,7 @@
 # DESIGN.md Evaluation plan, "Fault isolation and restart (Mechanism E)",
 # and Test tooling, "Fault injector").
 #
-# One campaign = one TARGET (storage, hub, light or soil), one MODE and
+# One campaign = one TARGET (storage, hub, light, soil or notify), one MODE and
 # COUNT injections, on a log that starts empty:
 #   kill  kill -9 the target (a crash; the supervisor logs cause=external)
 #   stop  kill -STOP the target (a hang; the supervisor must log
@@ -14,7 +14,7 @@
 #   1. wait a random INJECT_GAP_MIN_S..INJECT_GAP_MAX_S (65-90 s): longer
 #      than GT_SUP_HEALTHY_RESET_MS (60 s), so every injection meets a
 #      failure count of 0 and gets the 1 s backoff the targets assume;
-#   2. note the PIDs of the supervisor and all four children;
+#   2. note the PIDs of the supervisor and all five children;
 #   3. inject, and note the wall-clock time in us (the clock every log
 #      line's first field uses, so the two can be subtracted);
 #   4. within WAIT_S, find (matched by pid): stop mode only, the
@@ -95,7 +95,7 @@
 #     is missing;
 #   - exactly one child_degraded failures=10, at the 10th failure (none if
 #     the window ends first: it needs about 152 s);
-#   - unrelated processes stay up: the supervisor's and the other three
+#   - unrelated processes stay up: the supervisor's and the other four
 #     children's PIDs don't change, and none of them logs child_exit,
 #     heartbeat_timeout or heartbeat_stalled before the stop;
 #   - light or soil TARGET: the data checks above for the other sensor
@@ -163,8 +163,8 @@
 # the work directory removed; KEEP=1 keeps it even when every check passes.
 # Linux only. Needs bash 4.4 or later and GNU date (date +%s%6N).
 #
-# Usage: tools/child_faults.sh kill|stop storage|hub|light|soil COUNT [--local BUILD_DIR]
-#        tools/child_faults.sh storm storage|hub|light|soil SECONDS [--local BUILD_DIR]
+# Usage: tools/child_faults.sh kill|stop storage|hub|light|soil|notify COUNT [--local BUILD_DIR]
+#        tools/child_faults.sh storm storage|hub|light|soil|notify SECONDS [--local BUILD_DIR]
 #        tools/child_faults.sh disconnect light|soil|hub COUNT [--hold SECONDS] [--local BUILD_DIR]
 #   e.g. tools/child_faults.sh kill hub 10
 #        tools/child_faults.sh stop storage 3 --local build
@@ -204,8 +204,8 @@ RING_SLOTS=64            # GT_IPC_RING_SLOTS (include/common/ipc.h): keep in ste
 RING_MARGIN_S=5          # holds this close to the ring's length aren't judged
 
 usage() {
-    echo "usage: $0 kill|stop storage|hub|light|soil COUNT [--local BUILD_DIR]" >&2
-    echo "       $0 storm storage|hub|light|soil SECONDS [--local BUILD_DIR]" >&2
+    echo "usage: $0 kill|stop storage|hub|light|soil|notify COUNT [--local BUILD_DIR]" >&2
+    echo "       $0 storm storage|hub|light|soil|notify SECONDS [--local BUILD_DIR]" >&2
     echo "       $0 disconnect light|soil|hub COUNT [--hold SECONDS] [--local BUILD_DIR]" >&2
     echo "  KEEP=1 keeps the work directory even when every check passes" >&2
     echo "  storm: STORM_FAIL=exit|missing, STORM_RESTART_MAX (25), BACKOFF_TOL_MS (1000)" >&2
@@ -223,7 +223,7 @@ HOLD_S=0                 # disconnect mode: --hold
 if [[ "$MODE" == "disconnect" ]]; then
     [[ "$TARGET" =~ ^(hub|light|soil)$ ]] || usage
 else
-    [[ "$TARGET" =~ ^(storage|hub|light|soil)$ ]] || usage
+    [[ "$TARGET" =~ ^(storage|hub|light|soil|notify)$ ]] || usage
 fi
 [[ "$COUNT" =~ ^[1-9][0-9]*$ ]] || usage
 [[ "$STORM_FAIL" =~ ^(exit|missing)$ ]] || usage
@@ -260,10 +260,13 @@ OWN_SUP="$LOCAL"
 [[ "$MODE" == "storm" || "$MODE" == "disconnect" ]] && OWN_SUP=1
 
 # The program name of each child (supervisor_options.c), for pgrep -x.
-declare -A PROGRAM=([storage]=storage_main [hub]=hub_main [light]=light_sensor [soil]=soil_sensor)
-CHILDREN=(storage hub light soil)
+# notify is plant_notify (supervisor_main -N): the service passes -N, and so
+# does every supervisor this script starts itself (NOTIFY_DIR below).
+declare -A PROGRAM=([storage]=storage_main [hub]=hub_main [light]=light_sensor [soil]=soil_sensor
+                    [notify]=plant_notify)
+CHILDREN=(storage hub light soil notify)
 
-for tool in supervisor_main storage_main hub_main light_sensor soil_sensor log_verify log_dump; do
+for tool in supervisor_main storage_main hub_main light_sensor soil_sensor plant_notify log_verify log_dump; do
     if [[ ! -x "$BUILD/$tool" ]]; then
         echo "$0: $BUILD/$tool not found; run: make supervisor log_verify log_dump" >&2
         exit 2
@@ -284,6 +287,7 @@ service_was_active=0     # storm mode, Pi: start the service again at the end
 JOURNAL=(journalctl)     # becomes (sudo journalctl) if the user can't read it
 if [[ "$OWN_SUP" -eq 1 ]]; then
     LOG_DIR="$WORK/log"
+    NOTIFY_DIR="$WORK/notify"   # plant_notify's state (-N); no SMS settings: it only logs
     RUN_DIR="$WORK/run"
     SUP_LOG="$WORK/supervisor.log"
 else
@@ -379,8 +383,8 @@ pid_snapshot() {
 start_system() {
     campaign_start_us="$(now_us)"
     if [[ "$LOCAL" -eq 1 ]]; then
-        mkdir -p "$LOG_DIR"
-        "$BUILD/supervisor_main" "$BUILD" "$LOG_DIR" "$RUN_DIR" 2>"$SUP_LOG" &
+        mkdir -p "$LOG_DIR" "$NOTIFY_DIR"
+        "$BUILD/supervisor_main" -N "$NOTIFY_DIR" "$BUILD" "$LOG_DIR" "$RUN_DIR" 2>"$SUP_LOG" &
         sup_pid=$!
     else
         if ! "${JOURNAL[@]}" -u "$SERVICE" --no-pager -o cat -n 1 2>/dev/null | grep -q .; then
@@ -407,7 +411,7 @@ start_system() {
     return 1
 }
 
-# Stop the system in order (soil, light, hub, storage) and wait for it.
+# Stop the system in order (notify, soil, light, hub, storage) and wait for it.
 stop_system() {
     if [[ "$OWN_SUP" -eq 1 ]]; then
         kill -TERM "$sup_pid" 2>/dev/null
@@ -757,7 +761,7 @@ make_storm_bin() {
 
 # Stop the service (Pi mode), start our own supervisor on $WORK/bin, wait
 # for the target's first start (the window starts there: storm_first_us)
-# and for the other three children's first heartbeats. A target that never
+# and for the other four children's first heartbeats. A target that never
 # beats still lets the next child start after the supervisor's 5 s.
 start_storm_system() {
     if [[ "$LOCAL" -eq 0 ]]; then
@@ -767,9 +771,9 @@ start_storm_system() {
         sudo systemctl stop "$SERVICE"
     fi
     make_storm_bin || return 1
-    mkdir -p "$LOG_DIR" "$RUN_DIR"
+    mkdir -p "$LOG_DIR" "$RUN_DIR" "$NOTIFY_DIR"
     campaign_start_us="$(now_us)"
-    "$BUILD/supervisor_main" "$STORM_BIN" "$LOG_DIR" "$RUN_DIR" 2>"$SUP_LOG" &
+    "$BUILD/supervisor_main" -N "$NOTIFY_DIR" "$STORM_BIN" "$LOG_DIR" "$RUN_DIR" 2>"$SUP_LOG" &
     sup_pid=$!
 
     local first_start
@@ -1042,7 +1046,7 @@ wait_shim_line() {
 }
 
 # Stop the service (Pi mode), then start our own supervisor on the real
-# binaries with the shim preloaded, and wait for all four children's first
+# binaries with the shim preloaded, and wait for all five children's first
 # heartbeats. The target's control file exists from the start ("0 0": ID 0
 # is never an injection), so the target's shim_start line says control=yes.
 start_disconnect_system() {
@@ -1054,11 +1058,12 @@ start_disconnect_system() {
     fi
     local build_abs program="${PROGRAM[$TARGET]}"
     build_abs="$(cd "$BUILD" && pwd)"
-    mkdir -p "$LOG_DIR" "$RUN_DIR" "$SOCK_FAULT_DIR"
+    mkdir -p "$LOG_DIR" "$RUN_DIR" "$SOCK_FAULT_DIR" "$NOTIFY_DIR"
     echo "0 0" >"$SOCK_FAULT_DIR/$program"
     campaign_start_us="$(now_us)"
     LD_PRELOAD="$build_abs/sock_fault_shim.so" GT_SOCK_FAULT_DIR="$SOCK_FAULT_DIR" \
-        GT_FAULT_LOG="$SHIM_LOG" "$BUILD/supervisor_main" "$BUILD" "$LOG_DIR" "$RUN_DIR" 2>"$SUP_LOG" &
+        GT_FAULT_LOG="$SHIM_LOG" "$BUILD/supervisor_main" -N "$NOTIFY_DIR" "$BUILD" "$LOG_DIR" \
+        "$RUN_DIR" 2>"$SUP_LOG" &
     sup_pid=$!
 
     local ready_count=0

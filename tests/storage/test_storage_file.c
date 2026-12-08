@@ -14,8 +14,9 @@
  * Each test makes its own directory with mkdtemp under /tmp (as the IPC
  * loopback tests do: Windows-mounted drives in WSL2 are unreliable) and
  * removes it after. Run under make test / asan / memcheck. Implements
- * SLB-01 through SLB-10 (SLB-10: gt_storage_open_cap, the small buffer
- * storage_main -c asks for).
+ * SLB-01 through SLB-11 (SLB-10: gt_storage_open_cap, the small buffer
+ * storage_main -c asks for; SLB-11: gt_file_ops_linux_readonly, the
+ * layer plant_notify reads the live log with).
  *
  * What these tests cannot prove: durability. fsync returning GT_OK only
  * shows the call works; the on-Pi power pulls (Mechanism D Step 13) are
@@ -407,6 +408,68 @@ static void test_slb10_open_cap_refuses(void)
     scratch_remove(&scratch);
 }
 
+/* ---- SLB-11: the read-only layer reads, and changes nothing ----
+ * A file made with the normal layer. Through gt_file_ops_linux_readonly
+ * (what plant_notify reads the live log with): open, size, read and list
+ * work; open with CREATE, rename and unlink are GT_ERR_INVAL; pwrite and
+ * ftruncate on the read-only handle are GT_ERR_IO. The file is unchanged
+ * and still there, and nothing new was made. A missing or NULL dir is
+ * refused as for the normal layer. */
+static void test_slb11_read_only_layer(void)
+{
+    scratch_dir scratch;
+    CHECK(scratch_init(&scratch));
+    const gt_file_ops *ops;
+    void *ctx;
+    open_ops(&scratch, &ops, &ctx);
+    const uint8_t bytes[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int handle = -1;
+    CHECK_EQ(ops->open(ctx, "a.bin", GT_FILE_CREATE, &handle), GT_OK);
+    CHECK_EQ(ops->pwrite(ctx, handle, 0, bytes, sizeof bytes), GT_OK);
+    ops->close(ctx, handle);
+    ops->destroy(ctx);
+
+    const gt_file_ops *read_ops = NULL;
+    void *read_ctx = NULL;
+    CHECK_EQ(gt_file_ops_linux_readonly(scratch.dir, &read_ops, &read_ctx), GT_OK);
+    if (read_ops == NULL) {
+        scratch_remove(&scratch);
+        return;
+    }
+    uint8_t back[8];
+    uint64_t size = 0;
+    CHECK_EQ(read_ops->open(read_ctx, "a.bin", 0, &handle), GT_OK);
+    CHECK_EQ(read_ops->size(read_ctx, handle, &size), GT_OK);
+    CHECK(size == sizeof bytes);
+    CHECK_EQ(read_ops->pread(read_ctx, handle, 0, back, sizeof back), GT_OK);
+    CHECK(memcmp(back, bytes, sizeof bytes) == 0);
+    CHECK_EQ(read_ops->pwrite(read_ctx, handle, 0, bytes, 4), GT_ERR_IO);
+    CHECK_EQ(read_ops->ftruncate(read_ctx, handle, 2), GT_ERR_IO);
+    read_ops->close(read_ctx, handle);
+
+    int new_handle = -1;
+    CHECK_EQ(read_ops->open(read_ctx, "new.bin", GT_FILE_CREATE, &new_handle), GT_ERR_INVAL);
+    CHECK_EQ(read_ops->open(read_ctx, "a.bin", GT_FILE_CREATE, &new_handle), GT_ERR_INVAL);
+    CHECK_EQ(read_ops->rename(read_ctx, "a.bin", "b.bin"), GT_ERR_INVAL);
+    CHECK_EQ(read_ops->unlink(read_ctx, "a.bin"), GT_ERR_INVAL);
+    char names[GT_FILE_LIST_MAX][GT_FILE_NAME_MAX];
+    size_t count = 0;
+    CHECK_EQ(read_ops->list(read_ctx, names, &count), GT_OK);
+    CHECK_EQ(count, 1);
+    CHECK(listed(names, count, "a.bin"));
+    read_ops->destroy(read_ctx);
+
+    char path[96];
+    struct stat file_info;
+    snprintf(path, sizeof path, "%s/a.bin", scratch.dir);
+    CHECK_EQ(stat(path, &file_info), 0);
+    CHECK(file_info.st_size == (off_t)sizeof bytes);
+    CHECK_EQ(gt_file_ops_linux_readonly("/tmp/gt-slb-does-not-exist", &read_ops, &read_ctx),
+             GT_ERR_IO);
+    CHECK_EQ(gt_file_ops_linux_readonly(NULL, &read_ops, &read_ctx), GT_ERR_INVAL);
+    scratch_remove(&scratch);
+}
+
 static const test_case_t tests[] = {
     {"SLB-01", "a missing or empty dir is refused", test_slb01_bad_dir_refused},
     {"SLB-02", "a file is created, written and read", test_slb02_create_write_read},
@@ -418,6 +481,7 @@ static const test_case_t tests[] = {
     {"SLB-08", "a torn tail on disk is recovered", test_slb08_torn_tail_recovered},
     {"SLB-09", "storage open refuses a missing dir", test_slb09_storage_missing_dir},
     {"SLB-10", "a real-dir open with a small cap refuses", test_slb10_open_cap_refuses},
+    {"SLB-11", "the read-only layer reads, changes nothing", test_slb11_read_only_layer},
 };
 
 int main(void)

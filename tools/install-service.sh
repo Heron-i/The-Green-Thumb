@@ -12,8 +12,17 @@
 # Checks, in order; the first failure stops it before installing:
 #   1. no @REPO@ or @USER@ placeholder is left;
 #   2. ExecStart's program exists (run `make supervisor` first);
+#   2b. build/plant_notify exists too (ExecStart's -N starts it);
 #   3. KillMode=mixed, so the supervisor stops its children in order (E10);
-#   4. the user is in group i2c (the sensors open /dev/i2c-1).
+#   4. the user is in group i2c (the sensors open /dev/i2c-1);
+#   5. the SMS settings file (/etc/green-thumb/sms.conf, see LoadCredential=
+#      in the unit): if it exists it must be owned by root with mode 600
+#      (only root reads it; systemd hands a copy to the service alone). If
+#      it is missing, the LoadCredential= line is left out of the installed
+#      unit (with it, systemd would refuse to start the whole service) and
+#      the notifier runs without sending: a warning says so. Its folder
+#      /etc/green-thumb should be root's, mode 755, so this check can see
+#      the file without sudo.
 # Then it copies the unit into /etc/systemd/system, runs daemon-reload, and
 # prints the settings systemd now uses. It never starts, stops, enables or
 # disables the service: those stay separate systemctl commands.
@@ -65,6 +74,10 @@ start_program="$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$generated_unit")"
 [ -n "$start_program" ] || fail "no ExecStart= line in $template"
 [ -x "$start_program" ] || fail "$start_program is missing: run 'make supervisor' first"
 
+# 2b. The notifier the supervisor starts with -N (make supervisor builds it).
+[ -x "$repo_dir/build/plant_notify" ] \
+    || fail "$repo_dir/build/plant_notify is missing: run 'make supervisor' first"
+
 # 3. The ordered stop (E10, 2026-12-03).
 grep -qx 'KillMode=mixed' "$generated_unit" \
     || fail "KillMode is not mixed in $template (git pull?)"
@@ -74,8 +87,22 @@ grep -qx 'KillMode=mixed' "$generated_unit" \
 id -nG "$service_user" | tr ' ' '\n' | grep -qx 'i2c' \
     || fail "user $service_user is not in group i2c"
 
+# 5. The SMS settings: the path after "sms:" on the LoadCredential= line.
+# stat -c '%U %a' prints the owner's name and the mode in octal (600).
+sms_conf="$(sed -n 's/^LoadCredential=sms:\(.*\)$/\1/p' "$generated_unit")"
+if [ -n "$sms_conf" ] && [ -e "$sms_conf" ]; then
+    sms_owner_mode="$(stat -c '%U %a' "$sms_conf")" || fail "can't stat $sms_conf"
+    [ "$sms_owner_mode" = "root 600" ] \
+        || fail "$sms_conf is '$sms_owner_mode', want 'root 600' (sudo chown root:root, sudo chmod 600)"
+elif [ -n "$sms_conf" ]; then
+    echo "install-service: WARNING: $sms_conf not found (or /etc/green-thumb not readable):" >&2
+    echo "install-service:   installing without LoadCredential=; plant_notify will log texts" >&2
+    echo "install-service:   (notify_config_missing) but send none until it exists" >&2
+    sed -i '/^LoadCredential=sms:/d' "$generated_unit" || fail "sed failed on $generated_unit"
+fi
+
 echo "install-service: unit checked:"
-grep -E '^(ExecStart|User|KillMode)=' "$generated_unit"
+grep -E '^(ExecStart|User|KillMode|StateDirectory|LoadCredential)=' "$generated_unit"
 
 if [ "$check_only" -eq 1 ]; then
     echo "install-service: --check: nothing installed"

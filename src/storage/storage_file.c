@@ -30,9 +30,12 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The ctx: the log directory, open for as long as storage is. */
+/* The ctx: the log directory, open for as long as storage is. read_only is
+ * set for gt_file_ops_linux_readonly: then files open O_RDONLY and nothing
+ * can be created, renamed or deleted. */
 typedef struct {
     int dir_fd;
+    int read_only;
 } linux_dir;
 
 /* 1 if `name` is "." or "..": the directory itself or its parent. */
@@ -55,10 +58,11 @@ static int name_ok(const char *name)
 static gt_status file_open(void *ctx, const char *name, unsigned flags, int *handle_out)
 {
     linux_dir *dir = ctx;
-    if (!name_ok(name) || handle_out == NULL) {
+    if (!name_ok(name) || handle_out == NULL || (dir->read_only && (flags & GT_FILE_CREATE))) {
         return GT_ERR_INVAL;
     }
-    int open_flags = O_RDWR | O_CLOEXEC | ((flags & GT_FILE_CREATE) ? O_CREAT : 0);
+    int open_flags = (dir->read_only ? O_RDONLY : O_RDWR) | O_CLOEXEC
+                     | ((flags & GT_FILE_CREATE) ? O_CREAT : 0);
     int fd;
     /* Repeat only while a signal interrupted the call. */
     do {
@@ -80,7 +84,7 @@ static gt_status file_fsync_dir(void *ctx)
 static gt_status file_rename(void *ctx, const char *old_name, const char *new_name)
 {
     linux_dir *dir = ctx;
-    if (!name_ok(old_name) || !name_ok(new_name)) {
+    if (dir->read_only || !name_ok(old_name) || !name_ok(new_name)) {
         return GT_ERR_INVAL;
     }
     return renameat(dir->dir_fd, old_name, dir->dir_fd, new_name) == 0 ? GT_OK : GT_ERR_IO;
@@ -89,7 +93,7 @@ static gt_status file_rename(void *ctx, const char *old_name, const char *new_na
 static gt_status file_unlink(void *ctx, const char *name)
 {
     linux_dir *dir = ctx;
-    if (!name_ok(name)) {
+    if (dir->read_only || !name_ok(name)) {
         return GT_ERR_INVAL;
     }
     return unlinkat(dir->dir_fd, name, 0) == 0 ? GT_OK : GT_ERR_IO;
@@ -160,7 +164,9 @@ static void file_destroy(void *ctx)
     free(dir);
 }
 
-gt_status gt_file_ops_linux(const char *dir, const gt_file_ops **ops_out, void **ctx_out)
+/* Both public opens: open `dir` once and make the ctx. */
+static gt_status open_dir(const char *dir, int read_only, const gt_file_ops **ops_out,
+                          void **ctx_out)
 {
     static const gt_file_ops ops = {
         .open      = file_open,
@@ -189,7 +195,19 @@ gt_status gt_file_ops_linux(const char *dir, const gt_file_ops **ops_out, void *
         return GT_ERR_NOMEM;
     }
     ctx->dir_fd = dir_fd;
+    ctx->read_only = read_only;
     *ops_out = &ops;
     *ctx_out = ctx;
     return GT_OK;
+}
+
+gt_status gt_file_ops_linux(const char *dir, const gt_file_ops **ops_out, void **ctx_out)
+{
+    return open_dir(dir, 0, ops_out, ctx_out);
+}
+
+gt_status gt_file_ops_linux_readonly(const char *dir, const gt_file_ops **ops_out,
+                                     void **ctx_out)
+{
+    return open_dir(dir, 1, ops_out, ctx_out);
 }

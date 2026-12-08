@@ -5,7 +5,7 @@
 #
 # Each line holds the time, NTP sync status, the service's state, the SoC
 # temperature and throttle flags, free disk space and the size of the log,
-# then, for each of the five processes, its PID, CPU ticks (cumulative
+# then, for each of the six processes, its PID, CPU ticks (cumulative
 # since it started) and memory (VmRSS, VmHWM), so soak_report.sh can check
 # the CPU, memory, thermal, storage and rollover targets afterwards. A
 # restarted process shows up as a new PID, with its ticks starting over. Values are raw: this script computes no
@@ -78,13 +78,16 @@ shopt -s nullglob
 
 header="utc,epoch_s,uptime_s,clk_tck,ntp_sync,service,temp_c,throttled,disk_avail_kb,log_bytes,segments,newest_segment"
 
-# The five processes, as two lists in the same order: the short label used
+# The six processes, as two lists in the same order: the short label used
 # in the column names, and the program name pgrep matches. The program
-# names are the supervisor's own and the four it starts
-# (src/supervisor/supervisor_options.c). supervisor_main is 15 characters,
-# the most the kernel keeps for a process name, so -x still matches it.
-process_labels=(sup storage hub light soil)
-process_names=(supervisor_main storage_main hub_main light_sensor soil_sensor)
+# names are the supervisor's own and the five it starts
+# (src/supervisor/supervisor_options.c; plant_notify only with -N, else its
+# columns stay empty). The notify columns come last, so the earlier ones
+# keep their places; a CSV started before they existed needs a new file.
+# supervisor_main is 15 characters, the most the kernel keeps for a process
+# name, so -x still matches it.
+process_labels=(sup storage hub light soil notify)
+process_names=(supervisor_main storage_main hub_main light_sensor soil_sensor plant_notify)
 # Five columns per process: e.g. hub_pid,hub_utime,hub_stime,hub_rss_kb,hub_hwm_kb.
 for process_label in "${process_labels[@]}"; do
     header="$header,${process_label}_pid,${process_label}_utime,${process_label}_stime,${process_label}_rss_kb,${process_label}_hwm_kb"
