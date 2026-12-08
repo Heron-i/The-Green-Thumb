@@ -13,6 +13,8 @@
 #   1. no @REPO@ or @USER@ placeholder is left;
 #   2. ExecStart's program exists (run `make supervisor` first);
 #   2b. build/plant_notify exists too (ExecStart's -N starts it);
+#   2c. build/web_server and its page (build/web/index.html) exist too
+#       (ExecStart's -W starts the dashboard);
 #   3. KillMode=mixed, so the supervisor stops its children in order (E10);
 #   4. the user is in group i2c (the sensors open /dev/i2c-1);
 #   5. the SMS settings file (/etc/green-thumb/sms.conf, see LoadCredential=
@@ -26,6 +28,9 @@
 # Then it copies the unit into /etc/systemd/system, runs daemon-reload, and
 # prints the settings systemd now uses. It never starts, stops, enables or
 # disables the service: those stay separate systemctl commands.
+# Last it prints the dashboard's address, built from this Pi's own hostname
+# and the -W port, so it is right on any Pi (and a QR code of it, if the
+# qrencode program is installed).
 #
 # Linux only (the Pi; WSL for --check).
 #
@@ -78,6 +83,26 @@ start_program="$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$generated_unit")"
 [ -x "$repo_dir/build/plant_notify" ] \
     || fail "$repo_dir/build/plant_notify is missing: run 'make supervisor' first"
 
+# 2c. The dashboard the supervisor starts with -W, and its page files.
+[ -x "$repo_dir/build/web_server" ] \
+    || fail "$repo_dir/build/web_server is missing: run 'make supervisor' first"
+[ -r "$repo_dir/build/web/index.html" ] \
+    || fail "$repo_dir/build/web/index.html is missing: run 'make supervisor' first"
+
+# Print the dashboard's address: this Pi's hostname + ".local" (mDNS, which
+# Raspberry Pi OS answers through avahi) and the port after -W in ExecStart.
+print_dashboard_address() {
+    local web_port
+    web_port="$(sed -n 's/^ExecStart=.* -W \([0-9]*\) .*/\1/p' "$generated_unit")"
+    [ -n "$web_port" ] || return 0
+    local address="http://$(hostname).local:$web_port"
+    echo "install-service: dashboard (phone or computer on the same Wi-Fi): $address"
+    echo "install-service:   if .local doesn't open, use the Pi's IP instead: hostname -I"
+    if command -v qrencode >/dev/null 2>&1; then
+        qrencode -t ansiutf8 "$address"
+    fi
+}
+
 # 3. The ordered stop (E10, 2026-12-03).
 grep -qx 'KillMode=mixed' "$generated_unit" \
     || fail "KillMode is not mixed in $template (git pull?)"
@@ -106,6 +131,7 @@ grep -E '^(ExecStart|User|KillMode|StateDirectory|LoadCredential)=' "$generated_
 
 if [ "$check_only" -eq 1 ]; then
     echo "install-service: --check: nothing installed"
+    print_dashboard_address
     exit 0
 fi
 
@@ -119,3 +145,4 @@ sudo systemctl daemon-reload \
 echo "install-service: installed $installed_unit; systemd now uses:"
 systemctl show green-thumb -p User -p KillMode
 echo "install-service: not started; to start: sudo systemctl start green-thumb"
+print_dashboard_address

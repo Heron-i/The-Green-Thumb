@@ -7,7 +7,8 @@
  * processes, just strings.
  *
  * Usage being parsed:
- *   [-i /dev/i2c-1] [-x light|soil]... [-N NOTIFY_STATE_DIR] BIN_DIR LOG_DIR RUN_DIR */
+ *   [-i /dev/i2c-1] [-x light|soil]... [-N NOTIFY_STATE_DIR] [-W PORT]
+ *   BIN_DIR LOG_DIR RUN_DIR */
 
 /* Room for one built path ("/run/plantpi/storage.sock" ...), including its
  * ending '\0'. Socket paths must also fit in 108 bytes; bind() and the
@@ -26,6 +27,8 @@ typedef struct {
     const char *notify_state_dir; /* -N: plant_notify's own state directory
                                      (e.g. /var/lib/plantpi-notify); NULL =
                                      don't start the notifier */
+    const char *web_port;     /* -W: the web dashboard's TCP port as typed
+                                 (1..65535, checked); NULL = don't start it */
 } gt_sup_options;
 
 /* Every path and program name the children need, built once from the
@@ -41,13 +44,16 @@ typedef struct {
     char light_program[GT_SUP_PATH_MAX];     /* <bin>/light_sensor */
     char soil_program[GT_SUP_PATH_MAX];      /* <bin>/soil_sensor */
     char notify_program[GT_SUP_PATH_MAX];    /* <bin>/plant_notify */
+    char web_program[GT_SUP_PATH_MAX];       /* <bin>/web_server */
+    char web_dir[GT_SUP_PATH_MAX];           /* <bin>/web: the page's files */
 } gt_sup_paths;
 
 /* Read the command line into *options. Resets getopt's position (optind)
  * first, so it can be called more than once (the tests do). getopt may
  * reorder argv. Returns 1 if the options make sense, 0 if not (unknown
- * option, -x with anything but light or soil, or not exactly three
- * directories; -N's directory is not one of the three). */
+ * option, -x with anything but light or soil, -W with anything but a port
+ * 1..65535, or not exactly three directories; -N's directory is not one
+ * of the three). */
 int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options);
 
 /* Fill every path in *paths from options' three directories. Returns 1 if

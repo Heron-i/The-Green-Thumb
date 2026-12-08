@@ -11,6 +11,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "parse_num.h"
+
+#define PORT_MAX 65535ul
+
 /* optind is getopt's global "next argv index"; 1 restarts it at argv[1].
  * optarg is getopt's global pointer to the current option's value. */
 int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
@@ -20,12 +24,15 @@ int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
     optind = 1;
 
     int option;
+    unsigned long port = 0;
     /* Invariant: every option before optind has been applied. */
-    while ((option = getopt(argc, argv, "i:x:N:")) != -1) {
+    while ((option = getopt(argc, argv, "i:x:N:W:")) != -1) {
         if (option == 'i') {
             options->i2c_dev = optarg;
         } else if (option == 'N') {
             options->notify_state_dir = optarg;
+        } else if (option == 'W' && gt_parse_ulong(optarg, 1, PORT_MAX, &port)) {
+            options->web_port = optarg;   /* kept as text: it goes into the child's argv */
         } else if (option == 'x' && strcmp(optarg, "light") == 0) {
             options->skip_light = 1;
         } else if (option == 'x' && strcmp(optarg, "soil") == 0) {
@@ -77,6 +84,8 @@ int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths)
         { paths->light_program,   options->bin_dir, "light_sensor" },
         { paths->soil_program,    options->bin_dir, "soil_sensor" },
         { paths->notify_program,  options->bin_dir, "plant_notify" },
+        { paths->web_program,     options->bin_dir, "web_server" },
+        { paths->web_dir,         options->bin_dir, "web" },
     };
     size_t join_count = sizeof joins / sizeof joins[0];
     /* Invariant: joins[0..join_index-1] were all built and fit. */

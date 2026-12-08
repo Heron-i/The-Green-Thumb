@@ -22,3 +22,17 @@ To turn it on, on the Pi, from `~/The-Green-Thumb`:
 
 The full steps, what each text says and how the notifier behaves when the network or a sensor fails are in `notes/Sensor-Pipeline.md`, section *SMS notifications and watering detection*.
 
+## Web dashboard
+The Pi also serves a page that shows the plant's soil moisture, light, overall status, current notifications and their history. It refreshes itself every 15 s. It needs no internet, no cloud service and no SMS settings: any phone or computer on the same Wi-Fi can open it.
+
+**Address:** `http://<hostname>.local:8080`, where `<hostname>` is the Pi's name (run `hostname` on the Pi to see it). For a Pi named `plantpi` that is `http://plantpi.local:8080`. If `.local` names don't work on your network or phone, use the Pi's IP address instead: `hostname -I` prints it, e.g. `http://192.168.1.42:8080`.
+
+To set it up or update it, on the Pi, from `~/The-Green-Thumb`:
+1. `git pull`, then `make supervisor` (builds `web_server` and copies the page into `build/web/`)
+2. `tools/install-service.sh` (the unit now starts the dashboard with `-W 8080`; the script prints this Pi's dashboard address at the end)
+3. `sudo systemctl restart green-thumb`
+
+It starts with the rest of Green Thumb at boot (`sudo systemctl enable green-thumb`), as the last child of the supervisor, which restarts it if it crashes or hangs. It only reads the stored log, so a problem with the page never affects the sensors, storage or texts. Its log lines are in the journal under component `web`: `sudo journalctl -u green-thumb --no-pager -n 40`.
+
+Readings reach the page about a minute after they are taken, because storage writes to the SD card once a minute. Why it doesn't open by itself when you join the Wi-Fi (a "captive portal") is explained in `notes/Web-Dashboard.md`.
+

@@ -64,6 +64,7 @@ static void test_slg02_start_fields(void)
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_LIGHT), "light") == 0);
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_SOIL), "soil") == 0);
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_NOTIFY), "notify") == 0);
+    CHECK(strcmp(gt_sup_child_name(GT_CHILD_WEB), "web") == 0);
     CHECK(strcmp(gt_sup_child_name(0), "unknown") == 0);
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_COUNT + 1), "unknown") == 0);
 }

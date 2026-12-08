@@ -34,10 +34,15 @@ TEST_SRC := $(wildcard tests/test_*.c tests/*/test_*.c)
 TEST_BINS := $(addprefix $(BUILD)/,$(basename $(notdir $(TEST_SRC))))
 vpath test_%.c $(sort $(dir $(TEST_SRC)))
 
+# The dashboard's page files (web/), as copied into $(BUILD)/web/. Set up
+# here, before any rule names it: make expands a rule's prerequisites as it
+# reads the rule.
+WEB_ASSETS := $(patsubst web/%,$(BUILD)/web/%,$(wildcard web/*))
+
 VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
-all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/log_dump $(BUILD)/supervisor_main $(BUILD)/plant_analyze $(BUILD)/plant_notify
+all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/log_dump $(BUILD)/supervisor_main $(BUILD)/plant_analyze $(BUILD)/plant_notify $(BUILD)/web_server
 
 # Compile one library file. -MMD writes a .d file next to the .o listing the
 # headers it includes, so a header edit recompiles only the files that use
@@ -117,7 +122,8 @@ $(BUILD)/supervisor_main: src/supervisor/supervisor_main.c $(LIB_OBJ) $(HEADERS)
 	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
-            $(BUILD)/light_sensor $(BUILD)/soil_sensor $(BUILD)/plant_notify
+            $(BUILD)/light_sensor $(BUILD)/soil_sensor $(BUILD)/plant_notify \
+            $(BUILD)/web_server $(WEB_ASSETS)
 
 # Load generator standing in for the hub on storage.sock (see
 # src/storage/storage_feed_main.c). Not run by `make test`: it needs
@@ -163,6 +169,22 @@ $(BUILD)/plant_notify: src/notify/plant_notify_main.c $(LIB_OBJ) $(HEADERS)
 
 plant_notify: $(BUILD)/plant_notify
 
+# The web dashboard (see src/web/web_main.c): tails the log read only and
+# serves the page on the home network (supervisor_main -W PORT). Not run by
+# `make test`: it serves until SIGTERM. Its page files (web/) are copied to
+# $(BUILD)/web/, where the supervisor tells it to look; web_server reads
+# them on each request, so an edited page needs only `make web_assets`.
+$(BUILD)/web_server: src/web/web_main.c $(LIB_OBJ) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
+
+$(BUILD)/web/%: web/%
+	@mkdir -p $(@D)
+	cp $< $@
+
+web_server: $(BUILD)/web_server
+web_assets: $(WEB_ASSETS)
+
 # LD_PRELOAD fault shim for storage_main (see
 # tools/fault_shim/storage_fault_shim.c): fails pwrite / fsync on segment
 # files on purpose (SoakTargets.md C1). Linux only; not run by `make test`.
@@ -205,4 +227,4 @@ clean:
 	rm -rf build
 
 .PHONY: all test asan ubsan memcheck clean light_probe soil_probe soil_sensor hub_listen hub_main storage_main storage_feed log_verify
-.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify log_dump supervisor fault_shim plant_analyze plant_notify
+.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify log_dump supervisor fault_shim plant_analyze plant_notify web_server web_assets
