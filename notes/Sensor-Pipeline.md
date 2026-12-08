@@ -842,6 +842,23 @@ Since 2026-10-28 every piece on the path light sensor → hub → storage is bui
   - **`mv` onto a folder name that already exists** put a run's log inside the earlier one, twice. The logs were moved back out, and SoakTargets C6 now warns about it.
 
   Next: C6 S3, then start the 48 h soak and watch its first 2–4 h; O6's dry reading after the soak.
+- **2026-12-07 (Lucas):** The C4 fault-isolation campaign ran on the Pi under the service, at `eeb7161`, with no code changes. The full write-up is in *Mechanism E → C4 fault-isolation evaluation*.
+  - **Runs:** 4 × 50 `kill -9`, 4 × 20 `SIGSTOP`, storms for all four children, and the five disconnect runs.
+  - **Result:** 16/17 runs with 0 failed checks.
+    - 280/280 injections were detected and restarted, and only the target's PID changed.
+    - Restart p99: 1101–1612 ms. Hang detection: max 5064 ms.
+    - Every storm gave 10 restarts with every gap within policy.
+    - All 17 `log_verify` runs gave PASS with `lost=0` and `corrupt_files=0`.
+    - The 50 hub kills lost no readings.
+  - **Failed:** in `disconnect light 3 --hold 90`, one reconnect took 2001 ms against the ≤ 2000 ms target. Light retries only on its 1 s tick with a 2 s backoff cap, so after a long hold the retry can land a full 2 s after the hold ends. Still open.
+  - **Tests:** none run (no code changed).
+
+  Surprises:
+  - **Every storage fault left a `recovery_gap`:** 70 of 70 (averaging 18.7 readings per kill and 19.2 per hang), where C6 S2e's single kill left none.
+  - **A hub hang loses readings, unlike a hub kill:** about 4.5 light readings per hang, stored as a GAP through `hub.state`, against 0 for a kill.
+  - **The script keeps no CSV for a failed run,** only its `/tmp` work directory. That is why the 90 s light run looked like it had no CSV.
+
+  Next: decide on the light reconnect result; explain the soil GAP of 1 in `kill soil 50`; then the rows `child_faults.sh` doesn't run (60 s storage freeze, cold start, fuzz) and C6 S3.
 
 # Mechanism D: storage
 
@@ -1054,6 +1071,7 @@ DESIGN.md already fixes the numbers, and this section keeps them: 1 Hz heartbeat
 | E8 | `src/supervisor/supervisor_main.c` + `make supervisor`; event → log line wording in `src/supervisor/supervisor_log.c`. WSL end-to-end run (kill -9 hub, kill -STOP storage, SIGTERM shutdown) passed 2026-12-02 | `test_sup_log.c` (SLG) |
 | E9 | `tools/green-thumb.service` (`Type=notify`, `Restart=always`, `WatchdogSec=10`, `TimeoutStopSec=30`, `OOMScoreAdjust=-500`); READY / WATCHDOG / STOPPING to systemd from `supervisor_main` via `src/supervisor/sd_notify.c` (no libsystemd). WSL check with a stand-in NOTIFY_SOCKET passed 2026-12-02 | `test_sd_notify.c` (SNF) |
 | E10 | On the Pi: a supervised run of all four children, one `kill -9` and one `SIGSTOP`; then C4. ✅ 2026-12-03: start order storage → hub → light → soil; hub `kill -9` → `cause=external`, restart 1.0 s later, seq resumed at 213; storage `SIGSTOP` → `heartbeat_timeout` → restart, `recovery_gap` covering 311–328 (18 readings uncommitted at the kill); `log_verify --sent 0..779` PASS, `lost=0`, over 2 segments. Found and fixed: `KillMode=mixed` (the default `control-group` SIGTERMed every child at once, skipping the ordered stop); `soil_stop` now logs `counter=` (SLN) | — |
+| C4 | On the Pi under the service, the full fault-isolation campaign (SoakTargets.md C4): 4 × 50 `kill -9`, 4 × 20 `SIGSTOP`, 4 restart storms, 5 disconnect runs, at `eeb7161` | ◐ 2026-12-07: 16/17 runs with 0 failed checks. 280/280 detected, restarted and contained; restart p99 ≤ 1612 ms; hang detection ≤ 5064 ms; peer reconnect ≤ 992 ms; 17/17 `log_verify` PASS `lost=0`. ❌ light reconnect 2001 ms after a 90 s hold (target ≤ 2000). See *C4 fault-isolation evaluation* |
 | C6 | On the Pi under the service, SoakTargets.md C6 runs (2026-12-05): undisturbed runs and one hang and one kill | ✅ Every start in order storage → hub → light → soil, `child_ready` at 2–4 ms (storage, light), about 100 ms (hub) and about 515 ms (soil: its 500 ms seesaw reset). Undisturbed runs (S1, S2a–c): 0 restarts, every exit `cause=shutdown`. **S2d** hub `SIGSTOP`: `heartbeat_timeout child=hub progress=373` → `signal=9 cause=supervisor` → new hub 1.0 s later, ready in 104 ms. **S2e** storage `kill -9`: `cause=external` → new storage 1.0 s later, ready in 3 ms. Ordered stop every time (soil, light, hub, storage). ☐ S3 (one `kill -9` per child, then a service restart) |
 
 ### Install on the Pi (step E9)
@@ -1106,3 +1124,132 @@ SoakTargets.md path 3: messages a sensor already handed to the kernel die with a
 - Stop: `pkill -f soak_monitor.sh`
 - `--once` writes one line and exits; `-i 10` is for short checks. It doesn't restart after a reboot (a reboot mid-soak is already a failure).
 - Checked in WSL 2026-12-04 (M1, M2): 37 columns on every line; against a running `supervisor_main`, the five PIDs match `child_start`, and a hub `kill -9` shows as a new `hub_pid` with the other four unchanged. **✅ On the Pi (2026-12-05, SoakTargets L5):** `-i 10` for about 25 min under the service: `temp_c` 41–43, `throttled=0x0`, `service=active`, `ntp_sync=yes`; 80 lines in 13.5 min with none missing across an SSH close and reconnect. It first failed with `Permission denied`, because git had no executable bit for the script (fixed in PR #162).
+
+### C4 fault-isolation evaluation (2026-12-07, Lucas)
+This is the full campaign from SoakTargets.md C4 and DESIGN.md's *Fault isolation and restart (Mechanism E)* evaluation rows. It comprised 17 runs on one commit:
+- 200 crashes (`kill -9`);
+- 80 hangs (`SIGSTOP`);
+- 4 restart storms;
+- 21 socket cuts.
+
+**Result:** 16/17 runs had 0 failed checks. One check failed: in `disconnect light 3 --hold 90`, reconnect took 2001 ms against the ≤ 2000 ms target (see *Failed check* below). Every run's `log_verify` gave PASS with `corrupt_files=0` and `lost=0`.
+
+**Setup:**
+- **Commit:** `eeb7161` (merge of PR #189, auto-socket), recorded in `commit.txt`.
+- **Pi:** `greenthumb`, Linux 6.18.65+rpt-rpi-v8 aarch64 (Debian, `pi.txt`).
+- **Build and install:** `make supervisor log_verify log_dump fault_shim`, then `tools/install-service.sh`.
+- **Script settings:** all defaults (injections 65–90 s apart, `STORM_FAIL=exit`, `BACKOFF_TOL_MS=1000`).
+- **Run times:** all runs were on 2026-12-07, about 13:15–21:40 local time, one after another.
+- **Log start:** kill and stop runs ran against the `green-thumb` service, each on an empty `/var/lib/plantpi` (the script moved the previous log aside). Storm and disconnect runs used their own supervisor on scratch directories.
+- **Raw output:** each run's stdout (`*.txt`) plus the CSV of every passing run. They are in `~/c4-evaluation/{kill,stop,storm,disconnect}/` on the Pi and in a copy in `../c4-evaluation/`, next to the repo.
+- **Older files in that folder, not part of this evaluation:**
+  - `storm/*-20261207-0100*` and `*-0110*` CSVs: the morning storm runs.
+  - `disconnect/*-5.txt`, `*-3.txt`, `*-3-hold*.txt` and the `12xxxx` CSVs: the earlier disconnect runs. Their outputs begin with "Unit green-thumb.service not loaded".
+  - `disconnect/…-hub-20261207-115220.csv`: the WSL `--local` run, byte-identical to the copy in the repo root.
+
+**Reproduce** (from `~/The-Green-Thumb` on the Pi, at `eeb7161`, one run at a time):
+```
+tools/child_faults.sh kill  light|soil|hub|storage 50
+tools/child_faults.sh stop  light|soil|hub|storage 20
+tools/child_faults.sh storm soil|hub|light|storage 600
+tools/child_faults.sh disconnect light 5
+tools/child_faults.sh disconnect soil 3
+tools/child_faults.sh disconnect hub 5
+tools/child_faults.sh disconnect hub 3 --hold 30
+tools/child_faults.sh disconnect light 3 --hold 90
+```
+
+#### Crash and hang: latency and containment
+All 280 injections were detected and restarted. In every one, only the target's PID changed (`contained=1`), and no other child logged `child_exit`. Latency columns are p50 / p99 / max in ms.
+
+| Run | n | Detected | Detection | Restart (to `child_ready`) | fork → ready | Peer reconnect |
+|---|---|---|---|---|---|---|
+| kill light | 50 | 50/50 | exit 0 / 1 / 1 | 1013 / 1101 / 1101 | 2 / 3 / 3 | (`sensor_restart` counted) |
+| kill soil | 50 | 50/50 | exit 0 / 1 / 1 | 1553 / 1612 / 1612 | 513 / 517 / 517 | (`sensor_restart` counted) |
+| kill hub | 50 | 50/50 | exit 0 / 1 / 1 | 1103 / 1104 / 1104 | 102 / 102 / 102 | light 699 / 829 / 829 |
+| kill storage | 50 | 50/50 | exit 0 / 1 / 1 | 1043 / 1097 / 1097 | 2 / 3 / 3 | hub 699 / 867 / 867 |
+| stop light | 20 | 20/20 | timeout 4639 / 4805 / 4805 | 1004 / 1005 / 1005 after timeout | 3 / 4 / 4 | — |
+| stop soil | 20 | 20/20 | timeout 4572 / 4725 / 4725 | 1517 / 1614 / 1614 after timeout | 516 / 519 / 519 | — |
+| stop hub | 20 | 20/20 | timeout 4463 / 5030 / 5030 | 1104 / 1105 / 1105 after timeout | 103 / 104 / 104 | light 566 / 992 / 992 |
+| stop storage | 20 | 20/20 | timeout 4108 / 5064 / 5064 | 1003 / 1103 / 1103 after timeout | 3 / 4 / 4 | hub 601 / 701 / 701 |
+
+- **Restart time breakdown:** the 1 s backoff, plus the child's start-up. Soil's 500 ms seesaw reset is why it is the slowest.
+- **Hang detection range:** 4.0–5.1 s, not a fixed 5 s. The supervisor's 5 s clock runs from the last beat before the `SIGSTOP`, which came up to 1 s before it, and the loop polls every 100 ms.
+- **Peer reconnect** is timed from the new `child_start`, so it is an upper bound.
+
+#### Data integrity
+Every run's `log_verify --sent 0..last_seq` gave PASS with `corrupt_files=0`, `lost=0` and `dropped=0`. For each sensor that wasn't the target, its `*_stop counter=` equals its DATA + GAP readings.
+
+| Run | Records (seqs) | GAPs / readings | Counter check |
+|---|---|---|---|
+| kill light | 4014 | 0 | soil 67 = 67 |
+| kill soil | 4358 | 1 / 1 (soil, see *Open items*) | light 4256 = 4256 |
+| kill hub | 4221 | 0 | light 4151 = 4151, soil 70 = 70 |
+| kill storage | 4127 | 50 / 937 (`all`, one `recovery_gap` per kill) | light 4059 + soil 68 = 3136 + 54 + 937 |
+| stop light | 1673 | 0 | soil 30 = 30 |
+| stop soil | 1809 | 0 | light 1767 = 1767 |
+| stop hub | 1695 | 20 / 90 (light, one per hang) | light 1736 = 1736, soil 29 = 29 |
+| stop storage | 1716 | 20 / 383 (`all`, one `recovery_gap` per hang) | light 1687 + soil 29 = 1309 + 24 + 383 |
+
+- **Hub kills (DESIGN.md *Readings survive a hub restart*):** 0 GAPs and 0 lost readings across 50 kills.
+- **Hub hangs:** each hang cost about 4.5 light readings (90 over 20 hangs), stored as GAPs through `hub.state`. These are the readings already in the frozen hub's socket when it was killed. This is the same mechanism as C6 S2d, and the loss is never silent.
+- **Storage kills and hangs:** each kill and each hang left exactly one `recovery_gap`, averaging 18.7 readings per kill and 19.2 per hang (DESIGN.md: at most the unsynced batch, 64 records or 60 s). C6 S2e saw no `recovery_gap` after its single kill. Over 70 faults here, every one left one.
+- **Sampling:** the cadence lines show the targets' expected disruptions: light `off_period` 50 (kill) and 20 (stop), and soil's restart readings. The sensor that wasn't the target stayed on period: `off_period=0`, light intervals 998.7–1001.3 ms, soil 59999.3–60000.8 ms.
+
+#### Restart storm (600 s each, the target exits 1 on every start)
+| Target | Starts / restarts | Gaps within policy | Worst gap overshoot | `child_degraded` | Others |
+|---|---|---|---|---|---|
+| soil | 11 / 10 | 11/11 | +97 ms | once, t = 151 s | unchanged; light 601 = 601, intervals 999.0–1001.0 ms |
+| hub | 11 / 10 | 11/11 | +102 ms | once, t = 151 s | unchanged (data check skipped by design) |
+| light | 11 / 10 | 11/11 | +65 ms | once, t = 151 s | unchanged; soil 10 = 10, intervals 59999.99–60000.08 ms |
+| storage | 11 / 10 | 11/11 | +99 ms | once, t = 151 s | unchanged (data check skipped by design) |
+
+The gaps followed 1, 2, 4, 8, 16, then 30 s four times, then 300 s, every `restart_in_ms` exactly as the policy gives. That is 10 restarts in 10 min against DESIGN.md's ≤ 25.
+
+#### Socket disconnect
+| Run | Cuts | Detected (client / peer) | Reconnect after hold, ms (max) | Data |
+|---|---|---|---|---|
+| light 5 | 5 | 0 / 0 ms | 1000 | 456 records, 0 GAP |
+| soil 3 | 3 | 0 / 0 ms | 105 (cut 35–49 s after trigger, at soil's next send) | 439 records, 0 GAP |
+| hub 5 | 5 | 0 / 0 ms | 200 | 470 records, 0 GAP, `seq_resume` each time |
+| hub 3 --hold 30 | 3 | 0 / 0 ms | 1499 | 407 records, hub `refused=0`, 0 GAP |
+| light 3 --hold 90 | 3 | 0 / 0 ms | **2001** (2001, 1, 2) ❌ | 507 records; light `refused=80` = 80 GAP readings in 3 GAPs; ring overflowed once per cut |
+
+In every run, no PID changed and there were no restarts or heartbeat faults.
+
+#### Against DESIGN.md
+| DESIGN.md row | Target | Measured | |
+|---|---|---|---|
+| Containment | only the target's PID changes | 280/280 injections; 4 storms and 21 cuts left every other PID unchanged | ✅ |
+| Crash detection and restart | 100% detected; p99 < 2 s kill → first heartbeat | 200/200; worst p99 1612 ms (soil) | ✅ |
+| Hang detection | 100%; ≤ 6 s; healthy < 2 s after detection | 80/80; max 5064 ms; max 1614 ms | ✅ |
+| Peer reconnect after a hub or storage kill | 100%, ≤ 2 s | 100/100 kills and 40/40 hangs reconnected; max 992 ms | ✅ |
+| Readings survive a hub restart | 0 lost light or soil readings | 50 hub kills: 0 GAP, counters = stored | ✅ |
+| Log integrity, and storage kills during logging | 0 corrupt records | 17/17 `log_verify` PASS, `corrupt_files=0` | ✅ |
+| No restart storm | 1 → 2 → 4 … 30 s; ≤ 25 restarts in 10 min; peers healthy | 10 restarts each, every gap within policy | ✅ |
+| Visible failures | 100% produce a process-specific event | every injection matched by PID: `child_exit` (kill), `heartbeat_timeout` (stop), `ipc_disconnect` / `storage_unreachable` plus the peer's end (cut) | ✅ |
+| Reconnect after a socket cut (client backoff cap) | ≤ 2000 ms | max 2001 ms (light, 90 s hold) | ❌ |
+
+#### Failed check: light reconnect 2001 ms after a 90 s hold
+- **Missing CSV:** the script copies its CSV next to the repo only on a pass, so this run produced no CSV. It kept its work directory instead, `/tmp/gt-child-faults-1QO2iY` on the Pi, which holds `disconnects.csv`, `shim.log` and the run's logs.
+- **What happened:**
+  - Cut #1 reconnected 2001 ms after the hold ended. Cuts #2 and #3 reconnected 1 and 2 ms after.
+  - Containment, detection, data and accounting all passed: `lost=0`, and `refused=80` equals the GAP readings.
+  - The earlier run of the same test gave 1002, 1 and 2 ms.
+- **Cause (code reading):**
+  - The light client attempts a connect only from `gt_light_loop_tick`, which runs once per 1 s sampling tick (`src/light/light_loop.c:270-281`).
+  - By the end of a 90 s hold its backoff has reached the 2000 ms cap (`GT_IPC_BACKOFF_MAX_MS`, `include/common/ipc.h:84`). Each refused attempt sets `next_attempt_ms = now_ms + 2000` (`src/common/ipc_client.c:81`).
+  - So attempts fall on every second tick. If the tick nearest the end of the hold comes just before it (the shim measures the hold on `CLOCK_MONOTONIC`, `sock_fault_shim.c:243`), the next attempt is about 2000 ms later.
+  - The extra 1 ms is the difference between the two tick times, cut and reconnect, each stamped in µs.
+  - #2 and #3 fell on the other side of the boundary: their tick came 1–2 ms after the hold ended.
+- **Not yet confirmed:** `try_connect` skips an attempt when `now_ms < next_attempt_ms` (`ipc_client.c:98`). A tick that reads the clock 1 ms earlier than the one that set `next_attempt_ms` would therefore wait one more tick, 3 s in all. That would allow a reconnect of up to about 3000 ms. This run doesn't show one, and `shim.log` only logs the first refused connect per hold, so it can't confirm or rule this out.
+- **Status:** open. Nothing was changed in code, tests or thresholds. See *Open items*.
+
+#### Open items (C4)
+1. **Decide on the light reconnect result** (the failed check above). Copy `/tmp/gt-child-faults-1QO2iY` off the Pi before a reboot can clear `/tmp`.
+2. **The soil GAP of 1 in `kill soil 50`:** soil's cadence line shows `skipped=1`, so the GAP is soil's own skip GAP (PF-24: a failed read, offline, or an overrun), not a hub GAP. Soil was the target, so the script doesn't check it. To find the cause, look in the run's log (moved aside to `/var/lib/plantpi.before-20261207-153635` when the hub run started) and in the journal from 14:25–15:36 for soil's `i2c_*`, `sensor_*` or `sample_overrun` lines.
+3. **DESIGN.md rows `child_faults.sh` doesn't run:**
+   - *Collection continues while a peer is down*: storage killed or `SIGSTOP`ped for 60 s. `stop` mode is detected and killed at about 5 s, so it isn't a 60 s freeze.
+   - *Cold start*: 20 power pulls.
+   - *Protocol fuzz*: 10,000 messages.
+   - C6 S3.
