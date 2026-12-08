@@ -7,7 +7,7 @@
  * child path is built from the right directory, with a too-long directory
  * name refused rather than cut short. Pure strings: no sockets, no
  * processes. Run under make test / asan / memcheck.
- * Implements SUO-01 through SUO-09.
+ * Implements SUO-01 through SUO-10.
  *
  * Rejected cases may print getopt's own message to stderr; that output is
  * expected.
@@ -213,6 +213,42 @@ static void test_suo09_notify_option(void)
     CHECK(text_is(paths.notify_program, "build/plant_notify"));
 }
 
+/* ---- SUO-10: -W turns the web dashboard on, with its port ----
+ * Without -W there is no port (the dashboard isn't started). -W 8080
+ * keeps "8080" for the child's argv, and the program and its page folder
+ * are <bin>/web_server and <bin>/web. A port of 0, over 65535 or not a
+ * number is rejected. */
+static void test_suo10_web_option(void)
+{
+    const char *const without_words[] = { "supervisor_main", "build", "/var/lib/plantpi",
+                                           "/run/plantpi", NULL };
+    const char *const with_words[] = { "supervisor_main", "-W", "8080", "build",
+                                       "/var/lib/plantpi", "/run/plantpi", NULL };
+    const char *const zero_words[] = { "supervisor_main", "-W", "0", "build",
+                                       "/var/lib/plantpi", "/run/plantpi", NULL };
+    const char *const big_words[] = { "supervisor_main", "-W", "70000", "build",
+                                      "/var/lib/plantpi", "/run/plantpi", NULL };
+    const char *const text_words[] = { "supervisor_main", "-W", "http", "build",
+                                       "/var/lib/plantpi", "/run/plantpi", NULL };
+    sample_args args;
+    gt_sup_options options;
+    gt_sup_paths paths;
+
+    CHECK_EQ(parse_words(&args, without_words, &options), 1);
+    CHECK(options.web_port == NULL);
+
+    CHECK_EQ(parse_words(&args, with_words, &options), 1);
+    CHECK(text_is(options.web_port, "8080"));
+    CHECK(text_is(options.bin_dir, "build"));
+    CHECK_EQ(gt_sup_build_paths(&options, &paths), 1);
+    CHECK(text_is(paths.web_program, "build/web_server"));
+    CHECK(text_is(paths.web_dir, "build/web"));
+
+    CHECK_EQ(parse_words(&args, zero_words, &options), 0);
+    CHECK_EQ(parse_words(&args, big_words, &options), 0);
+    CHECK_EQ(parse_words(&args, text_words, &options), 0);
+}
+
 static const test_case_t tests[] = {
     { "SUO-01", "three directories alone give the defaults", test_suo01_defaults },
     { "SUO-02", "-i replaces the default I2C device", test_suo02_i2c_device },
@@ -223,6 +259,7 @@ static const test_case_t tests[] = {
     { "SUO-07", "a too-long directory name is refused", test_suo07_directory_too_long },
     { "SUO-08", "the hub's state file goes in RUN_DIR", test_suo08_hub_state_path },
     { "SUO-09", "-N turns the notifier on, with its state dir", test_suo09_notify_option },
+    { "SUO-10", "-W turns the dashboard on, with its port", test_suo10_web_option },
 };
 
 int main(void) { return RUN_TESTS(tests); }

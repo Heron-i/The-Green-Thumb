@@ -9,7 +9,7 @@
  * into a still-running storage, and storage flushes last), and nothing
  * restarted or counted as a failure on the way down. Runs against
  * tests/fake_proc.h; time is passed in, so nothing sleeps. Run under make
- * test / asan / memcheck. Implements SDN-01 through SDN-08.
+ * test / asan / memcheck. Implements SDN-01 through SDN-09.
  *
  * What these tests cannot prove: that real children flush and exit on
  * SIGTERM (steps E7 and E10), or that systemd's 30 s stop timeout backs
@@ -35,14 +35,18 @@ static char *const SOIL_ARGV[]    = { "soil_sensor", "/run/plantpi/hub.sock", NU
 #define HUB_PID     (FAKE_PROC_FIRST_PID + 1u)
 #define LIGHT_PID   (FAKE_PROC_FIRST_PID + 2u)
 #define SOIL_PID    (FAKE_PROC_FIRST_PID + 3u)
-#define NOTIFY_PID  (FAKE_PROC_FIRST_PID + 4u)   /* SDN-08 only */
+#define NOTIFY_PID  (FAKE_PROC_FIRST_PID + 4u)   /* SDN-08 and SDN-09 */
+#define WEB_PID     (FAKE_PROC_FIRST_PID + 5u)   /* SDN-09 only */
 
 /* SDN-01..07 run the sensor pipeline alone (the service without -N):
  * storage, hub, light and soil. The notifier's place in the order is
- * SDN-08's. */
+ * SDN-08's (-N, five children); the web dashboard's is SDN-09's (-N and
+ * -W, all six). */
 #define PIPELINE_CHILDREN 4
+#define NOTIFY_RUN_CHILDREN (PIPELINE_CHILDREN + 1)
 
 static char *const NOTIFY_ARGV[] = { "plant_notify", "/var/lib/plantpi", "/var/lib/plantpi-notify", NULL };
+static char *const WEB_ARGV[] = { "web_server", "-p", "8080", "/var/lib/plantpi", "build/web", NULL };
 
 /* Beat from every running child, as healthy children do once a second. */
 static void beat_all(gt_supervisor *supervisor, uint64_t now_ms)
@@ -354,12 +358,12 @@ static void test_sdn08_notify_stopped_first(void)
     gt_sup_add_child(&supervisor, GT_CHILD_SOIL, SOIL_ARGV);
     gt_sup_add_child(&supervisor, GT_CHILD_NOTIFY, NOTIFY_ARGV);
     /* Invariant: `started` children are running and have beaten. */
-    for (int started = 0; started < GT_CHILD_COUNT; started++) {
+    for (int started = 0; started < NOTIFY_RUN_CHILDREN; started++) {
         CHECK_EQ(gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
         now_ms += 100u;
         beat_all(&supervisor, now_ms);
     }
-    CHECK_EQ(fake.spawn_count, GT_CHILD_COUNT);
+    CHECK_EQ(fake.spawn_count, NOTIFY_RUN_CHILDREN);
 
     gt_sup_begin_shutdown(&supervisor);
     CHECK_EQ(gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
@@ -376,6 +380,51 @@ static void test_sdn08_notify_stopped_first(void)
     CHECK_EQ(fake.killed_pid[1], SOIL_PID);
 }
 
+/* ---- SDN-09: the web dashboard is stopped first, then the notifier ----
+ * All six running (the service with -N and -W). The dashboard started
+ * last, so shutdown SIGTERMs it alone first; the notifier gets its SIGTERM
+ * only once the dashboard is reaped, and soil only after the notifier. */
+static void test_sdn09_web_stopped_first(void)
+{
+    gt_supervisor supervisor;
+    fake_proc fake;
+    gt_sup_event events[GT_SUP_STEP_EVENTS_MAX];
+    uint64_t now_ms = START_MS;
+    gt_sup_init(&supervisor, fake_proc_ops(&fake), &fake);
+    gt_sup_add_child(&supervisor, GT_CHILD_STORAGE, STORAGE_ARGV);
+    gt_sup_add_child(&supervisor, GT_CHILD_HUB, HUB_ARGV);
+    gt_sup_add_child(&supervisor, GT_CHILD_LIGHT, LIGHT_ARGV);
+    gt_sup_add_child(&supervisor, GT_CHILD_SOIL, SOIL_ARGV);
+    gt_sup_add_child(&supervisor, GT_CHILD_NOTIFY, NOTIFY_ARGV);
+    gt_sup_add_child(&supervisor, GT_CHILD_WEB, WEB_ARGV);
+    /* Invariant: `started` children are running and have beaten. */
+    for (int started = 0; started < GT_CHILD_COUNT; started++) {
+        CHECK_EQ(gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+        now_ms += 100u;
+        beat_all(&supervisor, now_ms);
+    }
+    CHECK_EQ(fake.spawn_count, GT_CHILD_COUNT);
+
+    gt_sup_begin_shutdown(&supervisor);
+    CHECK_EQ(gt_sup_step(&supervisor, now_ms, events, GT_SUP_STEP_EVENTS_MAX), 1u);
+    CHECK_EQ(events[0].kind, GT_SUP_EV_STOP);
+    CHECK_EQ(events[0].child_id, GT_CHILD_WEB);
+    CHECK_EQ(events[0].pid, WEB_PID);
+    CHECK_EQ(fake.kill_calls, 1);
+    CHECK_EQ(fake.killed_signal[0], SIGTERM);
+
+    fake_proc_push_exit(&fake, WEB_PID, 0, 0);
+    size_t event_count = gt_sup_step(&supervisor, now_ms + 100u, events, GT_SUP_STEP_EVENTS_MAX);
+    CHECK(find_event(events, event_count, GT_SUP_EV_EXIT, GT_CHILD_WEB) != NULL);
+    CHECK(find_event(events, event_count, GT_SUP_EV_STOP, GT_CHILD_NOTIFY) != NULL);
+    CHECK_EQ(fake.killed_pid[1], NOTIFY_PID);
+
+    fake_proc_push_exit(&fake, NOTIFY_PID, 0, 0);
+    event_count = gt_sup_step(&supervisor, now_ms + 200u, events, GT_SUP_STEP_EVENTS_MAX);
+    CHECK(find_event(events, event_count, GT_SUP_EV_STOP, GT_CHILD_SOIL) != NULL);
+    CHECK_EQ(fake.killed_pid[2], SOIL_PID);
+}
+
 static const test_case_t tests[] = {
     {"SDN-01", "shutdown sends SIGTERM to soil first, only", test_sdn01_soil_stopped_first},
     {"SDN-02", "soil, light, hub, storage, one at a time",
@@ -386,6 +435,7 @@ static const test_case_t tests[] = {
     {"SDN-06", "an unkillable child holds the shutdown", test_sdn06_unkillable_holds_shutdown},
     {"SDN-07", "done only after shutdown, NULL-safe", test_sdn07_done_rules_and_null},
     {"SDN-08", "the notifier is stopped first, before soil", test_sdn08_notify_stopped_first},
+    {"SDN-09", "the dashboard stops first, then notifier", test_sdn09_web_stopped_first},
 };
 
 int main(void)

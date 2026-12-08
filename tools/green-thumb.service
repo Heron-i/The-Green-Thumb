@@ -2,7 +2,8 @@
 # "Supervisor itself crashes or hangs").
 #
 # systemd runs supervisor_main, which starts and watches storage, the hub,
-# the light and soil sensors and (-N) plant_notify, the SMS notifier. This
+# the light and soil sensors, (-N) plant_notify, the SMS notifier, and
+# (-W) web_server, the dashboard on http://<hostname>.local:8080. This
 # file makes the whole system survive an SSH session closing, a supervisor
 # crash or hang, and a reboot.
 #
@@ -12,11 +13,13 @@
 # (see Sensor-Pipeline.md, "Mechanism E: supervisor", Install on the Pi).
 
 [Unit]
-Description=Green Thumb plant monitor (supervisor, storage, hub, sensors, SMS)
+Description=Green Thumb plant monitor (supervisor, storage, hub, sensors, SMS, dashboard)
 # Storage still waits up to 120 s for the clock on an empty log itself;
 # starting after time sync just makes that wait rare.
 # Deliberately no After=network-online.target: the sensors must never wait
-# for Wi-Fi. plant_notify retries texts by itself when the network is down.
+# for Wi-Fi. plant_notify retries texts by itself when the network is down,
+# and web_server listens on every interface, so it answers as soon as
+# Wi-Fi comes up.
 Wants=time-sync.target
 After=time-sync.target
 
@@ -24,7 +27,9 @@ After=time-sync.target
 # "Started" means the supervisor sent READY=1 (every child started).
 Type=notify
 NotifyAccess=main
-ExecStart=@REPO@/build/supervisor_main -N /var/lib/plantpi-notify @REPO@/build /var/lib/plantpi /run/plantpi
+# -W 8080: the dashboard's port. 8080 needs no special rights (ports below
+# 1024 would need a capability every child would inherit).
+ExecStart=@REPO@/build/supervisor_main -N /var/lib/plantpi-notify -W 8080 @REPO@/build /var/lib/plantpi /run/plantpi
 
 # systemd creates /run/plantpi (emptied at each boot), /var/lib/plantpi
 # (kept: the log) and /var/lib/plantpi-notify (kept: plant_notify's sent
@@ -47,11 +52,11 @@ Restart=always
 RestartSec=2
 # The supervisor pings about once a second; 10 s without one is a hang.
 WatchdogSec=10
-# Shutdown stops five children one by one, at most 5 s each (25 s).
-TimeoutStopSec=30
+# Shutdown stops six children one by one, at most 5 s each (30 s).
+TimeoutStopSec=35
 # On stop, systemd SIGTERMs only the supervisor, which stops its children one
-# by one (notify, soil, light, hub, storage) so the hub drains into a running
-# storage.
+# by one (web, notify, soil, light, hub, storage) so the hub drains into a
+# running storage.
 # Anything still running at TimeoutStopSec is SIGKILLed with the whole group.
 # Not control-group (the default): that SIGTERMs every child at once and
 # skips the order (seen in E10, 2026-12-03). If the supervisor dies, each

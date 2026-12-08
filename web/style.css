@@ -1,0 +1,140 @@
+/* Green Thumb dashboard styles. Mobile first: one column of cards, two or
+   three on wider screens. Colours follow the system light/dark setting. */
+
+:root {
+  --bg: #f4f6f2;
+  --card: #ffffff;
+  --text: #1d2a1f;
+  --muted: #5f6d61;
+  --line: #dfe5dc;
+  --accent: #2f6b3a;
+  --ok: #2f8a46;
+  --warn: #b7791f;
+  --wet: #2b6cb0;
+  --bad: #c0392b;
+  --unknown: #7a857c;
+  --radius: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131813;
+    --card: #1c231d;
+    --text: #e6ede6;
+    --muted: #9aa89c;
+    --line: #2c372d;
+    --accent: #6fbf7f;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.top {
+  padding: 20px 16px 8px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+.top h1 { margin: 0; font-size: 1.5rem; color: var(--accent); }
+.updated { margin: 2px 0 0; color: var(--muted); font-size: 0.85rem; }
+
+.banner {
+  max-width: 1100px;
+  margin: 8px auto 0;
+  padding: 10px 16px;
+  background: var(--bad);
+  color: #fff;
+  border-radius: var(--radius);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  padding: 12px 16px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+@media (min-width: 700px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 1050px) { .cards { grid-template-columns: repeat(3, 1fr); } }
+@media (min-width: 700px) { .card-wide { grid-column: 1 / -1; } }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  min-width: 0;
+}
+.card h2 { margin: 0 0 8px; font-size: 1.05rem; }
+.card h3 { margin: 14px 0 6px; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+
+.eyebrow { margin: 0; color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.big { margin: 0 0 8px; font-size: 2rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.note { margin: 6px 0 0; color: var(--muted); font-size: 0.9rem; }
+
+/* status card: the left border and title take the status colour */
+.status { border-left: 6px solid var(--unknown); }
+.status-title { font-size: 1.6rem; margin: 2px 0 4px; }
+.status-detail { margin: 0; color: var(--muted); }
+.status[data-state="ok"] { border-left-color: var(--ok); }
+.status[data-state="ok"] .status-title { color: var(--ok); }
+.status[data-state="needs_water"],
+.status[data-state="low_light"] { border-left-color: var(--warn); }
+.status[data-state="needs_water"] .status-title,
+.status[data-state="low_light"] .status-title { color: var(--warn); }
+.status[data-state="overwatered"] { border-left-color: var(--wet); }
+.status[data-state="overwatered"] .status-title { color: var(--wet); }
+.status[data-state="sensor_problem"] { border-left-color: var(--bad); }
+.status[data-state="sensor_problem"] .status-title { color: var(--bad); }
+
+/* soil gauge: dry | good | wet zones, with a marker at the reading */
+.gauge { position: relative; display: flex; height: 12px; border-radius: 6px; overflow: hidden; }
+.gauge-zone.dry { background: #e8c98f; flex: 1; }
+.gauge-zone.ok { background: #9fd3a8; flex: 2; }
+.gauge-zone.wet { background: #93b9e3; flex: 1; }
+.gauge-marker {
+  position: absolute; top: -3px; width: 4px; height: 18px;
+  background: var(--text); border-radius: 2px; transform: translateX(-2px);
+}
+.gauge-labels { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
+
+/* light: today's progress toward the target, and 7 daily bars */
+.progress { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; margin-top: 8px; }
+.progress-fill { height: 100%; width: 0; background: var(--warn); }
+.progress-fill.met { background: var(--ok); }
+.bars { display: flex; align-items: flex-end; gap: 6px; height: 90px; }
+.bar { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+.bar-fill { width: 100%; border-radius: 4px 4px 0 0; background: var(--ok); min-height: 2px; }
+.bar-fill.low { background: var(--warn); }
+.bar-fill.partial { opacity: 0.45; }
+.bar-label { font-size: 0.7rem; color: var(--muted); margin-top: 3px; }
+.empty { color: var(--muted); font-size: 0.9rem; margin: 0; }
+
+/* event lists (notifications and history) */
+.events { list-style: none; margin: 0; padding: 0; }
+.events li { padding: 8px 0 8px 12px; border-left: 3px solid var(--line); margin-bottom: 6px; }
+.events li[data-tone="warn"] { border-left-color: var(--warn); }
+.events li[data-tone="bad"] { border-left-color: var(--bad); }
+.events li[data-tone="wet"] { border-left-color: var(--wet); }
+.events li[data-tone="ok"] { border-left-color: var(--ok); }
+.event-text { display: block; }
+.event-time { display: block; color: var(--muted); font-size: 0.8rem; }
+
+/* sensors list */
+.sensors { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; }
+.sensors dt { font-weight: 600; }
+.sensors dd { margin: 0; color: var(--muted); }
+.pill { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 0.8rem; color: #fff; margin-right: 6px; }
+.pill[data-state="online"] { background: var(--ok); }
+.pill[data-state="stale"] { background: var(--warn); }
+.pill[data-state="offline"] { background: var(--bad); }
+.pill[data-state="no_data"] { background: var(--unknown); }
+
+.foot { max-width: 1100px; margin: 0 auto; padding: 8px 16px 28px; color: var(--muted); font-size: 0.8rem; }

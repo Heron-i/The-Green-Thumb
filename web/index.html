@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<!-- The Green Thumb dashboard page, served by web_server (src/web/web_main.c).
+     Each card is a <section data-card="NAME">; web/app.js fills each one
+     from /api/status or /api/history. To add a card (a report, a graph),
+     add a section here and a renderer in app.js: nothing else changes. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#2f6b3a">
+  <title>Green Thumb</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Green Thumb</h1>
+    <p class="updated" id="updated">Connecting…</p>
+  </header>
+
+  <div class="banner" id="offline-banner" hidden>
+    Can't reach the plant monitor. Retrying…
+  </div>
+
+  <main class="cards">
+    <section class="card card-wide status" data-card="status" aria-live="polite">
+      <p class="eyebrow">Plant status</p>
+      <h2 class="status-title" data-field="title">Loading…</h2>
+      <p class="status-detail" data-field="detail"></p>
+    </section>
+
+    <section class="card" data-card="soil">
+      <h2>Soil moisture</h2>
+      <p class="big" data-field="value">–</p>
+      <div class="gauge" aria-hidden="true">
+        <div class="gauge-zone dry"></div>
+        <div class="gauge-zone ok"></div>
+        <div class="gauge-zone wet"></div>
+        <div class="gauge-marker" data-field="marker" hidden></div>
+      </div>
+      <div class="gauge-labels"><span>Dry</span><span>Good</span><span>Wet</span></div>
+      <p class="note" data-field="note"></p>
+    </section>
+
+    <section class="card" data-card="light">
+      <h2>Light</h2>
+      <p class="big" data-field="value">–</p>
+      <p class="note" data-field="today"></p>
+      <div class="progress" aria-hidden="true"><div class="progress-fill" data-field="progress"></div></div>
+      <h3>Last 7 days</h3>
+      <div class="bars" data-field="bars"></div>
+    </section>
+
+    <section class="card" data-card="notifications">
+      <h2>Notifications</h2>
+      <ul class="events" data-field="list"></ul>
+    </section>
+
+    <section class="card" data-card="sensors">
+      <h2>Sensors</h2>
+      <dl class="sensors" data-field="list"></dl>
+    </section>
+
+    <section class="card" data-card="weekly">
+      <h2>Weekly report</h2>
+      <p class="note">Weekly plant-care reports will appear here.</p>
+    </section>
+
+    <section class="card card-wide" data-card="history">
+      <h2>Notification history</h2>
+      <ul class="events" data-field="list"></ul>
+    </section>
+  </main>
+
+  <footer class="foot">
+    Green Thumb runs on this Raspberry Pi. No internet or SMS needed to view this page.
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

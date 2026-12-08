@@ -85,8 +85,9 @@ const gt_sup_proc_ops *gt_sup_proc_ops_linux(void);
 #define GT_SUP_EXEC_FAILED_CODE     127     /* exit code = failed start */
 #define GT_SUP_UNKILLABLE_REPORT_MS 5000u   /* report unreaped SIGKILLed child this often */
 
-/* Room for everything one gt_sup_step usually reports with all five
- * children (a step stops early rather than overflow it; supervisor.c). */
+/* Room for everything one gt_sup_step usually reports with all six
+ * children, at about two events each (a step stops early rather than
+ * overflow it; supervisor.c). */
 #define GT_SUP_STEP_EVENTS_MAX 16u
 
 /* Shutdown: SIGKILL a child still running this long after SIGTERM. */
