@@ -21,9 +21,11 @@ int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
 
     int option;
     /* Invariant: every option before optind has been applied. */
-    while ((option = getopt(argc, argv, "i:x:")) != -1) {
+    while ((option = getopt(argc, argv, "i:x:N:")) != -1) {
         if (option == 'i') {
             options->i2c_dev = optarg;
+        } else if (option == 'N') {
+            options->notify_state_dir = optarg;
         } else if (option == 'x' && strcmp(optarg, "light") == 0) {
             options->skip_light = 1;
         } else if (option == 'x' && strcmp(optarg, "soil") == 0) {
@@ -74,6 +76,7 @@ int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths)
         { paths->hub_program,     options->bin_dir, "hub_main" },
         { paths->light_program,   options->bin_dir, "light_sensor" },
         { paths->soil_program,    options->bin_dir, "soil_sensor" },
+        { paths->notify_program,  options->bin_dir, "plant_notify" },
     };
     size_t join_count = sizeof joins / sizeof joins[0];
     /* Invariant: joins[0..join_index-1] were all built and fit. */

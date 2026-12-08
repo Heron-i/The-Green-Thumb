@@ -31,7 +31,7 @@ void gt_sup_init(gt_supervisor *supervisor, const gt_sup_proc_ops *ops, void *ct
     supervisor->ctx = ctx;
 }
 
-/* 1 if child_id names one of the four children (1..GT_CHILD_COUNT).
+/* 1 if child_id names one of the five children (1..GT_CHILD_COUNT).
  * Shared by add_child and beat, so both accept exactly the same ids. */
 static int child_id_valid(unsigned child_id)
 {
@@ -40,8 +40,8 @@ static int child_id_valid(unsigned child_id)
 
 /* Register one child (supervisor.h). Only the argv pointer is stored;
  * the child starts on a later gt_sup_step, in child_id order (storage,
- * hub, light, soil). A child never added is skipped, e.g. a run with no
- * soil sensor. */
+ * hub, light, soil, notify). A child never added is skipped, e.g. a run
+ * with no soil sensor, or without -N (no notifier). */
 gt_status gt_sup_add_child(gt_supervisor *supervisor, gt_child_id child_id, char *const argv[])
 {
     if (supervisor == NULL || argv == NULL || !child_id_valid((unsigned)child_id)) {

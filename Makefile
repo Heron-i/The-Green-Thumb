@@ -37,7 +37,7 @@ vpath test_%.c $(sort $(dir $(TEST_SRC)))
 VALGRIND := valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1
 
 all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/soil_probe $(BUILD)/soil_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify
-all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/log_dump $(BUILD)/supervisor_main $(BUILD)/plant_analyze
+all: $(TEST_BINS) $(BUILD)/light_probe $(BUILD)/light_sensor $(BUILD)/hub_listen $(BUILD)/hub_main $(BUILD)/storage_main $(BUILD)/storage_feed $(BUILD)/log_verify $(BUILD)/log_dump $(BUILD)/supervisor_main $(BUILD)/plant_analyze $(BUILD)/plant_notify
 
 # Compile one library file. -MMD writes a .d file next to the .o listing the
 # headers it includes, so a header edit recompiles only the files that use
@@ -117,7 +117,7 @@ $(BUILD)/supervisor_main: src/supervisor/supervisor_main.c $(LIB_OBJ) $(HEADERS)
 	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 supervisor: $(BUILD)/supervisor_main $(BUILD)/storage_main $(BUILD)/hub_main \
-            $(BUILD)/light_sensor $(BUILD)/soil_sensor
+            $(BUILD)/light_sensor $(BUILD)/soil_sensor $(BUILD)/plant_notify
 
 # Load generator standing in for the hub on storage.sock (see
 # src/storage/storage_feed_main.c). Not run by `make test`: it needs
@@ -153,6 +153,15 @@ $(BUILD)/plant_analyze: src/analysis/plant_analyze_main.c $(LIB_OBJ) $(HEADERS)
 	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
 
 plant_analyze: $(BUILD)/plant_analyze
+
+# The SMS notifier (see src/notify/plant_notify_main.c): tails the log read
+# only and texts plant-care alerts through Twilio. Not run by `make test`:
+# it serves until SIGTERM.
+$(BUILD)/plant_notify: src/notify/plant_notify_main.c $(LIB_OBJ) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(LIB_OBJ) $< $(LDLIBS) -o $@
+
+plant_notify: $(BUILD)/plant_notify
 
 # LD_PRELOAD fault shim for storage_main (see
 # tools/fault_shim/storage_fault_shim.c): fails pwrite / fsync on segment
@@ -196,4 +205,4 @@ clean:
 	rm -rf build
 
 .PHONY: all test asan ubsan memcheck clean light_probe soil_probe soil_sensor hub_listen hub_main storage_main storage_feed log_verify
-.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify log_dump supervisor fault_shim plant_analyze
+.PHONY: all test asan ubsan memcheck clean light_probe light_sensor hub_listen hub_main storage_main storage_feed log_verify log_dump supervisor fault_shim plant_analyze plant_notify

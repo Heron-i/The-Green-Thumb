@@ -11,9 +11,12 @@
  *   ALERT timestamp_us=T event=soil_dry sensor=soil value=V
  *   HOUR  timestamp_us=T soil_mean=M count=N min=A max=B
  *   WATERING timestamp_us=T from=A peak=B samples=S halfway_samples=H PASS|FAIL
- * then a SUMMARY block: alert counts per kind, drift totals, watering
- * PASS count, the thresholds used (PLACEHOLDERs until calibration), and
- * what the log reader skipped.
+ *   WATERED timestamp_us=T confirmed_us=C before=A after=B threshold=H
+ * WATERING lines are every rise (sensor response, soil_summary.h);
+ * WATERED lines are detected waterings (watering_detect.h), the events the
+ * notifier texts. Then a SUMMARY block: alert counts per kind, drift
+ * totals, watering PASS count, detected waterings, the thresholds used
+ * (PLACEHOLDERs until calibration), and what the log reader skipped.
  *
  * Usage: plant_analyze [-d dry_raw] [-w wet_raw] [-l lux_hours] [-i pct] /var/lib/plantpi
  *   -d / -w  soil calibration constants (dry < wet); hysteresis follows them
@@ -27,11 +30,13 @@
 #include "parse_num.h"
 #include "soil_summary.h"
 #include "storage_io.h"
+#include "watering_detect.h"
 
-/* What the record callback feeds: both pure-logic consumers. */
+/* What the record callback feeds: the three pure-logic consumers. */
 typedef struct {
-    gt_analysis     analysis;
-    gt_soil_summary soil;
+    gt_analysis          analysis;
+    gt_soil_summary      soil;
+    gt_watering_detector watering;
 } replay;
 
 static const char *sensor_name(uint8_t sensor_id)
@@ -67,12 +72,23 @@ static void print_watering(void *ctx, const gt_watering_event *event)
            (unsigned long)event->halfway_samples, event->halfway_ok ? "PASS" : "FAIL");
 }
 
-/* gt_log_record_fn: hand the record to both consumers. Never stops. */
+/* gt_watered_fn: one WATERED line per detected watering. */
+static void print_watered(void *ctx, const gt_watered_event *event)
+{
+    (void)ctx;
+    printf("WATERED timestamp_us=%llu confirmed_us=%llu before=%lu after=%lu threshold=%lu\n",
+           (unsigned long long)event->start_us, (unsigned long long)event->confirmed_us,
+           (unsigned long)event->before_raw, (unsigned long)event->after_raw,
+           (unsigned long)event->threshold_raw);
+}
+
+/* gt_log_record_fn: hand the record to every consumer. Never stops. */
 static int feed_record(void *fn_ctx, const gt_record *record)
 {
     replay *run = fn_ctx;
     gt_analysis_feed(&run->analysis, record);
     gt_soil_summary_feed(&run->soil, record);
+    gt_watering_feed(&run->watering, record);
     return 0;
 }
 
@@ -126,6 +142,9 @@ static void print_summary(const replay *run, const gt_log_read_report *report)
     printf("  watering events=%lu halfway_within_%u_samples=%lu\n",
            (unsigned long)soil->watering_events, GT_SOIL_HALFWAY_SAMPLES,
            (unsigned long)soil->watering_ok);
+    printf("  watered detected=%lu spikes_rejected=%lu gap_resets=%lu\n",
+           (unsigned long)run->watering.events, (unsigned long)run->watering.spikes_rejected,
+           (unsigned long)run->watering.gap_resets);
     printf("  thresholds dry_raw=%lu wet_raw=%lu hysteresis_raw=%lu low_light_lux_hours=%.0f "
            "insufficient_pct=%lu (PLACEHOLDER unless set with -d/-w/-l/-i)\n",
            (unsigned long)cfg->soil_dry_raw, (unsigned long)cfg->soil_wet_raw,
@@ -149,6 +168,12 @@ int main(int argc, char **argv)
     if (gt_analysis_init(&run.analysis, &cfg, print_alert, NULL) != GT_OK
         || gt_soil_summary_init(&run.soil, cfg.soil_dry_raw, cfg.soil_wet_raw, print_hour,
                                 print_watering, NULL) != GT_OK) {
+        fprintf(stderr, "plant_analyze: bad thresholds\n");
+        return 2;
+    }
+    gt_watering_cfg watering_cfg;
+    gt_watering_cfg_default(&watering_cfg, cfg.soil_dry_raw, cfg.soil_wet_raw);
+    if (gt_watering_init(&run.watering, &watering_cfg, print_watered, NULL) != GT_OK) {
         fprintf(stderr, "plant_analyze: bad thresholds\n");
         return 2;
     }

@@ -52,7 +52,7 @@ static int fields_are(const gt_sup_event *event, const char *expected)
 }
 
 /* ---- SLG-02: START names the child and its pid ----
- * Child ids become their names (storage, hub, light, soil; anything else
+ * Child ids become their names (storage, hub, light, soil, notify; anything else
  * "unknown"), so the log reads child=hub, not child=2. */
 static void test_slg02_start_fields(void)
 {
@@ -63,6 +63,7 @@ static void test_slg02_start_fields(void)
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_HUB), "hub") == 0);
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_LIGHT), "light") == 0);
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_SOIL), "soil") == 0);
+    CHECK(strcmp(gt_sup_child_name(GT_CHILD_NOTIFY), "notify") == 0);
     CHECK(strcmp(gt_sup_child_name(0), "unknown") == 0);
     CHECK(strcmp(gt_sup_child_name(GT_CHILD_COUNT + 1), "unknown") == 0);
 }

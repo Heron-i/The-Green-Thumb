@@ -6,7 +6,8 @@
  * Kept out of supervisor_main.c so it can be unit tested: no sockets, no
  * processes, just strings.
  *
- * Usage being parsed: [-i /dev/i2c-1] [-x light|soil]... BIN_DIR LOG_DIR RUN_DIR */
+ * Usage being parsed:
+ *   [-i /dev/i2c-1] [-x light|soil]... [-N NOTIFY_STATE_DIR] BIN_DIR LOG_DIR RUN_DIR */
 
 /* Room for one built path ("/run/plantpi/storage.sock" ...), including its
  * ending '\0'. Socket paths must also fit in 108 bytes; bind() and the
@@ -22,6 +23,9 @@ typedef struct {
     const char *bin_dir;      /* where the child programs are */
     const char *log_dir;      /* storage's log directory */
     const char *run_dir;      /* where the sockets go */
+    const char *notify_state_dir; /* -N: plant_notify's own state directory
+                                     (e.g. /var/lib/plantpi-notify); NULL =
+                                     don't start the notifier */
 } gt_sup_options;
 
 /* Every path and program name the children need, built once from the
@@ -36,13 +40,14 @@ typedef struct {
     char hub_program[GT_SUP_PATH_MAX];       /* <bin>/hub_main */
     char light_program[GT_SUP_PATH_MAX];     /* <bin>/light_sensor */
     char soil_program[GT_SUP_PATH_MAX];      /* <bin>/soil_sensor */
+    char notify_program[GT_SUP_PATH_MAX];    /* <bin>/plant_notify */
 } gt_sup_paths;
 
 /* Read the command line into *options. Resets getopt's position (optind)
  * first, so it can be called more than once (the tests do). getopt may
  * reorder argv. Returns 1 if the options make sense, 0 if not (unknown
  * option, -x with anything but light or soil, or not exactly three
- * directories). */
+ * directories; -N's directory is not one of the three). */
 int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options);
 
 /* Fill every path in *paths from options' three directories. Returns 1 if

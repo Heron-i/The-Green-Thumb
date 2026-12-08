@@ -81,8 +81,8 @@ static void test_hbe04_unknown_type_rejected(void)
 }
 
 /* ---- HBE-05: a bad child_id is rejected ----
- * 0 and GT_CHILD_COUNT + 1 (5) are the values just outside the valid
- * range 1..4, so an off-by-one in either bound fails here. The output
+ * 0 and GT_CHILD_COUNT + 1 (6) are the values just outside the valid
+ * range 1..5, so an off-by-one in either bound fails here. The output
  * buffer stays all 0x5A. */
 static void test_hbe05_bad_child_id_rejected(void)
 {

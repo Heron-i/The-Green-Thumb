@@ -21,7 +21,7 @@
  *   off 0  magic     GT_HB_MAGIC
  *   off 1  version   GT_HB_VERSION
  *   off 2  type      GT_HB_BEAT
- *   off 3  child_id  gt_child_id (1-4)
+ *   off 3  child_id  gt_child_id (1-5)
  *   off 4  pid       u32
  *   off 8  progress  u32
  *   off 12 stall_ms  u32
@@ -36,16 +36,19 @@
 
 /* Which process sent the beat: a process role, not a sensor. Kept apart
  * from gt_sensor_id (ipc.h) because storage and the hub have no sensor.
- * The values are also the start order (storage first, soil last). 0 is
- * deliberately not a valid id, so an all-zero buffer never decodes. */
+ * The values are also the start order (storage first, the notifier last:
+ * it only reads what the others store, so it starts after them and stops
+ * first). 0 is deliberately not a valid id, so an all-zero buffer never
+ * decodes. */
 typedef enum {
     GT_CHILD_STORAGE = 1,
     GT_CHILD_HUB     = 2,
     GT_CHILD_LIGHT   = 3,
-    GT_CHILD_SOIL    = 4
+    GT_CHILD_SOIL    = 4,
+    GT_CHILD_NOTIFY  = 5    /* plant_notify (SMS) */
 } gt_child_id;
 
-#define GT_CHILD_COUNT 4   /* ids run 1..GT_CHILD_COUNT */
+#define GT_CHILD_COUNT 5   /* ids run 1..GT_CHILD_COUNT */
 
 typedef struct {
     uint8_t  type;       /* GT_HB_BEAT */
@@ -53,7 +56,8 @@ typedef struct {
     uint32_t pid;        /* the sender's getpid(); never 0 */
     uint32_t progress;   /* work done so far, for the logs only: readings
                             taken (light, soil), messages accepted (hub),
-                            records committed (storage) */
+                            records committed (storage), log records
+                            read (notify) */
     uint32_t stall_ms;   /* ms since the child's background worker last
                             finished a pass (storage's flush thread);
                             0 for a child with one thread */

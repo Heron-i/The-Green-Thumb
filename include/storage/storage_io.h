@@ -79,4 +79,11 @@ typedef struct {
  * gt_ipc_sock_linux (ipc_sock.h). */
 gt_status gt_file_ops_linux(const char *dir, const gt_file_ops **ops_out, void **ctx_out);
 
+/* The same, but for a reader that must never change the directory (the
+ * notifier reading the live log): files open O_RDONLY; open with
+ * GT_FILE_CREATE, rename and unlink are GT_ERR_INVAL; pwrite and ftruncate
+ * on a handle fail with GT_ERR_IO. Same errors otherwise. */
+gt_status gt_file_ops_linux_readonly(const char *dir, const gt_file_ops **ops_out,
+                                     void **ctx_out);
+
 #endif

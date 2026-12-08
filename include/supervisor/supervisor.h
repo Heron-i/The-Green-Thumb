@@ -85,7 +85,8 @@ const gt_sup_proc_ops *gt_sup_proc_ops_linux(void);
 #define GT_SUP_EXEC_FAILED_CODE     127     /* exit code = failed start */
 #define GT_SUP_UNKILLABLE_REPORT_MS 5000u   /* report unreaped SIGKILLed child this often */
 
-/* Room for everything one gt_sup_step can report with all four children. */
+/* Room for everything one gt_sup_step usually reports with all five
+ * children (a step stops early rather than overflow it; supervisor.c). */
 #define GT_SUP_STEP_EVENTS_MAX 16u
 
 /* Shutdown: SIGKILL a child still running this long after SIGTERM. */
@@ -189,7 +190,7 @@ const char  *gt_sup_event_name(gt_sup_event_kind kind);
 /* The event's log level. NULL gives GT_LOG_ERROR. */
 gt_log_level gt_sup_event_level(const gt_sup_event *event);
 
-/* "storage", "hub", "light", "soil", or "unknown". Never NULL. */
+/* "storage", "hub", "light", "soil", "notify", or "unknown". Never NULL. */
 const char  *gt_sup_child_name(uint8_t child_id);
 
 /* Write the event's "key=value ..." fields into buffer, '\0'-terminated.
