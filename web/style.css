@@ -138,6 +138,17 @@ body {
   position: absolute; top: -3px; width: 4px; height: 18px;
   background: var(--text); border-radius: 2px; transform: translateX(-2px);
 }
+/* light gauge: dark | indirect | full sun, same layout as the soil gauge */
+.gauge-zone.dark { background: #a7adb8; flex: 1; }
+.gauge-zone.indirect { background: #f3e3a1; flex: 2; }
+.gauge-zone.full { background: #f2c14e; flex: 1; }
+/* the 7-day report's soil gauge: the band from the driest to the wettest reading */
+.gauge-range {
+  position: absolute; top: 0; height: 100%;
+  background: rgba(0, 0, 0, 0.35); border-radius: 6px; min-width: 4px;
+}
+.facts dd .gauge, .facts dd .progress { margin: 4px 0 2px; }
+.facts dd .note { margin: 4px 0 0; }
 .gauge-labels { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
 
 /* light: today's progress toward the target, and 7 daily bars */

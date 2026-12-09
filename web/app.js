@@ -135,19 +135,27 @@ function dayReport(panel, day, data) {
   verdict.dataset.verdict = day.verdict;
   panel.append(verdict);
 
+  // Each row: a bar (when there is data) with a one-line caption under it.
   const facts = el("dl", "facts");
-  const light = day.light
-    ? Math.round(day.light.lux_hours).toLocaleString() + " of " +
+  const light = el("dd");
+  if (day.light) {
+    light.append(lightBar(day.light.lux_hours, data.target_lux_hours), el("p", "note",
+      Math.round(day.light.lux_hours).toLocaleString() + " of " +
       data.target_lux_hours.toLocaleString() + " lux-hours (" + day.light.covered_pct +
-      "% of the day" + (day.verdict === "in_progress" ? " so far" : "") + " measured)"
-    : "No light readings";
-  facts.append(el("dt", "", "Light"), el("dd", "", light));
-  const soil = day.soil
-    ? "Driest " + day.soil.min + ", wettest " + day.soil.max + " (dry below " + data.dry_raw +
-      ", wet above " + data.wet_raw + "). " + day.soil.dry_pct + "% of readings too dry, " +
-      day.soil.wet_pct + "% too wet."
-    : "No soil readings";
-  facts.append(el("dt", "", "Soil"), el("dd", "", soil));
+      "% of the day" + (day.verdict === "in_progress" ? " so far" : "") + " measured)"));
+  } else {
+    light.textContent = "No light readings";
+  }
+  facts.append(el("dt", "", "Light"), light);
+  const soil = el("dd");
+  if (day.soil) {
+    soil.append(soilRangeGauge(day.soil.min, day.soil.max, data), el("p", "note",
+      "Driest " + day.soil.min + ", wettest " + day.soil.max + ". " + day.soil.dry_pct +
+      "% of readings too dry, " + day.soil.wet_pct + "% too wet."));
+  } else {
+    soil.textContent = "No soil readings";
+  }
+  facts.append(el("dt", "", "Soil"), soil);
   panel.append(facts);
 }
 
@@ -250,6 +258,50 @@ function soilPercent(raw, dry, wet) {
   return Math.max(0, Math.min(100, percent));
 }
 
+// Where a lux reading sits on the light gauge (0..100%), on a log scale
+// because light spans 1 to ~55,000 lux: dark (below 1,000 lux) takes 0-25%,
+// indirect (1,000-10,000) 25-75%, full sun (10,000 up to the sensor's top) 75-100%.
+const LUX_INDIRECT = 1000;
+const LUX_FULL = 10000;
+const LUX_TOP = 54612;   // the BH1750's largest reading (65535 / 1.2)
+
+function luxPercent(lux) {
+  let percent;
+  if (lux < LUX_INDIRECT) percent = 25 * Math.log10(Math.max(1, lux)) / Math.log10(LUX_INDIRECT);
+  else if (lux < LUX_FULL) percent = 25 + 50 * Math.log10(lux / LUX_INDIRECT) / Math.log10(LUX_FULL / LUX_INDIRECT);
+  else percent = 75 + 25 * Math.log10(lux / LUX_FULL) / Math.log10(LUX_TOP / LUX_FULL);
+  return Math.max(0, Math.min(100, percent));
+}
+
+// A bar filling toward the light target, like the Light card's "today" bar.
+function lightBar(luxHours, target) {
+  const bar = el("div", "progress");
+  const fill = el("div", "progress-fill");
+  const share = target > 0 ? luxHours / target : 0;
+  fill.style.width = Math.min(100, share * 100) + "%";
+  fill.classList.toggle("met", share >= 1);
+  bar.append(fill);
+  return bar;
+}
+
+// A soil gauge like the Soil card's, with a band from the driest (low) to
+// the wettest (high) raw reading of a day.
+function soilRangeGauge(low, high, data) {
+  const gauge = el("div", "gauge");
+  gauge.append(el("div", "gauge-zone dry"), el("div", "gauge-zone ok"), el("div", "gauge-zone wet"));
+  const left = soilPercent(low, data.dry_raw, data.wet_raw);
+  const right = soilPercent(high, data.dry_raw, data.wet_raw);
+  const band = el("div", "gauge-range");
+  band.style.left = left + "%";
+  band.style.width = (right - left) + "%";
+  gauge.append(band);
+  const labels = el("div", "gauge-labels");
+  labels.append(el("span", "", "Dry"), el("span", "", "Good"), el("span", "", "Wet"));
+  const wrap = el("div");
+  wrap.append(gauge, labels);
+  return wrap;
+}
+
 function renderSoil(section, data) {
   const soil = data.soil;
   const marker = field(section, "marker");
@@ -274,6 +326,9 @@ function renderLight(section, data) {
   const sun = data.sunlight;
   field(section, "value").textContent =
     light.lux === null ? "–" : Math.round(light.lux).toLocaleString() + " lux";
+  const marker = field(section, "marker");
+  marker.hidden = light.lux === null;
+  if (light.lux !== null) marker.style.left = luxPercent(light.lux) + "%";
   field(section, "today").textContent = Math.round(sun.today_lux_hours).toLocaleString() +
     " of " + sun.target_lux_hours.toLocaleString() + " lux-hours today (" +
     sun.today_covered_pct + "% of the day so far measured).";
