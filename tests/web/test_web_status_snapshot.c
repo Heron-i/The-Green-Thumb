@@ -5,7 +5,7 @@
  * offline by the rules in web_status.h, that the plant status follows the
  * active problems in priority order (no data at all, then a sensor
  * problem, needs water, overwatered, low light, ok), and that each active
- * problem is on the notification list with its SMS wording.
+ * problem is on the notification list with its gt_notify_msg_format wording.
  * Implements WSS-01 through WSS-09.
  *
  * What these tests cannot prove: that the wall clock on the Pi is right.

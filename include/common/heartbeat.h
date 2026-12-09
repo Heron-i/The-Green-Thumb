@@ -36,20 +36,19 @@
 
 /* Which process sent the beat: a process role, not a sensor. Kept apart
  * from gt_sensor_id (ipc.h) because storage and the hub have no sensor.
- * The values are also the start order (storage first; the notifier and the
- * web dashboard last: they only read what the others store, so they start
- * after them and stop first). 0 is deliberately not a valid id, so an
+ * The values are also the start order (storage first; the web dashboard
+ * last: it only reads what the others store, so it starts after them and
+ * stops first). 0 is deliberately not a valid id, so an
  * all-zero buffer never decodes. */
 typedef enum {
     GT_CHILD_STORAGE = 1,
     GT_CHILD_HUB     = 2,
     GT_CHILD_LIGHT   = 3,
     GT_CHILD_SOIL    = 4,
-    GT_CHILD_NOTIFY  = 5,   /* plant_notify (SMS) */
-    GT_CHILD_WEB     = 6    /* web_server (dashboard) */
+    GT_CHILD_WEB     = 5    /* web_server (dashboard) */
 } gt_child_id;
 
-#define GT_CHILD_COUNT 6   /* ids run 1..GT_CHILD_COUNT */
+#define GT_CHILD_COUNT 5   /* ids run 1..GT_CHILD_COUNT */
 
 typedef struct {
     uint8_t  type;       /* GT_HB_BEAT */
@@ -58,7 +57,7 @@ typedef struct {
     uint32_t progress;   /* work done so far, for the logs only: readings
                             taken (light, soil), messages accepted (hub),
                             records committed (storage), log records
-                            read (notify) */
+                            read (web) */
     uint32_t stall_ms;   /* ms since the child's background worker last
                             finished a pass (storage's flush thread);
                             0 for a child with one thread */

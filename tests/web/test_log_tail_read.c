@@ -1,8 +1,8 @@
-/* Unit tests for following the live log (src/notify/log_tail.c):
+/* Unit tests for following the live log (src/web/log_tail.c):
  * gt_log_tail_pass_ops reading new records pass after pass.
  *
- * Purpose: plant_notify analyses the readings stored since its last look,
- * every 60 s, without re-reading the whole log and without ever handing a
+ * Purpose: the web dashboard analyses the readings stored since its last look,
+ * every 10 s, without re-reading the whole log and without ever handing a
  * record to the analysis twice. The rules (log_tail.h):
  *   - a pass hands over every whole record past the cursor, in file order,
  *     and moves the cursor past them (offset, last_seq, last_timestamp_us);

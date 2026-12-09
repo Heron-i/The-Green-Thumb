@@ -1,2 +1,0 @@
-injection,target,mode,inject_us,old_pid,new_pid,exit_ms,detect_ms,ready_ms,fork_to_ready_ms,reconnect_ms,contained,reconnected
-#1,notify,kill,1796753963409545,548,630,7,,1065,10,,1,

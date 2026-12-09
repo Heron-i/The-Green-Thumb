@@ -1117,7 +1117,7 @@ SoakTargets.md path 3: messages a sensor already handed to the kernel die with a
 **Decided with E9 (2026-12-02):** `OOMScoreAdjust=-500` for the whole service rather than storage alone (DESIGN.md's wording). Lowering one child's `oom_score_adj` needs root; the service runs as a normal user.
 
 ### Soak monitor (SoakTargets L5)
-`tools/soak_monitor.sh [-i SECONDS] [--once] OUT_CSV [LOG_DIR]` appends one CSV line every 60 s for `soak_report.sh` to read. Each line holds the time (UTC, epoch, uptime), `clk_tck`, NTP sync (O4), the service's state, SoC temperature and `get_throttled` flags, free disk space (O5), the log's size, segment count and newest segment, then for each of `sup`, `storage`, `hub`, `light` and `soil` its PID, cumulative utime/stime ticks, VmRSS and VmHWM. Values are raw, with no rates or pass/fail; a value it can't read is left empty. A new PID means the process restarted. Since 2026-12-08 a `notify` group (`plant_notify`) follows `soil` at the end of each line (empty without `-N`), so a CSV begun earlier needs a new file. CPU % over any span is Δ(utime + stime) / `clk_tck` / Δ`uptime_s`.
+`tools/soak_monitor.sh [-i SECONDS] [--once] OUT_CSV [LOG_DIR]` appends one CSV line every 60 s for `soak_report.sh` to read. Each line holds the time (UTC, epoch, uptime), `clk_tck`, NTP sync (O4), the service's state, SoC temperature and `get_throttled` flags, free disk space (O5), the log's size, segment count and newest segment, then for each of `sup`, `storage`, `hub`, `light` and `soil` its PID, cumulative utime/stime ticks, VmRSS and VmHWM. Values are raw, with no rates or pass/fail; a value it can't read is left empty. A new PID means the process restarted. From 2026-12-08 to 2026-12-09 a `notify` group (`plant_notify`) followed `soil`; it was removed with the SMS notifier, so a CSV begun in that window needs a new file. CPU % over any span is Δ(utime + stime) / `clk_tck` / Δ`uptime_s`.
 - The CSV must not go in `/var/lib/plantpi` (storage scans that directory; the script refuses). A restarted monitor appends to the same file without writing the header again.
 - Start (detached, so it survives the SSH session closing): `mkdir -p ~/soak` then `setsid nohup ~/The-Green-Thumb/tools/soak_monitor.sh ~/soak/monitor.csv > ~/soak/monitor.out 2>&1 < /dev/null &`
 - Check: `tail -n 3 ~/soak/monitor.csv`. Errors, if any, go to `~/soak/monitor.out`.
@@ -1254,44 +1254,28 @@ In every run, no PID changed and there were no restarts or heartbeat faults.
    - *Protocol fuzz*: 10,000 messages.
    - C6 S3.
 
-## SMS notifications and watering detection (`plant_notify`)
+## Plant notifications and watering detection (web dashboard)
 
 ### Goal
-Text the plant's carer when the plant needs something, when it is watered, and when things are back to normal, without ever disturbing the sensor pipeline. Until now the alerts existed only in `plant_analyze`, run by hand on a stored log.
+Tell the plant's carer when the plant needs water, when it should move into more light, and when it has been watered, without ever disturbing the sensor pipeline. The notifications are shown on the web dashboard's **Notifications** card (what holds right now) and **Notification history** card (`notes/Web-Dashboard.md`).
 
-`plant_notify` is a fifth supervised child (`GT_CHILD_NOTIFY`, started with `supervisor_main -N DIR`). Every 60 s it reads the log's new records (read only) and feeds them to two pure engines:
-- the existing analysis engine (`analysis.c`);
-- a new watering detector (`watering_detect.c`).
+`web_server` reads the log's new records every 10 s (read only, through `src/web/log_tail.c`) and feeds them to two pure engines, the same ones `plant_analyze` uses:
+- the analysis engine (`analysis.c`);
+- the watering detector (`watering_detect.c`).
 
-What they find goes through a notification policy into a saved outbox, which sends one text at a time through Twilio, using a `curl` child process.
+`src/web/web_status.c` turns what they find into notifications, and `src/web/notify_msg.c` words them.
 
-### Decisions (SMS)
-| Question | Decision | Why |
-|---|---|---|
-| Provider | Twilio, REST `Messages.json` | Verified trial numbers make a real end-to-end test free |
-| HTTPS client | The `curl` program in a child process (`curl -K -`), not libcurl | No new library to link. The child can be killed at any moment, so a hung network can never stall the notifier's loop or its heartbeat |
-| Secrets | `/etc/green-thumb/sms.conf` (root, 600), handed to the service by systemd `LoadCredential=sms:` and read from `CREDENTIALS_DIRECTORY/sms` | Never in the repo, argv or a log. The token reaches curl on its standard input (the `-K -` options); phone numbers are logged masked (`***1234`) |
-| Process | One new child for analysis, detection and sending; it starts last and stops first | It only reads what the others store. A crash or hang in it restarts only it (Mechanism E) |
-| Log access | `gt_file_ops_linux_readonly`: opens with `O_RDONLY`; create, rename and delete are refused | It can never change the log (Mechanism D) |
-| Its own state | `/var/lib/plantpi-notify/notify.state`, 1132 B with a CRC, written to a temp file, fsynced and renamed, then the directory fsynced | Survives restarts and power cuts; separate from the log |
-| At most once | A text is saved as "in flight" before curl starts. A text still in flight at the next start is logged `sms_uncertain` and dropped | A crash mid-send may lose a text but never sends it twice |
-| Restart | Re-read the newest 4 days (the too-wet rule needs 48 h of history). Records up to the saved cursor are *replay*: they rebuild the engines' state but are never texted. On a first run (no state) everything already in the log is replay | A restart never repeats or back-fills texts |
-| Missing settings | Log `notify_config_missing` once and keep running. Texts queue and fail to start, so they wait up to 24 h for a restart with good settings | No restart storm, and no texts lost to a typo fixed within the day |
-| Network | No `After=network-online.target`. Each send runs curl with `connect-timeout 10` and `max-time 20`, and is killed at 25 s. Retries after 1, 5, 15 and 60 min, then hourly; given up after 24 h (`sms_gave_up`) | The sensors never wait for Wi-Fi; a dead network only delays texts |
+### What the page shows
+| Notification (exact start) | When |
+|---|---|
+| "the soil is dry (reading R, dry below D). Time to water your plant." | engine `soil_dry`, while it holds |
+| "time to water NAME. It needs water every N days …" | the plant profile's every-N-days count is due (never while the soil is too wet) |
+| "the soil has stayed too wet for over 48 h …" | engine `soil_overwatered`, while it holds |
+| "your plant got too little light on DATE … Try a brighter spot." | engine `low_light`, on the day after the day it judged |
+| "watering detected (moisture A -> B)." | detector WATERED, for 24 h |
+| "the light/soil sensor has sent no data for N min. Check its cable." | the sensor is offline |
 
-### What gets texted
-| Text (exact start) | When | Guard |
-|---|---|---|
-| "the soil is dry (reading R, dry below D). Time to water your plant." | engine `soil_dry` | once per crossing; 6 h cooldown per kind |
-| "the soil has stayed too wet for over 48 h …" | engine `soil_overwatered` | once per crossing; 6 h cooldown |
-| "your plant got too little light on DATE …" | engine `low_light` | at most once per UTC day. `analysis_insufficient_data` is logged, never texted |
-| "watering detected (moisture A -> B)." (plus "The soil is back in the recommended range." when it ended a dry spell) | detector WATERED | one per watering session (2 h lockout). A dry clear within 10 min is folded into this text |
-| "soil moisture is back in the recommended range" / "the soil is no longer too wet" | `soil_dry_cleared` / `soil_overwatered_cleared` | only if the problem text was sent; if the problem text was still queued, both are dropped (`superseded`) |
-| "the light/soil sensor has sent no data for N min. Check its cable." / "… is sending data again." | engine `sensor_offline` held for 10 min of log time / `sensor_online` | a shorter blip is `debounce`; recovery only after a sent offline text |
-| "no new readings stored for 10 min …" / "readings are being stored again." | no new record for 10 min of monotonic time (a dead hub or storage) | once per silence |
-| "test message. Plant alerts by SMS are working." | `plant_notify -t` | — |
-
-Every text starts "Green Thumb: " and is ASCII, at most 160 characters. A plant-care alert more than 2 h older than the wall clock (found after a long notifier outage) is `stale` and not texted.
+The history also keeps the "back in range" / "no longer too wet" / "sending data again" events. Every text starts "Green Thumb: " (the page strips it) and is ASCII, at most 160 characters.
 
 Watering detection (`include/analysis/watering_detect.h`):
 - **Baseline:** the median of the last 5 soil readings with no GAP between them.
@@ -1300,56 +1284,7 @@ Watering detection (`include/analysis/watering_detect.h`):
 - **Not waterings:** a spike that falls back is dropped. A soil GAP, or a GAP for all sensors, empties the baseline, so a rise across missing data is never a watering.
 - **Offline view:** `plant_analyze` prints the same events as `WATERED` lines.
 
-### Code map and steps
-| Step | What | Tests |
-|---|---|---|
-| N1 | Watering detector, `src/analysis/watering_detect.c`; `WATERED` lines in `plant_analyze` | AWI-01–04, AWD-01–07, AWS-01–05, AWG-01–05, AWL-01–04 |
-| N2 | Log tail over `gt_file_ops`, `src/notify/log_tail.c`: whole records only, partial tail waits, bad record skipped (after 3 passes at the tail), truncation rewinds, lost segment skipped, never feeds a seq twice | NTR-01–07, NTP-01–05, NTO-01–05, NTT-01–05 |
-| N3 | Texts and policy: `notify_msg.c`, `notify_policy.c` | NMS-01–07, NDD-01–07, NCD-01–04, NOF-01–06, NSL-01–05, NPS-01–06, NRC-01–08 |
-| N4 | Outbox and saved state: `notify_outbox.c`, `notify_state.c` | NOB-01–07, NRT-01–05, NSC-01–07, NSF-01–08 |
-| N5 | Transport: `sms_config.c`, `sms_curl.c`, `sms_spawn.c` | SCF-01–08, SCA-01–05, SCL-01–04, SSP-01–07 |
-| N6 | Read-only log layer (`storage_file.c`), `sms_transport.c`, the work loop `notify_runner.c`, the process `plant_notify_main.c` | SLB-11, STR-01–04, NRN-01–08, NRS-01–06 |
-| N7 | Fifth supervised child, `-N`, unit file, `install-service.sh`, `child_faults.sh` and `soak_monitor.sh` | SST-11, SDN-08, SUO-09, SRS-13 (now all five), SLG-02 |
+### History: the SMS notifier (removed 2026-12-09)
+From 2026-12-08 a fifth supervised child, `plant_notify` (`supervisor_main -N`), texted these alerts through Twilio. Getting texts delivered through the provider didn't work out, so the notifier was removed and the web page became the only place notifications appear. Removed with it: `src/notify/` (policy, outbox, saved state, Twilio transport, `plant_notify_main.c`) and their tests, the `-N` option, `GT_CHILD_NOTIFY` (`web` is now child 5), the unit file's `LoadCredential=sms:` and `/var/lib/plantpi-notify`, and the `notify` target of `child_faults.sh` and `soak_monitor.sh`. Kept and moved to `src/web/`: the log tail (`log_tail.c`, tests NTR, NTP, NTO, NTT) and the wording (`notify_msg.c`, NMS-01–07). SUO-09 now checks that an old `-N` is rejected; SST-11 and SDN-09 check that the dashboard starts last and stops first; SDN-08 was retired.
 
-All of these pass `make test`, `make asan` and `make memcheck` in WSL (151 test programs, 2026-12-08).
-
-### Set up on the Pi
-1. **Twilio:** make an account at console.twilio.com, verify your own phone number (a trial account can only text verified numbers) and get a Twilio number to send from. Note the Account SID and Auth Token from the console's front page.
-2. **Settings file** (from `~/The-Green-Thumb`):
-   ```
-   sudo mkdir -p /etc/green-thumb
-   sudo chmod 755 /etc/green-thumb
-   sudo nano /etc/green-thumb/sms.conf
-   sudo chown root:root /etc/green-thumb/sms.conf
-   sudo chmod 600 /etc/green-thumb/sms.conf
-   ```
-   The file holds four lines (format in `include/notify/sms_config.h`):
-   ```
-   TWILIO_ACCOUNT_SID=AC...
-   TWILIO_AUTH_TOKEN=...
-   TWILIO_FROM=+1...
-   NOTIFY_TO=+1...
-   ```
-3. **Test text:** `make supervisor`, then `sudo ./build/plant_notify -t -c /etc/green-thumb/sms.conf`. It exits 0 and logs `sms_sent … http=201` when Twilio took the message. A 401 means a wrong SID or token. `sudo` is only needed because the file is root's; the service itself never runs as root.
-4. **Install:** `tools/install-service.sh`. It checks `build/plant_notify` exists and that the file is `root 600`. Without the file it warns and installs without `LoadCredential=`, and the notifier then only logs. Then `sudo systemctl restart green-thumb`.
-5. **Check:** `sudo journalctl -u green-thumb --no-pager -n 40` shows `child_ready child=notify`, `notify_config_loaded to=***NNNN` and `notify_start`. Its texts and decisions are the `plant_notify` lines: `notify_queued`, `notify_suppressed reason=…`, `sms_attempt`, `sms_sent`, `sms_failed`.
-
-To try it without texting anyone: `./build/plant_notify -n LOG_DIR STATE_DIR` logs each text as `sms_dry_run`. `./build/plant_notify -n -r LOG_DIR` replays a recorded log from its start, with record times as "now", and logs what it would have sent.
-
-### Seen in WSL (2026-12-08)
-- **Supervisor run:** `supervisor_main -N` started storage → hub → light → soil → notify, each `child_ready`. With no settings file the notifier logged `notify_config_missing` and ran on. SIGTERM stopped notify → soil → light → hub → storage, every exit `cause=shutdown`.
-- **Kill campaign:** `child_faults.sh kill notify 1 --local` gave 0 failed checks: kill → `child_ready` 1065 ms, contained, `log_verify` PASS `lost=0`.
-
-### Evaluation on the Pi (not run yet)
-| # | Check | How | Target | Result |
-|---|---|---|---|---|
-| P1 | Real test text | `sudo ./build/plant_notify -t -c /etc/green-thumb/sms.conf` | text arrives; exit 0; `http=201` | ☐ |
-| P2 | Real watering | Service running with settings; water the dry pot | one "watering detected" text within about 5 min of the pour; one `watering_detected` line | ☐ |
-| P3 | Restart does not resend | After a sent text: `sudo systemctl restart green-thumb`, and separately `sudo kill -9` the `plant_notify` PID | no second text; `notify_replay_done` after each start | ☐ |
-| P4 | Network failure is isolated | Unplug the network (or block api.twilio.com) while a text is due, for 10 min, then restore it | `sms_failed` and retries, then one `sms_sent`; no `sensor_timeout`; `log_verify --sent 0..B` PASS `lost=0` | ☐ |
-| P5 | Fault isolation | `tools/child_faults.sh kill notify 20` and `tools/child_faults.sh stop notify 10` | 0 failed checks; only the notifier's PID changes | ☐ |
-| P6 | Missing data | Unplug the soil sensor for 15 min | one "soil sensor has sent no data" text and one "sending data again" text; no dry or watering text | ☐ |
-
-### Open items (SMS)
-1. **The thresholds** (dry 400, wet 1200, 6000 lux-hours) are still the analysis engine's placeholders until O6 and the soak set them. The texts use whatever `plant_notify -d / -w / -l` are given; the service gives none yet.
-2. **Scripted conditions on the Pi** (too wet for 48 h, low light) can't happen on demand on a real plant. The unit tests drive the real engine and detector through the policy (NDD-06, NRC-08, NRN-01). A replay on the Pi would need a synthetic-log generator, which doesn't exist yet.
+On a Pi that ran the notifier, after `tools/install-service.sh` the leftovers can be deleted: `sudo rm -r /etc/green-thumb /var/lib/plantpi-notify`.

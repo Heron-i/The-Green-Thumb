@@ -9,15 +9,14 @@
  *
  * Why it can't disturb the rest of Green Thumb (Mechanism E):
  *   - it reads the log directory with gt_file_ops_linux_readonly and the
- *     log tail (log_tail.h), exactly as plant_notify does: storage stays
+ *     log tail (log_tail.h): storage stays
  *     the only writer, and the tail copes with a live, growing log.
  *   - its history is rebuilt in memory on start by replaying the last
  *     GT_WEB_REPLAY_SEGMENTS days of the log. The one file it writes is
  *     the plant profile, in its own folder (-s), never in LOG_DIR.
  *   - it talks to no other process (no hub.sock / storage.sock), only to
  *     the supervisor's sup.sock for heartbeats.
- *   - it needs no network beyond the LAN and no SMS settings, so the page
- *     keeps working when texts can't be sent.
+ *   - it needs no network beyond the LAN.
  * A crash or hang here costs only the page: the supervisor restarts it.
  *
  * Usage: web_server [-p PORT] [-s PLANT_DIR] [-d dry] [-w wet] [-l lux_hours]
@@ -26,7 +25,7 @@
  *   -s          the folder for the plant profile (plant_store.h), e.g.
  *               /var/lib/plantpi-web; without it the page can't save a plant
  *   -d/-w/-l    soil dry and wet raw counts and low-light lux-hours, as in
- *               plant_analyze and plant_notify (until calibration sets
+ *               plant_analyze (until calibration sets
  *               the defaults). A saved plant's light choice replaces -l.
  *   LOG_DIR     storage's log directory (/var/lib/plantpi)
  *   WEB_DIR     the page's files: index.html, app.js, style.css (build/web)
@@ -72,7 +71,7 @@
 
 #define GT_WEB_DEFAULT_PORT      8080u
 #define GT_WEB_PASS_PERIOD_MS    10000u   /* storage commits about every 60 s */
-#define GT_WEB_PASS_RECORDS      20000u   /* as plant_notify: a short pass */
+#define GT_WEB_PASS_RECORDS      20000u   /* a short pass, so a beat is never long late */
 #define GT_WEB_REPLAY_SEGMENTS   7u       /* a week of history on start */
 #define GT_WEB_LOG_QUIET_US      (60ull * 1000000u)   /* client events: once a minute */
 #define LOOP_WAIT_MS             100
@@ -168,7 +167,7 @@ static int parse_args(int argc, char **argv, web_options *options)
         usage(argv[0]);
         return 0;
     }
-    /* The hysteresis band follows the calibration constants, as in plant_notify. */
+    /* The hysteresis band follows the calibration constants, as in plant_analyze. */
     cfg->hysteresis_raw = (cfg->soil_wet_raw - cfg->soil_dry_raw) * GT_ANALYSIS_HYSTERESIS_PCT / 100u;
     options->log_dir = argv[optind];
     options->web_dir = argv[optind + 1];
@@ -421,7 +420,7 @@ static void log_server_events(unsigned events, const gt_web_server *server, uint
     }
 }
 
-/* Log what gt_hb_client_tick reported, as plant_notify does. */
+/* Log what gt_hb_client_tick reported. */
 static void log_heartbeat_events(unsigned events, const gt_hb_client *client)
 {
     if (events & GT_HB_EV_SEND_ERROR) {

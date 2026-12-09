@@ -9,9 +9,8 @@
 #include "storage_io.h"
 
 /* Follow the live log: each pass hands the records stored since the last
- * pass to a callback, in log order. This is what lets plant_notify analyse
- * new readings every 60 s while storage keeps writing (DESIGN.md diagram:
- * "reads new records every 60 s").
+ * pass to a callback, in log order. This is what lets the web dashboard
+ * analyse new readings every 10 s while storage keeps writing.
  *
  * log_read.h reads a stopped log once, from the start. A live log is
  * different: storage may be halfway through writing a batch, a new day's

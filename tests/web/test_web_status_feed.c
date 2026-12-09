@@ -9,7 +9,7 @@
  * test_web_status_events.c.
  *
  * What these tests cannot prove: that the records come from the real log
- * in order. That is log_tail's job (tests/notify/test_log_tail*.c). */
+ * in order. That is log_tail's job (tests/web/test_log_tail*.c). */
 #include <math.h>
 
 #include "check.h"

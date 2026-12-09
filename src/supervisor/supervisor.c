@@ -40,8 +40,8 @@ static int child_id_valid(unsigned child_id)
 
 /* Register one child (supervisor.h). Only the argv pointer is stored;
  * the child starts on a later gt_sup_step, in child_id order (storage,
- * hub, light, soil, notify). A child never added is skipped, e.g. a run
- * with no soil sensor, or without -N (no notifier). */
+ * hub, light, soil, web). A child never added is skipped, e.g. a run
+ * with no soil sensor, or without -W (no dashboard). */
 gt_status gt_sup_add_child(gt_supervisor *supervisor, gt_child_id child_id, char *const argv[])
 {
     if (supervisor == NULL || argv == NULL || !child_id_valid((unsigned)child_id)) {

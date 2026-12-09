@@ -1,12 +1,12 @@
-/* Unit tests for the SMS texts (src/notify/notify_msg.c):
+/* Unit tests for the dashboard's notification texts (src/web/notify_msg.c):
  * gt_notify_msg_format and gt_notify_kind_name.
  *
- * Purpose: pin the exact wording the user receives for each condition the
- * task lists (dry soil, too wet, too little light, watering detected,
- * back in range, sensor unavailable and recovered, no data), and prove a
- * text can never overflow its buffer or one 160-character SMS, whatever
- * the numbers. The rules (notify_msg.h): plain ASCII, at most
- * GT_NOTIFY_SMS_MAX characters; GT_ERR_FULL (out = "") when it doesn't fit
+ * Purpose: pin the exact wording the user reads on the page for each
+ * condition (dry soil, too wet, too little light, watering detected, back
+ * in range, sensor unavailable and recovered), and prove a text can never
+ * overflow its buffer or the page's 160-character text, whatever the
+ * numbers. The rules (notify_msg.h): plain ASCII, at most
+ * GT_NOTIFY_TEXT_MAX characters; GT_ERR_FULL (out = "") when it doesn't fit
  * out_size; GT_ERR_INVAL for NULL args, an unknown kind, or a sensor kind
  * with no real sensor. Run under make test / asan / memcheck. Implements
  * NMS-01 through NMS-07. */
@@ -70,8 +70,8 @@ static void test_nms03_watering_text(void)
                           "The soil is back in the recommended range."));
 }
 
-/* ---- NMS-04: sensor and data texts, test message ---- */
-static void test_nms04_sensor_and_data_texts(void)
+/* ---- NMS-04: sensor texts ---- */
+static void test_nms04_sensor_texts(void)
 {
     CHECK(formats_as((gt_notify_msg){ .kind = GT_NOTIFY_SENSOR_OFFLINE,
                                       .sensor_id = GT_SENSOR_SOIL, .value = 10u },
@@ -80,18 +80,11 @@ static void test_nms04_sensor_and_data_texts(void)
     CHECK(formats_as((gt_notify_msg){ .kind = GT_NOTIFY_SENSOR_ONLINE,
                                       .sensor_id = GT_SENSOR_LIGHT },
                      "Green Thumb: the light sensor is sending data again."));
-    CHECK(formats_as((gt_notify_msg){ .kind = GT_NOTIFY_NO_DATA, .value = 10u },
-                     "Green Thumb: no new readings stored for 10 min. The monitor may be "
-                     "down; it restarts itself, so check it if this lasts."));
-    CHECK(formats_as((gt_notify_msg){ .kind = GT_NOTIFY_DATA_RESUMED },
-                     "Green Thumb: readings are being stored again."));
-    CHECK(formats_as((gt_notify_msg){ .kind = GT_NOTIFY_TEST },
-                     "Green Thumb: test message. Plant alerts by SMS are working."));
 }
 
-/* ---- NMS-05: largest numbers still fit one SMS ----
+/* ---- NMS-05: largest numbers still fit the page's text ----
  * Every kind with every number at UINT32_MAX (10 digits) and back in
- * range set: each text is at most GT_NOTIFY_SMS_MAX characters. */
+ * range set: each text is at most GT_NOTIFY_TEXT_MAX characters. */
 static void test_nms05_largest_numbers_fit(void)
 {
     /* Invariant: kinds below kind_index formatted within the limit. */
@@ -101,9 +94,9 @@ static void test_nms05_largest_numbers_fit(void)
                               .value2 = UINT32_MAX, .value3 = UINT32_MAX, .back_in_range = 1 };
         char text[256];
         CHECK_EQ(gt_notify_msg_format(&msg, text, sizeof text), GT_OK);
-        CHECK(strlen(text) <= GT_NOTIFY_SMS_MAX);
+        CHECK(strlen(text) <= GT_NOTIFY_TEXT_MAX);
     }
-    CHECK_EQ(GT_NOTIFY_SMS_MAX, 160u);
+    CHECK_EQ(GT_NOTIFY_TEXT_MAX, 160u);
 }
 
 /* ---- NMS-06: a buffer too small, and bad arguments ----
@@ -112,7 +105,7 @@ static void test_nms05_largest_numbers_fit(void)
  * (all) or 7 are GT_ERR_INVAL. */
 static void test_nms06_small_buffer_and_bad_args(void)
 {
-    gt_notify_msg msg = { .kind = GT_NOTIFY_TEST };
+    gt_notify_msg msg = { .kind = GT_NOTIFY_SENSOR_ONLINE, .sensor_id = GT_SENSOR_SOIL };
     char small[20];
     memset(small, 'x', sizeof small);
     CHECK_EQ(gt_notify_msg_format(&msg, small, sizeof small), GT_ERR_FULL);
@@ -142,9 +135,6 @@ static void test_nms07_kind_names(void)
     CHECK(strcmp(gt_notify_kind_name(GT_NOTIFY_WATERED), "watered") == 0);
     CHECK(strcmp(gt_notify_kind_name(GT_NOTIFY_SENSOR_OFFLINE), "sensor_offline") == 0);
     CHECK(strcmp(gt_notify_kind_name(GT_NOTIFY_SENSOR_ONLINE), "sensor_online") == 0);
-    CHECK(strcmp(gt_notify_kind_name(GT_NOTIFY_NO_DATA), "no_data") == 0);
-    CHECK(strcmp(gt_notify_kind_name(GT_NOTIFY_DATA_RESUMED), "data_resumed") == 0);
-    CHECK(strcmp(gt_notify_kind_name(GT_NOTIFY_TEST), "test") == 0);
     CHECK(gt_notify_kind_name(GT_NOTIFY_KIND_COUNT) == NULL);
 }
 
@@ -152,8 +142,8 @@ static const test_case_t tests[] = {
     { "NMS-01", "soil texts: dry, wet and back in range",   test_nms01_soil_texts },
     { "NMS-02", "low light names the judged day",           test_nms02_low_light_text },
     { "NMS-03", "watering, with and without back in range", test_nms03_watering_text },
-    { "NMS-04", "sensor, data and test texts",              test_nms04_sensor_and_data_texts },
-    { "NMS-05", "largest numbers still fit one SMS",        test_nms05_largest_numbers_fit },
+    { "NMS-04", "sensor offline and back online texts",     test_nms04_sensor_texts },
+    { "NMS-05", "largest numbers still fit the page text",  test_nms05_largest_numbers_fit },
     { "NMS-06", "buffer too small and bad args",            test_nms06_small_buffer_and_bad_args },
     { "NMS-07", "kind names for the log",                   test_nms07_kind_names },
 };

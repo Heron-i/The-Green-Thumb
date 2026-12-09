@@ -191,7 +191,7 @@ const char  *gt_sup_event_name(gt_sup_event_kind kind);
 /* The event's log level. NULL gives GT_LOG_ERROR. */
 gt_log_level gt_sup_event_level(const gt_sup_event *event);
 
-/* "storage", "hub", "light", "soil", "notify", or "unknown". Never NULL. */
+/* "storage", "hub", "light", "soil", "web", or "unknown". Never NULL. */
 const char  *gt_sup_child_name(uint8_t child_id);
 
 /* Write the event's "key=value ..." fields into buffer, '\0'-terminated.

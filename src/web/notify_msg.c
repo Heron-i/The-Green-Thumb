@@ -1,8 +1,9 @@
-/* The SMS texts (see notify_msg.h).
+/* The dashboard's notification texts (see notify_msg.h).
  *
- * Purpose: one place for the wording the user reads, so the policy and the
- * outbox only ever handle numbers. Each text is written with snprintf into
- * the caller's buffer and checked against one SMS segment. */
+ * Purpose: one place for the wording the user reads on the page, so the
+ * rest of the dashboard only ever handles numbers. Each text is written
+ * with snprintf into the caller's buffer and checked against
+ * GT_NOTIFY_TEXT_MAX. */
 #include "notify_msg.h"
 
 #include <stdio.h>
@@ -12,7 +13,7 @@
 
 static const char *const kind_names[GT_NOTIFY_KIND_COUNT] = {
     "soil_dry", "soil_dry_cleared", "soil_wet", "soil_wet_cleared", "low_light",
-    "watered", "sensor_offline", "sensor_online", "no_data", "data_resumed", "test",
+    "watered", "sensor_offline", "sensor_online",
 };
 
 const char *gt_notify_kind_name(gt_notify_kind kind)
@@ -58,7 +59,7 @@ static void judged_date(uint64_t event_us, char date_out[DATE_TEXT_MAX])
 /* snprintf's result says how long the text would have been; 1 if it fit. */
 static int fitted(int written, size_t out_size)
 {
-    return written >= 0 && (size_t)written < out_size && (size_t)written <= GT_NOTIFY_SMS_MAX;
+    return written >= 0 && (size_t)written < out_size && (size_t)written <= GT_NOTIFY_TEXT_MAX;
 }
 
 gt_status gt_notify_msg_format(const gt_notify_msg *msg, char *out, size_t out_size)
@@ -111,18 +112,6 @@ gt_status gt_notify_msg_format(const gt_notify_msg *msg, char *out, size_t out_s
         }
         written = snprintf(out, out_size, "Green Thumb: the %s sensor is sending data again.",
                            sensor);
-        break;
-    case GT_NOTIFY_NO_DATA:
-        written = snprintf(out, out_size, "Green Thumb: no new readings stored for %lu min. The "
-                           "monitor may be down; it restarts itself, so check it if this lasts.",
-                           value);
-        break;
-    case GT_NOTIFY_DATA_RESUMED:
-        written = snprintf(out, out_size, "Green Thumb: readings are being stored again.");
-        break;
-    case GT_NOTIFY_TEST:
-        written = snprintf(out, out_size, "Green Thumb: test message. Plant alerts by SMS are "
-                           "working.");
         break;
     default:
         return GT_ERR_INVAL;

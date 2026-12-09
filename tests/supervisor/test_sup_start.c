@@ -27,7 +27,7 @@ static char *const STORAGE_ARGV[] = { "storage_main", "/var/lib/plantpi", "/run/
 static char *const HUB_ARGV[]     = { "hub_main", "/run/plantpi/hub.sock", "/run/plantpi/storage.sock", NULL };
 static char *const LIGHT_ARGV[]   = { "light_sensor", "/run/plantpi/hub.sock", NULL };
 static char *const SOIL_ARGV[]    = { "soil_sensor", "/run/plantpi/hub.sock", NULL };
-static char *const NOTIFY_ARGV[]  = { "plant_notify", "/var/lib/plantpi", "/var/lib/plantpi-notify", NULL };
+static char *const WEB_ARGV[]     = { "web_server", "/var/lib/plantpi", "8080", NULL };
 
 /* Arbitrary supervisor start time (not 0, so a forgotten time shows). */
 #define START_MS 50000u
@@ -320,18 +320,18 @@ static void test_sst09_beats_routed_by_child(void)
     CHECK_EQ(supervisor.children[GT_CHILD_STORAGE].watch.has_beaten, 1);
 }
 
-/* ---- SST-11: the notifier starts last, after soil ----
- * All five registered (the service with -N): each child beats 100 ms
- * after it starts. plant_notify is spawned fifth, only after soil has
+/* ---- SST-11: the web dashboard starts last, after soil ----
+ * All five registered (the service with -W): each child beats 100 ms
+ * after it starts. web_server is spawned fifth, only after soil has
  * beaten, with its own argv; then nothing more starts. It reads what the
  * others store, so it comes up once they are all running. */
-static void test_sst11_notify_starts_last(void)
+static void test_sst11_web_starts_last(void)
 {
     gt_supervisor supervisor;
     fake_proc fake;
     gt_sup_event events[EVENT_CAPACITY];
     setup_all_children(&supervisor, &fake);
-    CHECK_EQ(gt_sup_add_child(&supervisor, GT_CHILD_NOTIFY, NOTIFY_ARGV), GT_OK);
+    CHECK_EQ(gt_sup_add_child(&supervisor, GT_CHILD_WEB, WEB_ARGV), GT_OK);
 
     uint64_t after_soil_ms = bring_up(&supervisor, 4);
     CHECK_EQ(fake.spawn_count, 4);
@@ -339,9 +339,9 @@ static void test_sst11_notify_starts_last(void)
 
     CHECK_EQ(gt_sup_step(&supervisor, after_soil_ms, events, EVENT_CAPACITY), 1u);
     CHECK_EQ(events[0].kind, GT_SUP_EV_START);
-    CHECK_EQ(events[0].child_id, GT_CHILD_NOTIFY);
-    CHECK(fake.spawned_argv[4] == NOTIFY_ARGV);
-    CHECK_EQ(beat_from(&supervisor, GT_CHILD_NOTIFY, after_soil_ms + 100u), 1);
+    CHECK_EQ(events[0].child_id, GT_CHILD_WEB);
+    CHECK(fake.spawned_argv[4] == WEB_ARGV);
+    CHECK_EQ(beat_from(&supervisor, GT_CHILD_WEB, after_soil_ms + 100u), 1);
     CHECK_EQ(gt_sup_step(&supervisor, after_soil_ms + 100u, events, EVENT_CAPACITY), 0u);
     CHECK_EQ(fake.spawn_count, 5);
 }
@@ -381,7 +381,7 @@ static const test_case_t tests[] = {
     {"SST-08", "a spawn error backs off 1 s, then retries", test_sst08_spawn_error_retries},
     {"SST-09", "beats reach only the child they name", test_sst09_beats_routed_by_child},
     {"SST-10", "NULL args and no event room are safe", test_sst10_null_and_no_room},
-    {"SST-11", "the notifier starts last, after soil", test_sst11_notify_starts_last},
+    {"SST-11", "the web dashboard starts last, after soil", test_sst11_web_starts_last},
 };
 
 int main(void)

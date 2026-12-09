@@ -3,11 +3,10 @@
  * gt_web_status_event.
  *
  * Purpose: prove every plant-care notification the issue lists reaches the
- * history with the same wording as its SMS (gt_notify_msg_format):
+ * history worded by gt_notify_msg_format:
  * watering reminders (soil_dry), overwatering, low light and its
  * not-enough-data variant, automatic watering detection, and sensor
- * failure and recovery. No SMS settings or network are involved, so the
- * page keeps working when texts can't be sent. Also that the history is a
+ * failure and recovery. No network is involved. Also that the history is a
  * ring of the newest GT_WEB_EVENTS_MAX events.
  * Implements WSE-01 through WSE-07.
  *

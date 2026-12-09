@@ -15,22 +15,23 @@
 
 #define PORT_MAX 65535ul
 
-/* optind is getopt's global "next argv index"; 1 restarts it at argv[1].
+/* optind is getopt's global "next argv index". Setting it to 0 (not 1)
+ * makes glibc's getopt fully start over: with 1 it keeps a hidden pointer
+ * into the previous argv when the last parse stopped on a bad option, and
+ * reads that stale memory on the next call (Valgrind, SUO-09 then SUO-10).
  * optarg is getopt's global pointer to the current option's value. */
 int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
 {
     memset(options, 0, sizeof *options);
     options->i2c_dev = "/dev/i2c-1";
-    optind = 1;
+    optind = 0;
 
     int option;
     unsigned long port = 0;
     /* Invariant: every option before optind has been applied. */
-    while ((option = getopt(argc, argv, "i:x:N:W:P:")) != -1) {
+    while ((option = getopt(argc, argv, "i:x:W:P:")) != -1) {
         if (option == 'i') {
             options->i2c_dev = optarg;
-        } else if (option == 'N') {
-            options->notify_state_dir = optarg;
         } else if (option == 'P') {
             options->plant_dir = optarg;
         } else if (option == 'W' && gt_parse_ulong(optarg, 1, PORT_MAX, &port)) {
@@ -85,7 +86,6 @@ int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths)
         { paths->hub_program,     options->bin_dir, "hub_main" },
         { paths->light_program,   options->bin_dir, "light_sensor" },
         { paths->soil_program,    options->bin_dir, "soil_sensor" },
-        { paths->notify_program,  options->bin_dir, "plant_notify" },
         { paths->web_program,     options->bin_dir, "web_server" },
         { paths->web_dir,         options->bin_dir, "web" },
     };
