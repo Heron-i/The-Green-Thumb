@@ -25,6 +25,10 @@ The full steps, what each text says and how the notifier behaves when the networ
 ## Web dashboard
 The Pi also serves a page that shows the plant's soil moisture, light, overall status, current notifications and their history. It refreshes itself every 15 s. It needs no internet, no cloud service and no SMS settings: any phone or computer on the same Wi-Fi can open it.
 
+**Your plant:** the first time you open the page it asks about the plant this Pi is watching: its name, how often it needs water (every 1 to 60 days) and how much light it likes (dark, indirect sunlight or full sunlight). The Pi remembers it, even after a restart. The page then shows the plant's name at the top, reminds you when it's time to water, and judges each day's light against that plant's needs. **Set a new plant** (top right) replaces it.
+
+**Last 7 days:** a row of day letters for the past week (today last). Tap a day to see its light against the plant's target and its soil moisture (driest, wettest, and how much of the day it was too dry or too wet). Days follow the Pi's time zone (`timedatectl` shows it; `sudo timedatectl set-timezone America/Denver` sets it).
+
 **Address:** `http://<hostname>.local:8080`, where `<hostname>` is the Pi's name (run `hostname` on the Pi to see it). For a Pi named `plantpi` that is `http://plantpi.local:8080`. If `.local` names don't work on your network or phone, use the Pi's IP address instead: `hostname -I` prints it, e.g. `http://192.168.1.42:8080`.
 
 To set it up or update it, on the Pi, from `~/The-Green-Thumb`:

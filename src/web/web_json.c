@@ -155,6 +155,60 @@ gt_status gt_web_json_status(const gt_web_snapshot *snapshot, char *out, size_t 
     return finish(&buf, len_out);
 }
 
+/* One report day: its date, verdict, light and soil (null when none). */
+static void put_report_day(json_buf *buf, const gt_web_report_day *day)
+{
+    put(buf, "{\"date\":\"%04d-%02u-%02u\",\"verdict\":\"%s\",\"light\":", day->year, day->month,
+        day->mday, gt_web_day_verdict_name(day->verdict));
+    if (day->has_light) {
+        put(buf, "{\"lux_hours\":%.1f,\"covered_pct\":%lu}", day->lux_hours,
+            (unsigned long)day->covered_pct);
+    } else {
+        put(buf, "null");
+    }
+    put(buf, ",\"soil\":");
+    if (day->soil_count > 0) {
+        put(buf, "{\"count\":%lu,\"min\":%lu,\"max\":%lu,\"dry_pct\":%lu,\"wet_pct\":%lu}",
+            (unsigned long)day->soil_count, (unsigned long)day->soil_min,
+            (unsigned long)day->soil_max, (unsigned long)day->dry_pct,
+            (unsigned long)day->wet_pct);
+    } else {
+        put(buf, "null");
+    }
+    put(buf, "}");
+}
+
+gt_status gt_web_json_plant(const gt_web_snapshot *snapshot, char *out, size_t out_size,
+                            size_t *len_out)
+{
+    if (snapshot == NULL || out == NULL || out_size == 0 || len_out == NULL) {
+        return GT_ERR_INVAL;
+    }
+    json_buf buf = { .out = out, .size = out_size };
+    put(&buf, "{\"api\":%d,\"profile\":", GT_WEB_JSON_API);
+    if (snapshot->has_profile) {
+        const gt_plant_profile *profile = &snapshot->profile;
+        const char *light = gt_plant_light_name(profile->light);
+        put(&buf, "{\"name\":");
+        put_string(&buf, profile->name);
+        put(&buf, ",\"water_days\":%lu,\"light\":\"%s\",\"set_ms\":%llu}",
+            (unsigned long)profile->water_days, light != NULL ? light : "indirect",
+            to_ms(profile->set_us));
+    } else {
+        put(&buf, "null");
+    }
+    put(&buf, ",\"target_lux_hours\":%.0f,\"dry_raw\":%lu,\"wet_raw\":%lu,\"report\":[",
+        snapshot->low_light_lux_hours, (unsigned long)snapshot->soil_dry_raw,
+        (unsigned long)snapshot->soil_wet_raw);
+    /* Invariant: report days 0..index-1 have been written, comma-separated. */
+    for (uint32_t index = 0; index < GT_WEB_REPORT_DAYS; index++) {
+        put(&buf, "%s", index == 0 ? "" : ",");
+        put_report_day(&buf, &snapshot->report[index]);
+    }
+    put(&buf, "]}");
+    return finish(&buf, len_out);
+}
+
 gt_status gt_web_json_history(const gt_web_status *status, char *out, size_t out_size,
                               size_t *len_out)
 {

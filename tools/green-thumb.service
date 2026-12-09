@@ -29,13 +29,15 @@ Type=notify
 NotifyAccess=main
 # -W 8080: the dashboard's port. 8080 needs no special rights (ports below
 # 1024 would need a capability every child would inherit).
-ExecStart=@REPO@/build/supervisor_main -N /var/lib/plantpi-notify -W 8080 @REPO@/build /var/lib/plantpi /run/plantpi
+# -P: the dashboard's folder for the plant profile the user sets up on the page.
+ExecStart=@REPO@/build/supervisor_main -N /var/lib/plantpi-notify -W 8080 -P /var/lib/plantpi-web @REPO@/build /var/lib/plantpi /run/plantpi
 
 # systemd creates /run/plantpi (emptied at each boot), /var/lib/plantpi
-# (kept: the log) and /var/lib/plantpi-notify (kept: plant_notify's sent
-# and queued texts) owned by User=, before ExecStart.
+# (kept: the log), /var/lib/plantpi-notify (kept: plant_notify's sent
+# and queued texts) and /var/lib/plantpi-web (kept: the plant profile)
+# owned by User=, before ExecStart.
 RuntimeDirectory=plantpi
-StateDirectory=plantpi plantpi-notify
+StateDirectory=plantpi plantpi-notify plantpi-web
 
 # The SMS settings (Twilio account, token, numbers): root-only on disk,
 # handed to this service alone as $CREDENTIALS_DIRECTORY/sms, which

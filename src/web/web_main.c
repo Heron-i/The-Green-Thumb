@@ -11,19 +11,23 @@
  *   - it reads the log directory with gt_file_ops_linux_readonly and the
  *     log tail (log_tail.h), exactly as plant_notify does: storage stays
  *     the only writer, and the tail copes with a live, growing log.
- *   - it writes no file at all; its history is rebuilt in memory on start
- *     by replaying the last GT_WEB_REPLAY_SEGMENTS days of the log.
+ *   - its history is rebuilt in memory on start by replaying the last
+ *     GT_WEB_REPLAY_SEGMENTS days of the log. The one file it writes is
+ *     the plant profile, in its own folder (-s), never in LOG_DIR.
  *   - it talks to no other process (no hub.sock / storage.sock), only to
  *     the supervisor's sup.sock for heartbeats.
  *   - it needs no network beyond the LAN and no SMS settings, so the page
  *     keeps working when texts can't be sent.
  * A crash or hang here costs only the page: the supervisor restarts it.
  *
- * Usage: web_server [-p PORT] [-d dry] [-w wet] [-l lux_hours] LOG_DIR WEB_DIR
+ * Usage: web_server [-p PORT] [-s PLANT_DIR] [-d dry] [-w wet] [-l lux_hours]
+ *                   LOG_DIR WEB_DIR
  *   -p          TCP port (default 8080), on every interface
+ *   -s          the folder for the plant profile (plant_store.h), e.g.
+ *               /var/lib/plantpi-web; without it the page can't save a plant
  *   -d/-w/-l    soil dry and wet raw counts and low-light lux-hours, as in
  *               plant_analyze and plant_notify (until calibration sets
- *               the defaults)
+ *               the defaults). A saved plant's light choice replaces -l.
  *   LOG_DIR     storage's log directory (/var/lib/plantpi)
  *   WEB_DIR     the page's files: index.html, app.js, style.css (build/web)
  *
@@ -31,10 +35,13 @@
  * pass (sooner while a pass says more are waiting; each pass reads at most
  * GT_WEB_PASS_RECORDS, so a beat is never long late), answer whatever
  * clients are ready, beat on sup.sock about once a second, until SIGTERM
- * or SIGINT.
+ * or SIGINT. After a new plant is saved, the status starts over with its
+ * light target and the log is replayed again, as on start.
  *
  * Log lines go to stderr in gt_log_format's format, component "web":
- *   web_start, web_stop, web_listen_error, web_log_read_error /
+ *   web_start, web_stop, web_listen_error, web_plant_loaded / web_plant_none
+ *   / web_plant_load_error, web_plant_saved / web_plant_save_error,
+ *   web_log_read_error /
  *   web_log_read_ok, web_client_refused, web_request_bad,
  *   web_write_error, web_accept_error. The client ones are logged at most
  *   once a minute each (with counts), so a noisy client can't flood the
@@ -55,6 +62,8 @@
 #include "http_req.h"
 #include "log_tail.h"
 #include "parse_num.h"
+#include "plant_profile.h"
+#include "plant_store.h"
 #include "storage.h"
 #include "storage_io.h"
 #include "web_json.h"
@@ -72,14 +81,18 @@
 typedef struct {
     unsigned long   port;
     gt_analysis_cfg analysis_cfg;
+    const char     *plant_dir;      /* NULL: no -s, the page can't save a plant */
     const char     *log_dir;
     const char     *web_dir;
 } web_options;
 
-/* Everything respond() needs. */
+/* Everything respond() needs, and what it asks the loop to do. */
 typedef struct {
-    gt_web_status *status;
-    const char    *web_dir;
+    gt_web_status    *status;
+    const char       *web_dir;
+    const char       *plant_dir;
+    int               restart_pending;  /* a new plant was saved: start over */
+    gt_plant_profile  saved;            /* that plant */
 } web_context;
 
 /* The write end of the stop pipe, for the signal handler. */
@@ -124,8 +137,10 @@ static void install_signals(void)
 
 static void usage(const char *program)
 {
-    fprintf(stderr, "usage: %s [-p PORT] [-d dry] [-w wet] [-l lux_hours] LOG_DIR WEB_DIR\n"
-                    "  e.g. %s -p 8080 /var/lib/plantpi build/web\n", program, program);
+    fprintf(stderr, "usage: %s [-p PORT] [-s PLANT_DIR] [-d dry] [-w wet] [-l lux_hours] "
+                    "LOG_DIR WEB_DIR\n"
+                    "  e.g. %s -p 8080 -s /var/lib/plantpi-web /var/lib/plantpi build/web\n",
+            program, program);
 }
 
 /* Read the arguments into *options. Returns 1, or 0 after printing usage. */
@@ -139,9 +154,10 @@ static int parse_args(int argc, char **argv, web_options *options)
     unsigned long value = 0;
     int ok = 1;
     /* Invariant: every option before optind has been applied. */
-    while (ok && (option = getopt(argc, argv, "p:d:w:l:")) != -1) {
+    while (ok && (option = getopt(argc, argv, "p:s:d:w:l:")) != -1) {
         switch (option) {
         case 'p': ok = gt_parse_ulong(optarg, 1, 65535, &options->port); break;
+        case 's': options->plant_dir = optarg; break;
         case 'd': ok = gt_parse_ulong(optarg, 0, 65535, &value); cfg->soil_dry_raw = (uint32_t)value; break;
         case 'w': ok = gt_parse_ulong(optarg, 1, 65535, &value); cfg->soil_wet_raw = (uint32_t)value; break;
         case 'l': ok = gt_parse_ulong(optarg, 0, 10000000, &value); cfg->low_light_lux_hours = (double)value; break;
@@ -190,23 +206,80 @@ static int read_page_file(const char *web_dir, const char *name, char *body, siz
     return 1;
 }
 
-/* gt_web_respond_fn: a page file, or the status / history JSON. */
-static void respond(void *ctx, gt_web_route route, char *body, size_t body_max,
+/* Answer `status_code` with a short plain-text reason the page shows. */
+static void respond_text(gt_web_response *response, int status_code, const char *text,
+                         char *body, size_t body_max)
+{
+    size_t length = strlen(text);
+    if (length > body_max) {
+        length = body_max;
+    }
+    memcpy(body, text, length);
+    response->status_code = status_code;
+    response->content_type = "text/plain; charset=utf-8";
+    response->body_len = length;
+}
+
+/* POST /api/plant: check and save the new plant, then ask the loop to
+ * start over with it. The page shows the error text of a refusal. */
+static void save_plant(web_context *context, const gt_http_request *request, char *body,
+                       size_t body_max, gt_web_response *response)
+{
+    if (context->plant_dir == NULL) {
+        respond_text(response, 503, "This dashboard was started without a folder for the "
+                     "plant profile (web_server -s).", body, body_max);
+        return;
+    }
+    gt_plant_profile profile;
+    if (gt_plant_profile_from_form(request->body, request->body_len, gt_wall_us(), &profile)
+        != GT_OK) {
+        respond_text(response, 400, "Please give the plant a name (1 to 32 characters), "
+                     "water every 1 to 60 days, and a light level.", body, body_max);
+        return;
+    }
+    char fields[96];
+    if (gt_plant_store_save(context->plant_dir, &profile) != GT_OK) {
+        snprintf(fields, sizeof fields, "errno=%d", errno);
+        log_line(GT_LOG_ERROR, "web_plant_save_error", fields);
+        respond_text(response, 500, "The plant couldn't be saved on the Pi.", body, body_max);
+        return;
+    }
+    snprintf(fields, sizeof fields, "water_days=%lu light=%s",
+             (unsigned long)profile.water_days, gt_plant_light_name(profile.light));
+    log_line(GT_LOG_INFO, "web_plant_saved", fields);
+    context->saved = profile;
+    context->restart_pending = 1;
+    const char *saved = "{\"api\":1,\"saved\":true}";
+    memcpy(body, saved, strlen(saved));
+    response->body_len = strlen(saved);
+}
+
+/* gt_web_respond_fn: a page file, the status / history / plant JSON, or a
+ * new plant to save. */
+static void respond(void *ctx, const gt_http_request *request, char *body, size_t body_max,
                     gt_web_response *response)
 {
     web_context *context = ctx;
+    gt_web_route route = request->route;
     response->status_code = 200;
     response->content_type = gt_web_route_type(route);
     response->body_len = 0;
+    if (route == GT_WEB_ROUTE_API_PLANT_SAVE) {
+        save_plant(context, request, body, body_max, response);
+        return;
+    }
     gt_status status = GT_ERR_INVAL;
     const char *file = gt_web_route_file(route);
+    static gt_web_snapshot snapshot;   /* static: a few KiB, kept off the stack */
     if (file != NULL) {
         status = read_page_file(context->web_dir, file, body, body_max, &response->body_len)
                      ? GT_OK : GT_ERR_IO;
     } else if (route == GT_WEB_ROUTE_API_STATUS) {
-        static gt_web_snapshot snapshot;   /* static: about 1.5 KiB, kept off the stack */
         gt_web_status_snapshot(context->status, gt_wall_us(), &snapshot);
         status = gt_web_json_status(&snapshot, body, body_max, &response->body_len);
+    } else if (route == GT_WEB_ROUTE_API_PLANT) {
+        gt_web_status_snapshot(context->status, gt_wall_us(), &snapshot);
+        status = gt_web_json_plant(&snapshot, body, body_max, &response->body_len);
     } else if (route == GT_WEB_ROUTE_API_HISTORY) {
         status = gt_web_json_history(context->status, body, body_max, &response->body_len);
     }
@@ -214,6 +287,49 @@ static void respond(void *ctx, gt_web_route route, char *body, size_t body_max,
         response->status_code = 500;   /* web_server.c writes the error text */
         response->body_len = 0;
     }
+}
+
+/* ---- the plant ---- */
+
+/* Read the saved plant into *profile_out, logging what happened. 1 if
+ * there is one. */
+static int load_plant(const char *plant_dir, gt_plant_profile *profile_out)
+{
+    if (plant_dir == NULL) {
+        return 0;
+    }
+    errno = 0;
+    gt_status status = gt_plant_store_load(plant_dir, profile_out);
+    char fields[96];
+    if (status == GT_OK) {
+        snprintf(fields, sizeof fields, "water_days=%lu light=%s",
+                 (unsigned long)profile_out->water_days, gt_plant_light_name(profile_out->light));
+        log_line(GT_LOG_INFO, "web_plant_loaded", fields);
+        return 1;
+    }
+    if (status == GT_ERR_IO && errno == ENOENT) {
+        log_line(GT_LOG_INFO, "web_plant_none", NULL);   /* the page will ask for one */
+        return 0;
+    }
+    snprintf(fields, sizeof fields, "status=%d errno=%d", (int)status, errno);
+    log_line(GT_LOG_WARN, "web_plant_load_error", fields);
+    return 0;
+}
+
+/* (Re)start *status for `profile` (or none): the base thresholds with the
+ * plant's light target. GT_OK, or GT_ERR_INVAL for bad base thresholds. */
+static gt_status start_status(gt_web_status *status, const gt_analysis_cfg *base_cfg,
+                              const gt_plant_profile *profile)
+{
+    gt_analysis_cfg cfg = *base_cfg;
+    if (profile != NULL) {
+        cfg.low_light_lux_hours = gt_plant_light_target(profile->light);
+    }
+    gt_status result = gt_web_status_init(status, &cfg);
+    if (result == GT_OK) {
+        gt_web_status_set_profile(status, profile);
+    }
+    return result;
 }
 
 /* ---- reading the log ---- */
@@ -323,10 +439,13 @@ static void log_heartbeat_events(unsigned events, const gt_hb_client *client)
 /* Run until SIGTERM / SIGINT. Returns the exit code. */
 static int serve(const web_options *options)
 {
-    static gt_web_status status;   /* static: about 12 KiB */
+    static gt_web_status status;   /* static: about 13 KiB */
     static gt_web_server server;   /* static: room for 8 whole replies */
     static gt_log_tail tail;
-    if (gt_web_status_init(&status, &options->analysis_cfg) != GT_OK) {
+    static web_context context;    /* static: respond() reaches it through ctx */
+    gt_plant_profile profile;
+    int has_plant = load_plant(options->plant_dir, &profile);
+    if (start_status(&status, &options->analysis_cfg, has_plant ? &profile : NULL) != GT_OK) {
         fprintf(stderr, "web_server: bad thresholds\n");
         return 2;
     }
@@ -336,8 +455,9 @@ static int serve(const web_options *options)
         fprintf(stderr, "web_server: can't open log directory %s\n", options->log_dir);
         return 1;
     }
-    web_context context = { .status = &status, .web_dir = options->web_dir };
-    char fields[2 * PATH_MAX_LEN];
+    context = (web_context){ .status = &status, .web_dir = options->web_dir,
+                             .plant_dir = options->plant_dir };
+    char fields[3 * PATH_MAX_LEN];
     if (gt_web_server_open(&server, (uint16_t)options->port, 0, respond, &context) != GT_OK) {
         snprintf(fields, sizeof fields, "port=%lu errno=%d", options->port, errno);
         log_line(GT_LOG_ERROR, "web_listen_error", fields);
@@ -354,8 +474,9 @@ static int serve(const web_options *options)
     stop_write_fd = stop_pipe[1];
     install_signals();
     place_tail(&tail, log_ops, log_ctx);
-    snprintf(fields, sizeof fields, "port=%u log_dir=%s web_dir=%s", (unsigned)server.port,
-             options->log_dir, options->web_dir);
+    snprintf(fields, sizeof fields, "port=%u log_dir=%s web_dir=%s plant_dir=%s",
+             (unsigned)server.port, options->log_dir, options->web_dir,
+             options->plant_dir != NULL ? options->plant_dir : "none");
     log_line(GT_LOG_INFO, "web_start", fields);
 
     /* Beats to the supervisor; started by hand (no GT_SUP_SOCK) it stays
@@ -372,6 +493,15 @@ static int serve(const web_options *options)
      * ready, and beat if a beat was due. */
     while (!stopping) {
         uint64_t mono_now_us = gt_monotonic_us();
+        if (context.restart_pending) {
+            /* A new plant: its light target changes every day's verdict,
+             * so start over and replay the log, as on start. The base
+             * thresholds were accepted at start, so this can't fail. */
+            context.restart_pending = 0;
+            start_status(&status, &options->analysis_cfg, &context.saved);
+            place_tail(&tail, log_ops, log_ctx);
+            next_pass_us = 0;
+        }
         if (mono_now_us >= next_pass_us) {
             int more = read_pass(&tail, log_ops, log_ctx, &status, &read_failing);
             next_pass_us = more ? mono_now_us : mono_now_us + GT_WEB_PASS_PERIOD_MS * 1000ull;

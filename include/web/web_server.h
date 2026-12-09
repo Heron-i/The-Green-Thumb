@@ -22,7 +22,7 @@
  *     error to count, never a SIGPIPE that would kill the process
  * The server knows nothing about plants: the caller's gt_web_respond_fn
  * fills in the body for each route (http_req.h). Errors (400 / 404 / 405
- * / 431) are answered here without calling it.
+ * / 413 / 431) are answered here without calling it.
  *
  * gt_web_server is large (each connection has room for a whole reply), so
  * declare it static. */
@@ -36,7 +36,7 @@
 
 /* What gt_web_server_handle saw this call; bits, combined with |. */
 #define GT_WEB_EV_REFUSED       0x01u   /* a connection over GT_WEB_CONN_MAX was closed */
-#define GT_WEB_EV_BAD_REQUEST   0x02u   /* a 400 or 431 was sent */
+#define GT_WEB_EV_BAD_REQUEST   0x02u   /* a 400, 413 or 431 was sent */
 #define GT_WEB_EV_TIMEOUT       0x04u   /* a connection ran out of time */
 #define GT_WEB_EV_WRITE_ERROR   0x08u   /* a reply couldn't be sent (client gone) */
 #define GT_WEB_EV_ACCEPT_ERROR  0x10u   /* accept() failed with a real error */
@@ -48,10 +48,12 @@ typedef struct {
     size_t      body_len;       /* bytes written into body */
 } gt_web_response;
 
-/* Fill body (at most body_max bytes) and *response for `route`, which is
- * always one of the five served routes. */
-typedef void (*gt_web_respond_fn)(void *ctx, gt_web_route route, char *body, size_t body_max,
-                                  gt_web_response *response);
+/* Fill body (at most body_max bytes) and *response for `request`, whose
+ * route is always one of the served routes (never NOT_FOUND or
+ * BAD_METHOD). A POST's body is in request->body (request->body_len
+ * bytes, not NUL-terminated). */
+typedef void (*gt_web_respond_fn)(void *ctx, const gt_http_request *request, char *body,
+                                  size_t body_max, gt_web_response *response);
 
 /* One client connection. fd -1 = free slot. */
 typedef struct {

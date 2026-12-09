@@ -9,36 +9,58 @@
  *
  * Purpose: keep the parsing (the part a stranger's bytes reach) pure and
  * tested, apart from the sockets in web_server.c. Only what the page needs:
- *   - GET only; any other method is answered 405.
+ *   - GET and POST only, and each path answers just one of them (the
+ *     route table); a wrong method is answered 405.
  *   - The path is matched against a fixed list (gt_web_route), so no
  *     request can name a file of its own choosing: "/../etc/passwd" is
  *     simply not on the list (404). A "?query" is ignored, so the page can
  *     add one to defeat caches.
- *   - Headers are read only to find where they end; there is no body.
+ *   - Headers are read only to find where they end and, for a POST, its
+ *     Content-Length. A POST must have one, of at most GT_HTTP_BODY_MAX
+ *     bytes, and is complete once that many body bytes have arrived
+ *     (anything after them is ignored). A GET has no body.
  *   - Every response is HTTP/1.0 with "Connection: close": one request per
  *     connection, so there is no keep-alive state to get wrong.
  * Pure: no sockets, no files. */
 
-#define GT_HTTP_REQ_MAX 2048u   /* a request (line + headers) larger than this is refused */
+#define GT_HTTP_REQ_MAX  2048u  /* a request (line + headers + body) larger than this is refused */
+#define GT_HTTP_BODY_MAX 512u   /* a POST body larger than this is refused (413) */
 
 typedef enum {
-    GT_HTTP_PARSE_MORE = 0,     /* no blank line yet: read more */
-    GT_HTTP_PARSE_DONE,         /* *route_out is set */
-    GT_HTTP_PARSE_BAD,          /* not an HTTP request line: answer 400 */
-    GT_HTTP_PARSE_TOO_BIG       /* GT_HTTP_REQ_MAX bytes and still no end: answer 431 */
+    GT_HTTP_PARSE_MORE = 0,     /* no blank line (or not all the body) yet: read more */
+    GT_HTTP_PARSE_DONE,         /* the route (and body) are set */
+    GT_HTTP_PARSE_BAD,          /* not an HTTP request line, or a POST with no
+                                 * sane Content-Length: answer 400 */
+    GT_HTTP_PARSE_TOO_BIG,      /* GT_HTTP_REQ_MAX bytes and still no end: answer 431 */
+    GT_HTTP_PARSE_BODY_TOO_BIG  /* Content-Length over GT_HTTP_BODY_MAX: answer 413 */
 } gt_http_parse_result;
 
 typedef enum {
-    GT_WEB_ROUTE_INDEX = 0,     /* "/" and "/index.html" */
-    GT_WEB_ROUTE_APP_JS,        /* "/app.js" */
-    GT_WEB_ROUTE_STYLE_CSS,     /* "/style.css" */
-    GT_WEB_ROUTE_API_STATUS,    /* "/api/status" */
-    GT_WEB_ROUTE_API_HISTORY,   /* "/api/history" */
+    GT_WEB_ROUTE_INDEX = 0,     /* GET "/" and "/index.html" */
+    GT_WEB_ROUTE_APP_JS,        /* GET "/app.js" */
+    GT_WEB_ROUTE_STYLE_CSS,     /* GET "/style.css" */
+    GT_WEB_ROUTE_API_STATUS,    /* GET "/api/status" */
+    GT_WEB_ROUTE_API_HISTORY,   /* GET "/api/history" */
+    GT_WEB_ROUTE_API_PLANT,     /* GET "/api/plant": the profile and 7-day report */
+    GT_WEB_ROUTE_API_PLANT_SAVE,/* POST "/api/plant": save a new plant (form body) */
     GT_WEB_ROUTE_NOT_FOUND,     /* anything else: 404 */
-    GT_WEB_ROUTE_BAD_METHOD     /* not GET: 405 */
+    GT_WEB_ROUTE_BAD_METHOD     /* a method the path doesn't answer: 405 */
 } gt_web_route;
 
-/* Look at the first `length` bytes received. NULL request or route_out is
+/* A parsed request. `body` points into the caller's request bytes (so it
+ * is valid only as long as they are); NULL and 0 when there is none. */
+typedef struct {
+    gt_web_route route;
+    const char  *body;
+    size_t       body_len;
+} gt_http_request;
+
+/* Look at the first `length` bytes received; on GT_HTTP_PARSE_DONE,
+ * *parsed_out is set. NULL request or parsed_out is GT_HTTP_PARSE_BAD. */
+gt_http_parse_result gt_http_parse_request(const char *request, size_t length,
+                                           gt_http_request *parsed_out);
+
+/* The same, keeping only the route. NULL request or route_out is
  * GT_HTTP_PARSE_BAD. */
 gt_http_parse_result gt_http_parse(const char *request, size_t length, gt_web_route *route_out);
 
@@ -46,7 +68,7 @@ gt_http_parse_result gt_http_parse(const char *request, size_t length, gt_web_ro
  * "app.js", "style.css"), or NULL for the others. */
 const char *gt_web_route_file(gt_web_route route);
 
-/* The Content-Type for a route ("text/html; charset=utf-8", ...). The JSON
+/* The Content-Type for a route ("text/html; charset=utf-8", ...). The API
  * routes are "application/json"; errors are "text/plain; charset=utf-8". */
 const char *gt_web_route_type(gt_web_route route);
 

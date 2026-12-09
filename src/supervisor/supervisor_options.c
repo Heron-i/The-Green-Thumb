@@ -26,11 +26,13 @@ int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
     int option;
     unsigned long port = 0;
     /* Invariant: every option before optind has been applied. */
-    while ((option = getopt(argc, argv, "i:x:N:W:")) != -1) {
+    while ((option = getopt(argc, argv, "i:x:N:W:P:")) != -1) {
         if (option == 'i') {
             options->i2c_dev = optarg;
         } else if (option == 'N') {
             options->notify_state_dir = optarg;
+        } else if (option == 'P') {
+            options->plant_dir = optarg;
         } else if (option == 'W' && gt_parse_ulong(optarg, 1, PORT_MAX, &port)) {
             options->web_port = optarg;   /* kept as text: it goes into the child's argv */
         } else if (option == 'x' && strcmp(optarg, "light") == 0) {

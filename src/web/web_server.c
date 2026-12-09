@@ -166,27 +166,31 @@ static unsigned accept_all(gt_web_server *server, uint64_t mono_now_us)
 /* Build the reply in conn->reply: an error answered here, or the caller's
  * body for a served route. */
 static unsigned build_reply(gt_web_server *server, gt_web_conn *conn,
-                            gt_http_parse_result result, gt_web_route route)
+                            gt_http_parse_result result, const gt_http_request *request)
 {
     unsigned events = 0;
-    gt_web_response response = { .status_code = 200, .content_type = gt_web_route_type(route) };
+    gt_web_response response = { .status_code = 200,
+                                 .content_type = gt_web_route_type(request->route) };
     const char *error_text = NULL;
     if (result == GT_HTTP_PARSE_BAD) {
         response.status_code = 400;
     } else if (result == GT_HTTP_PARSE_TOO_BIG) {
         response.status_code = 431;
-    } else if (route == GT_WEB_ROUTE_NOT_FOUND) {
+    } else if (result == GT_HTTP_PARSE_BODY_TOO_BIG) {
+        response.status_code = 413;
+    } else if (request->route == GT_WEB_ROUTE_NOT_FOUND) {
         response.status_code = 404;
-    } else if (route == GT_WEB_ROUTE_BAD_METHOD) {
+    } else if (request->route == GT_WEB_ROUTE_BAD_METHOD) {
         response.status_code = 405;
     } else {
-        server->respond(server->respond_ctx, route, server->body, sizeof server->body, &response);
+        server->respond(server->respond_ctx, request, server->body, sizeof server->body,
+                        &response);
         if (response.body_len > sizeof server->body || response.content_type == NULL) {
             response = (gt_web_response){ .status_code = 500 };
         }
     }
     if (response.status_code >= 400) {
-        if (response.status_code == 400 || response.status_code == 431) {
+        if (result != GT_HTTP_PARSE_DONE) {
             server->bad_requests++;
             events |= GT_WEB_EV_BAD_REQUEST;
         }
@@ -224,12 +228,13 @@ static unsigned read_request(gt_web_server *server, gt_web_conn *conn)
         return 0;
     }
     conn->request_len += (size_t)got;
-    gt_web_route route = GT_WEB_ROUTE_NOT_FOUND;
-    gt_http_parse_result result = gt_http_parse(conn->request, conn->request_len, &route);
+    gt_http_request request = { .route = GT_WEB_ROUTE_NOT_FOUND, .body = NULL, .body_len = 0 };
+    gt_http_parse_result result = gt_http_parse_request(conn->request, conn->request_len,
+                                                        &request);
     if (result == GT_HTTP_PARSE_MORE) {
         return 0;
     }
-    return build_reply(server, conn, result, route);
+    return build_reply(server, conn, result, &request);
 }
 
 /* Send as much of the reply as the socket takes; close when all is sent

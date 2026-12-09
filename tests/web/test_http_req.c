@@ -1,11 +1,12 @@
 /* Unit tests for the dashboard's HTTP request parsing and response header
- * (src/web/http_req.c): gt_http_parse, gt_web_route_file,
- * gt_web_route_type and gt_http_header.
+ * (src/web/http_req.c): gt_http_parse, gt_http_parse_request,
+ * gt_web_route_file, gt_web_route_type and gt_http_header.
  *
  * Purpose: this is the code a stranger's bytes reach first, so prove it
  * routes only the fixed list of paths, refuses other methods, malformed
- * and oversized requests, waits for a request split across reads, and
- * writes a correct header. Implements HTP-01 through HTP-07.
+ * and oversized requests, waits for a request split across reads, finds a
+ * POST's body only through a checked Content-Length, and writes a correct
+ * header. Implements HTP-01 through HTP-11.
  *
  * What these tests cannot prove: how a real browser's request looks. The
  * on-Pi check (phone opens the page) covers that. */
@@ -130,6 +131,79 @@ static void test_htp07_header_and_types(void)
     CHECK(strcmp(gt_web_route_type(GT_WEB_ROUTE_API_HISTORY), "application/json") == 0);
 }
 
+/* Parse a whole NUL-terminated request into *parsed. */
+static gt_http_parse_result parse_full(const char *request, gt_http_request *parsed)
+{
+    return gt_http_parse_request(request, strlen(request), parsed);
+}
+
+/* ---- HTP-08: GET /api/plant reads it, POST /api/plant saves with its body ---- */
+static void test_htp08_plant_routes(void)
+{
+    CHECK_EQ(route_of("/api/plant"), GT_WEB_ROUTE_API_PLANT);
+    gt_http_request parsed;
+    const char *post = "POST /api/plant HTTP/1.1\r\nHost: x\r\n"
+                       "Content-Type: application/x-www-form-urlencoded\r\n"
+                       "Content-Length: 13\r\n\r\nname=Fern&a=1";
+    CHECK_EQ(parse_full(post, &parsed), GT_HTTP_PARSE_DONE);
+    CHECK_EQ(parsed.route, GT_WEB_ROUTE_API_PLANT_SAVE);
+    CHECK_EQ(parsed.body_len, 13);
+    CHECK(parsed.body != NULL && memcmp(parsed.body, "name=Fern&a=1", 13) == 0);
+    CHECK(parse_full("GET /app.js HTTP/1.0\r\n\r\n", &parsed) == GT_HTTP_PARSE_DONE
+          && parsed.route == GT_WEB_ROUTE_APP_JS && parsed.body_len == 0);
+    CHECK(strcmp(gt_web_route_type(GT_WEB_ROUTE_API_PLANT), "application/json") == 0);
+    CHECK(strcmp(gt_web_route_type(GT_WEB_ROUTE_API_PLANT_SAVE), "application/json") == 0);
+}
+
+/* ---- HTP-09: a POST waits for its whole body; bytes past it are ignored ---- */
+static void test_htp09_post_waits_for_body(void)
+{
+    gt_http_request parsed;
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.1\r\ncontent-length: 9\r\n\r\nname=", &parsed),
+             GT_HTTP_PARSE_MORE);
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.0\ncontent-length:  9\n\nname=Ivy&junk",
+                        &parsed), GT_HTTP_PARSE_DONE);
+    CHECK_EQ(parsed.body_len, 9);
+    CHECK(memcmp(parsed.body, "name=Ivy&", 9) == 0);
+}
+
+/* ---- HTP-10: a POST without a sane Content-Length is refused ---- */
+static void test_htp10_post_length_checked(void)
+{
+    gt_http_request parsed;
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.1\r\n\r\nname=Ivy", &parsed), GT_HTTP_PARSE_BAD);
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.1\r\nContent-Length: ten\r\n\r\n", &parsed),
+             GT_HTTP_PARSE_BAD);
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.1\r\nContent-Length: -1\r\n\r\n", &parsed),
+             GT_HTTP_PARSE_BAD);
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.1\r\nContent-Length: 513\r\n\r\n", &parsed),
+             GT_HTTP_PARSE_BODY_TOO_BIG);
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n",
+                        &parsed), GT_HTTP_PARSE_BODY_TOO_BIG);
+    CHECK_EQ(parse_full("POST /api/plant HTTP/1.1\r\nX-Content-Length: 3\r\n\r\nabc", &parsed),
+             GT_HTTP_PARSE_BAD);
+    CHECK(strcmp(gt_http_reason(413), "Content Too Large") == 0);
+    CHECK_EQ(gt_http_parse_request("GET / HTTP/1.0\r\n\r\n", 18, NULL), GT_HTTP_PARSE_BAD);
+}
+
+/* ---- HTP-11: each path answers only its own method ---- */
+static void test_htp11_method_per_path(void)
+{
+    gt_http_request parsed;
+    CHECK_EQ(parse_full("POST /api/status HTTP/1.1\r\nContent-Length: 0\r\n\r\n", &parsed),
+             GT_HTTP_PARSE_DONE);
+    CHECK_EQ(parsed.route, GT_WEB_ROUTE_BAD_METHOD);
+    CHECK_EQ(parse_full("POST /nope HTTP/1.1\r\nContent-Length: 0\r\n\r\n", &parsed),
+             GT_HTTP_PARSE_DONE);
+    CHECK_EQ(parsed.route, GT_WEB_ROUTE_NOT_FOUND);
+    CHECK_EQ(parse_full("PUT /api/plant HTTP/1.1\r\nContent-Length: 0\r\n\r\n", &parsed),
+             GT_HTTP_PARSE_DONE);
+    CHECK_EQ(parsed.route, GT_WEB_ROUTE_BAD_METHOD);
+    CHECK_EQ(parse_full("POSTX /api/plant HTTP/1.1\r\nContent-Length: 0\r\n\r\n", &parsed),
+             GT_HTTP_PARSE_DONE);
+    CHECK_EQ(parsed.route, GT_WEB_ROUTE_BAD_METHOD);
+}
+
 static const test_case_t tests[] = {
     {"HTP-01", "each page and API path has its route", test_htp01_known_paths_route},
     {"HTP-02", "other paths are not found, .. included", test_htp02_other_paths_not_found},
@@ -138,6 +212,10 @@ static const test_case_t tests[] = {
     {"HTP-05", "malformed request lines are bad", test_htp05_malformed_is_bad},
     {"HTP-06", "2048 bytes with no end is too big", test_htp06_oversized_is_too_big},
     {"HTP-07", "the header and content types are exact", test_htp07_header_and_types},
+    {"HTP-08", "GET reads and POST saves /api/plant", test_htp08_plant_routes},
+    {"HTP-09", "a POST waits for its whole body", test_htp09_post_waits_for_body},
+    {"HTP-10", "a POST needs a sane Content-Length", test_htp10_post_length_checked},
+    {"HTP-11", "each path answers only its method", test_htp11_method_per_path},
 };
 
 int main(void)
