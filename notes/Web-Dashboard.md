@@ -5,18 +5,18 @@ How the dashboard is put together, and what was found about opening it automatic
 ## How it fits in
 
 - `web_server` (`src/web/web_main.c`) is the supervisor's sixth child (`GT_CHILD_WEB`). It starts last and stops first, and it beats on `sup.sock` like the others. It only runs when `supervisor_main` gets `-W PORT`; the unit passes `-W 8080`.
-- It reads `/var/lib/plantpi` read-only through the same log tail plant_notify uses (`include/notify/log_tail.h`). It has no socket to the hub or storage, so it cannot disturb collection, IPC, storage or SMS (Mechanism E).
+- It reads `/var/lib/plantpi` read-only through its log tail (`include/web/log_tail.h`). It has no socket to the hub or storage, so it cannot disturb collection, IPC or storage (Mechanism E).
 - The one file it writes is the plant profile, `/var/lib/plantpi-web/plant.conf` (`-P` to the supervisor, `-s` to web_server; systemd creates the folder). A save writes a temporary file, fsyncs it and renames it over the old one, so a power cut leaves the old plant or the new one, never half a file.
 - On start it replays the last 7 daily segments, so the history, the light bars and the 7-day report are back after a restart. Then it reads new records every 10 s. Saving a new plant starts the status over with that plant's light target and replays the log the same way.
 
 ## The plant profile and the 7-day report
 
 - **One plant per Pi.** The page's form (`POST /api/plant`, a form body of at most 512 B) sets a name (1 to 32 bytes, no control characters), water every 1 to 60 days, and a light choice. `GET /api/plant` returns the profile (null before setup) and the report.
-- **Light targets** (lux-hours a day): dark 1500, indirect 6000, full 15000 (`src/web/plant_profile.c`). The page judges each day's light against the chosen plant's target. The SMS low-light check keeps its own fixed threshold: texts don't read the profile.
+- **Light targets** (lux-hours a day): dark 1500, indirect 6000, full 15000 (`src/web/plant_profile.c`). The page judges each day's light against the chosen plant's target.
 - **Watering reminder:** "time to water" becomes due N days after the newer of the last watering the sensor detected and the moment the plant was set up. It is never shown while the soil is too wet. It makes the plant status "needs water", behind sensor problems.
-- **The report counts the Pi's local days** (TZ, through `localtime_r`), so the letters match the user's week. The analysis engine (and so the light bars and the SMS low-light check) still counts UTC days.
+- **The report counts the Pi's local days** (TZ, through `localtime_r`), so the letters match the user's week. The analysis engine (and so the light bars and the low-light notification) still counts UTC days.
 - For each day: lux-hours, the share of the day measured, a verdict (enough, low, too few readings to judge when under 90% was measured, or in progress for today), and the soil's driest and wettest readings with the share of readings below the dry and above the wet threshold.
-- Judgements come from the same analysis engine and watering detector as `plant_analyze` and `plant_notify`, with the same wording as the texts (`gt_notify_msg_format`). Because it does not depend on SMS, the page keeps working when texts can't be sent.
+- Judgements come from the same analysis engine and watering detector as `plant_analyze`. Every notification is worded by `gt_notify_msg_format` (`src/web/notify_msg.c`). The page is the only place notifications appear: the SMS notifier was removed on 2026-12-09 (`notes/Sensor-Pipeline.md`, *Plant notifications and watering detection*).
 - Code split (logic tested on a dev machine, sockets kept thin):
 
 | File | Does | Tests |
@@ -40,7 +40,6 @@ A captive portal is the "sign in to Wi-Fi" page a phone pops up when it joins a 
 To do this, the Pi would have to **be** the Wi-Fi network (an access point running `hostapd`) and also answer every name lookup (`dnsmasq` pointing everything at itself). That conflicts with how Green Thumb runs:
 
 - **Time:** the Pi has no real-time clock and gets its time from NTP over the home Wi-Fi (DESIGN.md, *Network / time*). As an access point it would be off the home network, so timestamps would drift, and storage would wait for clock sync after each boot.
-- **SMS:** texts go through Twilio over the internet. A Pi that is its own network has no internet route, unless it is set up with a second Wi-Fi interface and routing.
 - **The user's phone:** while connected to the Pi's network, the phone would lose internet (or keep switching away from it).
 - **Both Pis:** each Pi's network settings would have to change, which is risky to do remotely and differs between OS versions (NetworkManager vs. dhcpcd).
 

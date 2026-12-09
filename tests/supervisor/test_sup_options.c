@@ -188,29 +188,18 @@ static void test_suo08_hub_state_path(void)
     CHECK(text_is(paths.hub_state, "/run/plantpi/hub.state"));
 }
 
-/* ---- SUO-09: -N turns the notifier on, with its state dir ----
- * Without -N there is no state directory (the notifier isn't started);
- * -N DIR keeps DIR, still with exactly three directories after it, and
- * the notifier's program is <bin>/plant_notify. */
-static void test_suo09_notify_option(void)
+/* ---- SUO-09: the old -N (SMS notifier) option is rejected ----
+ * The SMS notifier was removed: notifications now live on the web page.
+ * An old unit file still passing -N must fail loudly at start, not run
+ * quietly without what it asked for. */
+static void test_suo09_old_notify_option_rejected(void)
 {
-    const char *const without_words[] = { "supervisor_main", "build", "/var/lib/plantpi",
-                                           "/run/plantpi", NULL };
-    const char *const with_words[] = { "supervisor_main", "-N", "/var/lib/plantpi-notify",
-                                       "build", "/var/lib/plantpi", "/run/plantpi", NULL };
+    const char *const old_words[] = { "supervisor_main", "-N", "/var/lib/plantpi-notify",
+                                      "build", "/var/lib/plantpi", "/run/plantpi", NULL };
     sample_args args;
     gt_sup_options options;
-    gt_sup_paths paths;
 
-    CHECK_EQ(parse_words(&args, without_words, &options), 1);
-    CHECK(options.notify_state_dir == NULL);
-
-    CHECK_EQ(parse_words(&args, with_words, &options), 1);
-    CHECK(text_is(options.notify_state_dir, "/var/lib/plantpi-notify"));
-    CHECK(text_is(options.bin_dir, "build"));
-    CHECK(text_is(options.run_dir, "/run/plantpi"));
-    CHECK_EQ(gt_sup_build_paths(&options, &paths), 1);
-    CHECK(text_is(paths.notify_program, "build/plant_notify"));
+    CHECK_EQ(parse_words(&args, old_words, &options), 0);
 }
 
 /* ---- SUO-10: -W turns the web dashboard on, with its port ----
@@ -285,7 +274,8 @@ static const test_case_t tests[] = {
     { "SUO-06", "each path is built from the right directory", test_suo06_paths_built },
     { "SUO-07", "a too-long directory name is refused", test_suo07_directory_too_long },
     { "SUO-08", "the hub's state file goes in RUN_DIR", test_suo08_hub_state_path },
-    { "SUO-09", "-N turns the notifier on, with its state dir", test_suo09_notify_option },
+    { "SUO-09", "the old -N (SMS notifier) option is rejected",
+      test_suo09_old_notify_option_rejected },
     { "SUO-10", "-W turns the dashboard on, with its port", test_suo10_web_option },
     { "SUO-11", "-P gives the dashboard its plant folder", test_suo11_plant_dir_option },
 };

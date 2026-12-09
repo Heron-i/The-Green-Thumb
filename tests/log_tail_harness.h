@@ -1,9 +1,9 @@
 #ifndef LOG_TAIL_HARNESS_H
 #define LOG_TAIL_HARNESS_H
 
-/* Shared setup for the log tail tests (tests/notify/test_log_tail_*.c).
+/* Shared setup for the log tail tests (tests/web/test_log_tail_*.c).
  *
- * The tail (src/notify/log_tail.c) reads segments through gt_file_ops, so
+ * The tail (src/web/log_tail.c) reads segments through gt_file_ops, so
  * a test builds real segments byte by byte in tests/fake_file.h with the
  * real encoders, then changes them between passes the way a live log
  * changes: storage appends records (tail_append), leaves half a record

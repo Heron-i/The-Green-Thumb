@@ -1,6 +1,6 @@
 /* Follow the live log, pass after pass (see log_tail.h).
  *
- * Purpose: give plant_notify each record storage has stored since its last
+ * Purpose: give the web dashboard each record storage has stored since its last
  * look, exactly once and in log order, while storage keeps appending,
  * rolls over at midnight, and after a power cut cuts the newest segment
  * back. Like log_read.c it reads through the gt_file_ops seam (pread at an

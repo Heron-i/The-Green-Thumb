@@ -1,5 +1,5 @@
 /* Unit tests for a live log that shrinks or repeats seqs
- * (src/notify/log_tail.c): storage recovery cutting the newest segment
+ * (src/web/log_tail.c): storage recovery cutting the newest segment
  * back, a wiped log, and duplicate seqs.
  *
  * Purpose: the notifier reads what storage has written, which after a

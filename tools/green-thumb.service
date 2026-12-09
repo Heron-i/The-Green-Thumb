@@ -2,8 +2,8 @@
 # "Supervisor itself crashes or hangs").
 #
 # systemd runs supervisor_main, which starts and watches storage, the hub,
-# the light and soil sensors, (-N) plant_notify, the SMS notifier, and
-# (-W) web_server, the dashboard on http://<hostname>.local:8080. This
+# the light and soil sensors, and (-W) web_server, the dashboard on
+# http://<hostname>.local:8080, which shows the plant's notifications. This
 # file makes the whole system survive an SSH session closing, a supervisor
 # crash or hang, and a reboot.
 #
@@ -13,13 +13,12 @@
 # (see Sensor-Pipeline.md, "Mechanism E: supervisor", Install on the Pi).
 
 [Unit]
-Description=Green Thumb plant monitor (supervisor, storage, hub, sensors, SMS, dashboard)
+Description=Green Thumb plant monitor (supervisor, storage, hub, sensors, dashboard)
 # Storage still waits up to 120 s for the clock on an empty log itself;
 # starting after time sync just makes that wait rare.
 # Deliberately no After=network-online.target: the sensors must never wait
-# for Wi-Fi. plant_notify retries texts by itself when the network is down,
-# and web_server listens on every interface, so it answers as soon as
-# Wi-Fi comes up.
+# for Wi-Fi. web_server listens on every interface, so it answers as soon
+# as Wi-Fi comes up.
 Wants=time-sync.target
 After=time-sync.target
 
@@ -30,21 +29,14 @@ NotifyAccess=main
 # -W 8080: the dashboard's port. 8080 needs no special rights (ports below
 # 1024 would need a capability every child would inherit).
 # -P: the dashboard's folder for the plant profile the user sets up on the page.
-ExecStart=@REPO@/build/supervisor_main -N /var/lib/plantpi-notify -W 8080 -P /var/lib/plantpi-web @REPO@/build /var/lib/plantpi /run/plantpi
+ExecStart=@REPO@/build/supervisor_main -W 8080 -P /var/lib/plantpi-web @REPO@/build /var/lib/plantpi /run/plantpi
 
 # systemd creates /run/plantpi (emptied at each boot), /var/lib/plantpi
-# (kept: the log), /var/lib/plantpi-notify (kept: plant_notify's sent
-# and queued texts) and /var/lib/plantpi-web (kept: the plant profile)
+# (kept: the log) and /var/lib/plantpi-web (kept: the plant profile)
 # owned by User=, before ExecStart.
 RuntimeDirectory=plantpi
-StateDirectory=plantpi plantpi-notify plantpi-web
+StateDirectory=plantpi plantpi-web
 
-# The SMS settings (Twilio account, token, numbers): root-only on disk,
-# handed to this service alone as $CREDENTIALS_DIRECTORY/sms, which
-# plant_notify reads. Never in this file or the repo. If the file is
-# missing systemd would refuse to start the whole service, so
-# install-service.sh leaves this line out then (the notifier only logs).
-LoadCredential=sms:/etc/green-thumb/sms.conf
 User=@USER@
 # /dev/i2c-1 belongs to group i2c on Raspberry Pi OS.
 SupplementaryGroups=i2c
@@ -54,10 +46,10 @@ Restart=always
 RestartSec=2
 # The supervisor pings about once a second; 10 s without one is a hang.
 WatchdogSec=10
-# Shutdown stops six children one by one, at most 5 s each (30 s).
+# Shutdown stops five children one by one, at most 5 s each (25 s).
 TimeoutStopSec=35
 # On stop, systemd SIGTERMs only the supervisor, which stops its children one
-# by one (web, notify, soil, light, hub, storage) so the hub drains into a
+# by one (web, soil, light, hub, storage) so the hub drains into a
 # running storage.
 # Anything still running at TimeoutStopSec is SIGKILLed with the whole group.
 # Not control-group (the default): that SIGTERMs every child at once and

@@ -17,9 +17,9 @@
  *   - the newest soil and light reading and when it was taken,
  *   - today's light total (lux-hours) and the last GT_WEB_DAYS full days',
  *   - its own analysis engine and watering detector (the same code
- *     plant_analyze and plant_notify use, so the page and the texts agree),
+ *     plant_analyze uses, so the page and the offline report agree),
  *   - a ring of the last GT_WEB_EVENTS_MAX events (alerts and waterings),
- *     each with the same wording as its SMS (gt_notify_msg_format),
+ *     each worded by gt_notify_msg_format (notify_msg.h),
  *   - each of the last GT_WEB_REPORT_DAYS local calendar days' light total
  *     and soil summary, for the 7-day report,
  *   - the plant profile, if the user has set one up (plant_profile.h).
@@ -28,7 +28,7 @@
  * notifications (including "time to water" every N days), one overall
  * plant status, and the 7-day report.
  *
- * Days: the analysis engine (and so the SMS low-light check) counts UTC
+ * Days: the analysis engine (and so the low-light notification) counts UTC
  * days. The 7-day report counts the Pi's local days instead (its TZ
  * setting, through localtime_r), so "Mon" on the page is the user's
  * Monday.
@@ -42,7 +42,7 @@
 #define GT_WEB_DAYS         7u
 #define GT_WEB_REPORT_DAYS  7u      /* the report: 6 finished days and today */
 #define GT_WEB_ACTIVE_MAX   8u
-#define GT_WEB_TEXT_MAX     (GT_NOTIFY_SMS_MAX + 1u)   /* a text plus its NUL */
+#define GT_WEB_TEXT_MAX     (GT_NOTIFY_TEXT_MAX + 1u)   /* a text plus its NUL */
 
 /* A sensor whose newest reading is older than this (against wall time) is
  * shown as stale. Looser than the hub's timeouts (3 s / 180 s), because

@@ -80,7 +80,6 @@ const char *gt_sup_child_name(uint8_t child_id)
     case GT_CHILD_HUB:     return "hub";
     case GT_CHILD_LIGHT:   return "light";
     case GT_CHILD_SOIL:    return "soil";
-    case GT_CHILD_NOTIFY:  return "notify";
     case GT_CHILD_WEB:     return "web";
     default:               return "unknown";
     }

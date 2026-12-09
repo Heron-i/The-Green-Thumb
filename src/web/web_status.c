@@ -1,9 +1,9 @@
 /* The web dashboard's view of the plant (see web_status.h).
  *
  * Purpose: turn the record stream into what the dashboard shows, reusing
- * the analysis engine and watering detector for every judgement, and the
- * SMS wording (gt_notify_msg_format) for every message, so the page, the
- * texts and plant_analyze never disagree. This file adds only what a page
+ * the analysis engine and watering detector for every judgement, and one
+ * wording (gt_notify_msg_format) for every message, so the page and
+ * plant_analyze never disagree. This file adds only what a page
  * needs on top: the newest values, per-day light totals, a history ring
  * and the "what is wrong right now" summary. */
 #include "web_status.h"
@@ -121,7 +121,7 @@ const char *gt_web_plant_state_name(gt_web_plant_state state)
 
 /* ---- events ---- */
 
-/* Fill *event from an SMS message: its kind name and its SMS text. */
+/* Fill *event from a notification: its kind name and its text. */
 static void event_from_msg(gt_web_event *event, const gt_notify_msg *msg)
 {
     const char *kind = gt_notify_kind_name(msg->kind);
@@ -151,8 +151,8 @@ static void day_date(uint64_t day_end_us, char date_out[DATE_TEXT_MAX])
              date.tm_mday);
 }
 
-/* The "not enough light readings" event. SMS never sends this one
- * (notify_policy: not_texted), so its wording lives here. */
+/* The "not enough light readings" event. It has no gt_notify_kind, so
+ * its wording lives here. */
 static void insufficient_event(gt_web_event *event, uint64_t day_end_us, uint32_t covered_pct)
 {
     char date[DATE_TEXT_MAX];
@@ -164,15 +164,15 @@ static void insufficient_event(gt_web_event *event, uint64_t day_end_us, uint32_
              "(%lu%% of the day covered) to judge its light.", date, (unsigned long)covered_pct);
 }
 
-/* Minutes for an offline text, rounded up and at least 1. */
+/* Minutes for an offline notification, rounded up and at least 1. */
 static uint32_t minutes_up(uint64_t span_us)
 {
     uint64_t minutes = (span_us + MIN_US - 1u) / MIN_US;
     return minutes == 0 ? 1u : (uint32_t)minutes;
 }
 
-/* Turn an analysis alert into the SMS message it would send. Returns 0 for
- * the one kind with no SMS message (insufficient data). */
+/* Turn an analysis alert into its notification. Returns 0 for the one
+ * kind with no gt_notify_kind (insufficient data). */
 static int alert_to_msg(const gt_analysis_cfg *cfg, const gt_alert *alert, gt_notify_msg *msg)
 {
     memset(msg, 0, sizeof *msg);
@@ -243,7 +243,7 @@ static void on_alert(void *ctx, const gt_alert *alert)
     }
 }
 
-/* The SMS message for a detected watering. */
+/* The notification for a detected watering. */
 static gt_notify_msg watered_msg(const gt_watered_event *event)
 {
     gt_notify_msg msg = { .kind = GT_NOTIFY_WATERED, .sensor_id = GT_SENSOR_SOIL,
@@ -514,8 +514,8 @@ static int water_due(const gt_web_status *status, uint64_t now_us)
            && !status->analysis.wet_active;
 }
 
-/* Add the "time to water" reminder if it holds. Its wording is the
- * page's own: the texts don't know about the profile. */
+/* Add the "time to water" reminder if it holds. Its wording lives here:
+ * notify_msg.c doesn't know about the plant profile. */
 static void add_water_due(const gt_web_status *status, gt_web_snapshot *snapshot, uint64_t now_us)
 {
     uint64_t due_us = 0, base_us = 0;

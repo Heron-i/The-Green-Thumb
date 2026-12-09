@@ -1,5 +1,5 @@
 /* Unit tests for moving between daily segments in the live log
- * (src/notify/log_tail.c): midnight rollover, starting at a chosen day,
+ * (src/web/log_tail.c): midnight rollover, starting at a chosen day,
  * segments that disappear, and bad headers.
  *
  * Purpose: storage starts a new segment file every UTC day and retention
@@ -10,7 +10,7 @@
  *     the rest of it, then moves on, oldest first; a partial tail left in
  *     the finished segment is a torn write: counted (torn_tails), skipped;
  *   - a cursor with offset 0 starts at the first segment at or after its
- *     name (how plant_notify replays only the last few days);
+ *     name (how the web dashboard replays only the last few days);
  *   - a cursor whose segment is gone moves to the next later segment, with
  *     last_seq forgotten (pass.segment_lost);
  *   - a bad header is skipped if a newer segment exists, and waited for in

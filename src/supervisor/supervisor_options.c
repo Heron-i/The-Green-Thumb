@@ -26,11 +26,9 @@ int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
     int option;
     unsigned long port = 0;
     /* Invariant: every option before optind has been applied. */
-    while ((option = getopt(argc, argv, "i:x:N:W:P:")) != -1) {
+    while ((option = getopt(argc, argv, "i:x:W:P:")) != -1) {
         if (option == 'i') {
             options->i2c_dev = optarg;
-        } else if (option == 'N') {
-            options->notify_state_dir = optarg;
         } else if (option == 'P') {
             options->plant_dir = optarg;
         } else if (option == 'W' && gt_parse_ulong(optarg, 1, PORT_MAX, &port)) {
@@ -85,7 +83,6 @@ int gt_sup_build_paths(const gt_sup_options *options, gt_sup_paths *paths)
         { paths->hub_program,     options->bin_dir, "hub_main" },
         { paths->light_program,   options->bin_dir, "light_sensor" },
         { paths->soil_program,    options->bin_dir, "soil_sensor" },
-        { paths->notify_program,  options->bin_dir, "plant_notify" },
         { paths->web_program,     options->bin_dir, "web_server" },
         { paths->web_dir,         options->bin_dir, "web" },
     };

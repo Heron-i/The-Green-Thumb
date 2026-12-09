@@ -1,5 +1,5 @@
 /* Unit tests for half-written data in the live log
- * (src/notify/log_tail.c): partial records, a header not yet written, and
+ * (src/web/log_tail.c): partial records, a header not yet written, and
  * records that fail decode.
  *
  * Purpose: storage may be in the middle of writing a batch when the

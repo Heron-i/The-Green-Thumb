@@ -16,7 +16,7 @@
  * removes it after. Run under make test / asan / memcheck. Implements
  * SLB-01 through SLB-11 (SLB-10: gt_storage_open_cap, the small buffer
  * storage_main -c asks for; SLB-11: gt_file_ops_linux_readonly, the
- * layer plant_notify reads the live log with).
+ * layer the web dashboard reads the live log with).
  *
  * What these tests cannot prove: durability. fsync returning GT_OK only
  * shows the call works; the on-Pi power pulls (Mechanism D Step 13) are
@@ -410,7 +410,7 @@ static void test_slb10_open_cap_refuses(void)
 
 /* ---- SLB-11: the read-only layer reads, and changes nothing ----
  * A file made with the normal layer. Through gt_file_ops_linux_readonly
- * (what plant_notify reads the live log with): open, size, read and list
+ * (what the web dashboard reads the live log with): open, size, read and list
  * work; open with CREATE, rename and unlink are GT_ERR_INVAL; pwrite and
  * ftruncate on the read-only handle are GT_ERR_IO. The file is unchanged
  * and still there, and nothing new was made. A missing or NULL dir is
