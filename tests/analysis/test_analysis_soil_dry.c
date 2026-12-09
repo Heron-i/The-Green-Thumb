@@ -92,15 +92,15 @@ static void test_asd04_at_threshold_not_dry(void)
     alert_recorder rec;
     CHECK_EQ(harness_start(&analysis, &rec, NULL), GT_OK);
 
-    uint64_t next_us = feed_soil_run(&analysis, HARNESS_T0_US, 10, GT_ANALYSIS_SOIL_DRY_RAW);
+    uint64_t next_us = feed_soil_run(&analysis, HARNESS_T0_US, 10, HARNESS_DRY_RAW);
     const uint32_t none[GT_ALERT_KIND_COUNT] = { 0 };
     EXPECT_ALERTS(&rec, none);
 
-    feed_soil_run(&analysis, next_us, 3, GT_ANALYSIS_SOIL_DRY_RAW - 1u);
+    feed_soil_run(&analysis, next_us, 3, HARNESS_DRY_RAW - 1u);
     const uint32_t expected[GT_ALERT_KIND_COUNT] = { [GT_ALERT_SOIL_DRY] = 1 };
     EXPECT_ALERTS(&rec, expected);
     CHECK_EQ(rec.alerts[0].timestamp_us, next_us + 2u * SOIL_PERIOD_US);
-    CHECK_EQ(rec.alerts[0].value, GT_ANALYSIS_SOIL_DRY_RAW - 1u);
+    CHECK_EQ(rec.alerts[0].value, HARNESS_DRY_RAW - 1u);
 }
 
 /* ---- ASD-05: 3 readings above 440 clear it, on the 3rd ----

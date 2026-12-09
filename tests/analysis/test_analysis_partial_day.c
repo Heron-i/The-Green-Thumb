@@ -43,7 +43,7 @@
 static void start_hourly(gt_analysis *analysis, alert_recorder *rec)
 {
     gt_analysis_cfg cfg;
-    gt_analysis_cfg_default(&cfg);
+    harness_test_cfg(&cfg);
     cfg.light_period_us = HOUR_US;
     cfg.light_timeout_us = 7u * DAY_US;
     CHECK_EQ(harness_start(analysis, rec, &cfg), GT_OK);

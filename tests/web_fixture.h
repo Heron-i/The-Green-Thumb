@@ -62,11 +62,22 @@ static inline void web_feed_light_run(gt_web_status *status, uint64_t start_us, 
     }
 }
 
-/* A status with the default (placeholder) thresholds. */
+/* Fixed soil thresholds the scripted readings here are written against
+ * (dry below 400, wet above 1200, hysteresis 40), like analysis_harness.h.
+ * Not the calibrated defaults (notes/Calibration.md), so a recalibration
+ * doesn't change what these tests prove. */
+#define WEB_TEST_DRY_RAW        400u
+#define WEB_TEST_WET_RAW        1200u
+#define WEB_TEST_HYSTERESIS_RAW 40u
+
+/* A status with the engine defaults and the fixed test soil thresholds. */
 static inline void web_status_default(gt_web_status *status)
 {
     gt_analysis_cfg cfg;
     gt_analysis_cfg_default(&cfg);
+    cfg.soil_dry_raw = WEB_TEST_DRY_RAW;
+    cfg.soil_wet_raw = WEB_TEST_WET_RAW;
+    cfg.hysteresis_raw = WEB_TEST_HYSTERESIS_RAW;
     gt_web_status_init(status, &cfg);
 }
 

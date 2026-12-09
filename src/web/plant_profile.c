@@ -9,12 +9,21 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "analysis.h"
 #include "parse_num.h"
 
 #define FILE_HEADER "# Green Thumb plant profile, written by web_server\n"
 #define KEY_MAX 16u   /* longer than any key we read */
 
+/* A plant watered this often or more is meant to stay wet: its wet line
+ * sits above the watered range instead of at its bottom. */
+#define MOIST_PLANT_DAYS_MAX 3u
+
 static const char *const light_names[GT_PLANT_LIGHT_COUNT] = { "dark", "indirect", "full" };
+/* Lux-hours a day. University of Maryland Extension's light bands start at
+ * about 270 lux (low), 1 080 lux (medium) and 5 400 lux (high): dark and
+ * indirect are those floors for about 5.5 h; full is the high floor for
+ * about 3 h, the direct sun a window gets in winter. See Calibration.md. */
 static const double light_targets[GT_PLANT_LIGHT_COUNT] = { 1500.0, 6000.0, 15000.0 };
 
 int gt_plant_name_ok(const char *name)
@@ -60,6 +69,28 @@ double gt_plant_light_target(gt_plant_light light)
 {
     return (unsigned)light < GT_PLANT_LIGHT_COUNT ? light_targets[light]
                                                   : light_targets[GT_PLANT_LIGHT_INDIRECT];
+}
+
+gt_status gt_plant_soil_lines(uint32_t water_days, uint32_t *dry_out, uint32_t *wet_out)
+{
+    if (dry_out == NULL || wet_out == NULL || water_days < GT_PLANT_WATER_DAYS_MIN
+        || water_days > GT_PLANT_WATER_DAYS_MAX) {
+        return GT_ERR_INVAL;
+    }
+    const uint32_t floor_raw = GT_SOIL_CAL_DRY_RAW + GT_ANALYSIS_HYSTERESIS_RAW;
+    const uint32_t ceiling_raw = GT_SOIL_CAL_WET_RAW - GT_ANALYSIS_HYSTERESIS_RAW;
+    uint32_t dried_by = GT_SOIL_DRYING_RAW_PER_DAY * water_days;
+    /* Compared before subtracting: uint32_t can't go negative, it would wrap. */
+    uint32_t dry = dried_by < GT_SOIL_CAL_WET_RAW - floor_raw ? GT_SOIL_CAL_WET_RAW - dried_by
+                                                              : floor_raw;
+    if (dry > ceiling_raw) {
+        dry = ceiling_raw;
+    }
+    *dry_out = dry;
+    *wet_out = water_days <= MOIST_PLANT_DAYS_MAX
+                   ? GT_SOIL_CAL_WET_MAX_RAW + GT_ANALYSIS_HYSTERESIS_RAW
+                   : GT_SOIL_CAL_WET_MIN_RAW;
+    return GT_OK;
 }
 
 /* 1 if every field of `profile` is valid. */

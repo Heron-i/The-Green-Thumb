@@ -34,8 +34,7 @@ void gt_analysis_cfg_default(gt_analysis_cfg *cfg)
     }
     cfg->soil_dry_raw = GT_ANALYSIS_SOIL_DRY_RAW;
     cfg->soil_wet_raw = GT_ANALYSIS_SOIL_WET_RAW;
-    cfg->hysteresis_raw = (GT_ANALYSIS_SOIL_WET_RAW - GT_ANALYSIS_SOIL_DRY_RAW)
-                          * GT_ANALYSIS_HYSTERESIS_PCT / 100u;
+    cfg->hysteresis_raw = GT_ANALYSIS_HYSTERESIS_RAW;
     cfg->confirm_readings = GT_ANALYSIS_CONFIRM_READINGS;
     cfg->overwatered_us = GT_ANALYSIS_OVERWATERED_US;
     cfg->low_light_lux_hours = GT_ANALYSIS_LOW_LIGHT_LUX_HOURS;
@@ -271,6 +270,10 @@ static void data_record(gt_analysis *analysis, const gt_record *record)
         double period_hours = (double)analysis->cfg.light_period_us / 3600e6;
         analysis->day_lux_hours += lux * period_hours;
         analysis->day_covered_us += analysis->cfg.light_period_us;
+    } else if (record->value > GT_SOIL_RAW_VALID_MAX) {
+        /* Not a moisture reading: skipped, so it neither counts toward a
+         * run nor breaks one. */
+        analysis->soil_out_of_range++;
     } else {
         soil_reading(analysis, record->value, record->timestamp_us);
     }

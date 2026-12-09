@@ -51,15 +51,32 @@
  *                      covering longer than that. sensor_online when DATA
  *                      comes back.
  *
- * The thresholds marked PLACEHOLDER are guesses until the soil
- * calibration (O6) and the soak's light data replace them; every one is a
- * gt_analysis_cfg field, so the tools take overrides on the command line. */
+ * Soil readings above GT_SOIL_RAW_VALID_MAX are not moisture readings
+ * (the soak stored a few near 33 700): the soil rules skip them and count
+ * them in soil_out_of_range; the sensor still counts as online.
+ *
+ * Where every number below comes from, and how to reproduce it, is in
+ * notes/Calibration.md. Each threshold is a gt_analysis_cfg field, so the
+ * tools take overrides on the command line, and the web dashboard sets the
+ * soil lines and light target from the saved plant (plant_profile.h). */
 
-/* ---- PLACEHOLDER thresholds (2026-12-04): replace after calibration ---- */
-#define GT_ANALYSIS_SOIL_DRY_RAW        400u    /* Adafruit's range is ~200 dry .. 2000 wet */
-#define GT_ANALYSIS_SOIL_WET_RAW        1200u
-#define GT_ANALYSIS_HYSTERESIS_PCT      5u      /* of the dry..wet span */
-#define GT_ANALYSIS_LOW_LIGHT_LUX_HOURS 6000.0  /* 1000 lux for 6 h a day */
+/* ---- Soil calibration: rosemary pot, Adafruit STEMMA probe ----
+ * Measured 2026-12-05 (SoakTargets.md O6, soil_probe -n 30 -p 1000), except
+ * DRY, which is ESTIMATED: no dry-soil run was taken (see Calibration.md). */
+#define GT_SOIL_CAL_AIR_RAW             341u    /* open air: mean 340.7 */
+#define GT_SOIL_CAL_AIR_MAX_RAW         342u    /* open air: max */
+#define GT_SOIL_CAL_DRY_RAW             450u    /* ESTIMATED dry potting mix */
+#define GT_SOIL_CAL_WET_MIN_RAW         966u    /* watered pot: min */
+#define GT_SOIL_CAL_WET_RAW             1002u   /* watered pot: mean 1002.3 */
+#define GT_SOIL_CAL_WET_MAX_RAW         1016u   /* watered pot: max */
+#define GT_SOIL_DRYING_RAW_PER_DAY      38u     /* 48 h soak, unwatered: 37.6 a day */
+#define GT_SOIL_RAW_VALID_MAX           2000u   /* Adafruit's top ("very wet") */
+
+/* ---- Thresholds from the calibration (Calibration.md) ---- */
+#define GT_ANALYSIS_HYSTERESIS_RAW      70u     /* 2 x the soak's hourly noise (p90 35) */
+#define GT_ANALYSIS_SOIL_DRY_RAW        736u    /* a 7-day plant: 1002 - 38 x 7 */
+#define GT_ANALYSIS_SOIL_WET_RAW        GT_SOIL_CAL_WET_MIN_RAW
+#define GT_ANALYSIS_LOW_LIGHT_LUX_HOURS 6000.0  /* "indirect": see plant_profile.c */
 #define GT_ANALYSIS_INSUFFICIENT_PCT    10u     /* missing > 10% (under 90% covered) */
 /* ---- from DESIGN.md ---- */
 #define GT_ANALYSIS_CONFIRM_READINGS    3u
@@ -137,11 +154,12 @@ typedef struct {
     uint64_t          first_us;     /* the log's first record time (window start) */
     uint64_t          end_us;       /* latest time any record covers (window end) */
     uint32_t          partial_days; /* days the log only partly covered, sensor fine: not judged */
+    uint32_t          soil_out_of_range; /* soil DATA above GT_SOIL_RAW_VALID_MAX, skipped */
     uint32_t          alert_counts[GT_ALERT_KIND_COUNT];
 } gt_analysis;
 
-/* Fill *cfg with the defaults above (PLACEHOLDER thresholds included);
- * hysteresis_raw = HYSTERESIS_PCT of the dry..wet span. NULL is a no-op. */
+/* Fill *cfg with the defaults above: the soil lines of a 7-day plant and
+ * the "indirect" light target. NULL is a no-op. */
 void gt_analysis_cfg_default(gt_analysis_cfg *cfg);
 
 /* Start an engine with `cfg` (copied in) that sends alerts to alert_fn.
