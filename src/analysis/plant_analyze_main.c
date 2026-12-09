@@ -16,18 +16,27 @@
  * WATERED lines are detected waterings (watering_detect.h), the events the
  * notifier texts. Then a SUMMARY block: alert counts per kind, drift
  * totals, watering PASS count, detected waterings, the thresholds used
- * (PLACEHOLDERs until calibration), and what the log reader skipped.
+ * and where they came from, and what the log reader skipped.
  *
- * Usage: plant_analyze [-d dry_raw] [-w wet_raw] [-l lux_hours] [-i pct] /var/lib/plantpi
- *   -d / -w  soil calibration constants (dry < wet); hysteresis follows them
- *   -l       low-light threshold, lux-hours per day
- *   -i       insufficient-data limit, % of a day's light readings missing */
+ * Usage: plant_analyze [-D water_days] [-L dark|indirect|full]
+ *                      [-d dry_raw] [-w wet_raw] [-l lux_hours] [-i pct] /var/lib/plantpi
+ *   -D / -L  replay as the web dashboard would for a plant watered every
+ *            water_days (1..60) days with that light choice: the soil lines
+ *            and light target come from plant_profile.h, as on the page
+ *   -d / -w  soil dry / wet alert lines (dry < wet); override -D
+ *   -l       low-light threshold, lux-hours per day; overrides -L
+ *   -i       insufficient-data limit, % of a day's light readings missing
+ * Without any of them: the calibrated defaults (a 7-day "indirect" plant;
+ * notes/Calibration.md). Watering rises are always measured against the
+ * calibrated dry..wet span, as on the page. */
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "analysis.h"
 #include "log_read.h"
 #include "parse_num.h"
+#include "plant_profile.h"
 #include "soil_summary.h"
 #include "storage_io.h"
 #include "watering_detect.h"
@@ -92,30 +101,78 @@ static int feed_record(void *fn_ctx, const gt_record *record)
     return 0;
 }
 
-/* Parse -d/-w/-l/-i into *cfg (already holding the defaults) and return
+/* Where the soil lines and the light target came from, for the SUMMARY. */
+static const char *soil_source = "calibrated default";
+static const char *light_source = "calibrated default";
+
+/* Command-line values, applied in a fixed order once all are read, so
+ * -d/-w/-l win over -D/-L whatever order they were typed in. 0 = not given
+ * (the *_given flags say whether -d / -l were, since 0 is a valid value). */
+typedef struct {
+    unsigned long  water_days;
+    gt_plant_light light;
+    int            light_given;
+    unsigned long  dry_raw, wet_raw, lux_hours, insufficient_pct;
+    int            dry_given, lux_given, insufficient_given;
+} cli_values;
+
+/* Read one option into *values. 1, or 0 for a bad value or option. */
+static int read_option(int option, const char *text, cli_values *values)
+{
+    switch (option) {
+    case 'D': return gt_parse_ulong(text, GT_PLANT_WATER_DAYS_MIN, GT_PLANT_WATER_DAYS_MAX,
+                                    &values->water_days);
+    case 'L': return values->light_given = gt_plant_light_parse(text, &values->light);
+    case 'd': return values->dry_given = gt_parse_ulong(text, 0, 65535, &values->dry_raw);
+    case 'w': return gt_parse_ulong(text, 1, 65535, &values->wet_raw);
+    case 'l': return values->lux_given = gt_parse_ulong(text, 0, 10000000, &values->lux_hours);
+    case 'i': return values->insufficient_given = gt_parse_ulong(text, 0, 100,
+                                                                 &values->insufficient_pct);
+    default:  return 0;
+    }
+}
+
+/* Parse the options into *cfg (already holding the defaults) and return
  * the log directory, or NULL after printing usage. */
 static const char *parse_args(int argc, char **argv, gt_analysis_cfg *cfg)
 {
+    cli_values values;
+    memset(&values, 0, sizeof values);
     int option;
-    unsigned long value = 0;
     int ok = 1;
-    /* Invariant: every option before optind has been applied to *cfg. */
-    while (ok && (option = getopt(argc, argv, "d:w:l:i:")) != -1) {
-        switch (option) {
-        case 'd': ok = gt_parse_ulong(optarg, 0, 65535, &value); cfg->soil_dry_raw = (uint32_t)value; break;
-        case 'w': ok = gt_parse_ulong(optarg, 1, 65535, &value); cfg->soil_wet_raw = (uint32_t)value; break;
-        case 'l': ok = gt_parse_ulong(optarg, 0, 10000000, &value); cfg->low_light_lux_hours = (double)value; break;
-        case 'i': ok = gt_parse_ulong(optarg, 0, 100, &value); cfg->insufficient_pct = (uint32_t)value; break;
-        default:  ok = 0; break;
-        }
+    /* Invariant: every option before optind has been read into values. */
+    while (ok && (option = getopt(argc, argv, "D:L:d:w:l:i:")) != -1) {
+        ok = read_option(option, optarg, &values);
+    }
+    if (ok && values.water_days != 0) {
+        uint32_t dry_raw = 0, wet_raw = 0;
+        ok = gt_plant_soil_lines((uint32_t)values.water_days, &dry_raw, &wet_raw) == GT_OK;
+        cfg->soil_dry_raw = dry_raw;
+        cfg->soil_wet_raw = wet_raw;
+        soil_source = "plant profile (-D)";
+    }
+    if (values.light_given) {
+        cfg->low_light_lux_hours = gt_plant_light_target(values.light);
+        light_source = "plant profile (-L)";
+    }
+    if (values.dry_given || values.wet_raw != 0) {
+        cfg->soil_dry_raw = values.dry_given ? (uint32_t)values.dry_raw : cfg->soil_dry_raw;
+        cfg->soil_wet_raw = values.wet_raw != 0 ? (uint32_t)values.wet_raw : cfg->soil_wet_raw;
+        soil_source = "command line (-d/-w)";
+    }
+    if (values.lux_given) {
+        cfg->low_light_lux_hours = (double)values.lux_hours;
+        light_source = "command line (-l)";
+    }
+    if (values.insufficient_given) {
+        cfg->insufficient_pct = (uint32_t)values.insufficient_pct;
     }
     if (!ok || optind != argc - 1 || cfg->soil_wet_raw <= cfg->soil_dry_raw) {
-        fprintf(stderr, "usage: %s [-d dry_raw] [-w wet_raw] [-l lux_hours] [-i pct] "
-                        "/var/lib/plantpi   (dry < wet)\n", argv[0]);
+        fprintf(stderr, "usage: %s [-D water_days] [-L dark|indirect|full] [-d dry_raw] "
+                        "[-w wet_raw] [-l lux_hours] [-i pct] /var/lib/plantpi   (dry < wet)\n",
+                argv[0]);
         return NULL;
     }
-    /* The hysteresis band follows the calibration constants. */
-    cfg->hysteresis_raw = (cfg->soil_wet_raw - cfg->soil_dry_raw) * GT_ANALYSIS_HYSTERESIS_PCT / 100u;
     return argv[optind];
 }
 
@@ -145,11 +202,15 @@ static void print_summary(const replay *run, const gt_log_read_report *report)
     printf("  watered detected=%lu spikes_rejected=%lu gap_resets=%lu\n",
            (unsigned long)run->watering.events, (unsigned long)run->watering.spikes_rejected,
            (unsigned long)run->watering.gap_resets);
+    printf("  soil   out_of_range=%lu (above %u, skipped)\n",
+           (unsigned long)run->analysis.soil_out_of_range, GT_SOIL_RAW_VALID_MAX);
     printf("  thresholds dry_raw=%lu wet_raw=%lu hysteresis_raw=%lu low_light_lux_hours=%.0f "
-           "insufficient_pct=%lu (PLACEHOLDER unless set with -d/-w/-l/-i)\n",
+           "insufficient_pct=%lu\n",
            (unsigned long)cfg->soil_dry_raw, (unsigned long)cfg->soil_wet_raw,
            (unsigned long)cfg->hysteresis_raw, cfg->low_light_lux_hours,
            (unsigned long)cfg->insufficient_pct);
+    printf("  thresholds soil from %s, light from %s (notes/Calibration.md)\n",
+           soil_source, light_source);
     printf("  log segments=%zu records=%llu bad_segments=%zu bad_records=%llu partial_tails=%llu\n",
            report->segments, (unsigned long long)report->records, report->bad_segments,
            (unsigned long long)report->bad_records, (unsigned long long)report->partial_tails);
@@ -166,13 +227,15 @@ int main(int argc, char **argv)
 
     static replay run;   /* static: zeroed and kept off the stack */
     if (gt_analysis_init(&run.analysis, &cfg, print_alert, NULL) != GT_OK
-        || gt_soil_summary_init(&run.soil, cfg.soil_dry_raw, cfg.soil_wet_raw, print_hour,
+        || gt_soil_summary_init(&run.soil, GT_SOIL_CAL_DRY_RAW, GT_SOIL_CAL_WET_RAW, print_hour,
                                 print_watering, NULL) != GT_OK) {
         fprintf(stderr, "plant_analyze: bad thresholds\n");
         return 2;
     }
+    /* Rises are measured against the pot's calibrated span, not the
+     * plant's alert lines, as on the web dashboard (web_status.c). */
     gt_watering_cfg watering_cfg;
-    gt_watering_cfg_default(&watering_cfg, cfg.soil_dry_raw, cfg.soil_wet_raw);
+    gt_watering_cfg_default(&watering_cfg, GT_SOIL_CAL_DRY_RAW, GT_SOIL_CAL_WET_RAW);
     if (gt_watering_init(&run.watering, &watering_cfg, print_watered, NULL) != GT_OK) {
         fprintf(stderr, "plant_analyze: bad thresholds\n");
         return 2;

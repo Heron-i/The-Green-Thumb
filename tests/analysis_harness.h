@@ -62,15 +62,32 @@ static inline void record_alert(void *alert_ctx, const gt_alert *alert)
     rec->total++;
 }
 
-/* Empty the recorder and start the engine with `cfg`, or the defaults
- * (analysis.h) when cfg is NULL. Returns gt_analysis_init's status. */
+/* Fixed soil thresholds the rule tests are written against: dry below
+ * 400, cleared above 440; wet above 1200, cleared below 1160. They are
+ * not the calibrated defaults (analysis.h, notes/Calibration.md), so a
+ * recalibration doesn't change what these tests prove about the rules. */
+#define HARNESS_DRY_RAW        400u
+#define HARNESS_WET_RAW        1200u
+#define HARNESS_HYSTERESIS_RAW 40u
+
+/* The engine defaults (analysis.h) with the fixed test soil thresholds above. */
+static inline void harness_test_cfg(gt_analysis_cfg *cfg)
+{
+    gt_analysis_cfg_default(cfg);
+    cfg->soil_dry_raw = HARNESS_DRY_RAW;
+    cfg->soil_wet_raw = HARNESS_WET_RAW;
+    cfg->hysteresis_raw = HARNESS_HYSTERESIS_RAW;
+}
+
+/* Empty the recorder and start the engine with `cfg`, or harness_test_cfg
+ * when cfg is NULL. Returns gt_analysis_init's status. */
 static inline gt_status harness_start(gt_analysis *analysis, alert_recorder *rec,
                                       const gt_analysis_cfg *cfg)
 {
     gt_analysis_cfg default_cfg;
     memset(rec, 0, sizeof *rec);
     if (cfg == NULL) {
-        gt_analysis_cfg_default(&default_cfg);
+        harness_test_cfg(&default_cfg);
         cfg = &default_cfg;
     }
     return gt_analysis_init(analysis, cfg, record_alert, rec);

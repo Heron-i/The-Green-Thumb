@@ -60,8 +60,23 @@ const char *gt_plant_light_name(gt_plant_light light);
 int gt_plant_light_parse(const char *text, gt_plant_light *light_out);
 
 /* The daily light target for a choice, in lux-hours: dark 1500, indirect
- * 6000 (the analysis default), full 15000. 6000 for out of range. */
+ * 6000 (the analysis default), full 15000. 6000 for out of range.
+ * Reasons in notes/Calibration.md. */
 double gt_plant_light_target(gt_plant_light light);
+
+/* The soil alert lines for a plant watered every `water_days` days, in raw
+ * counts (analysis.h's calibration; reasons in notes/Calibration.md):
+ *   dry  where the watered pot has dried to after water_days days:
+ *        GT_SOIL_CAL_WET_RAW - GT_SOIL_DRYING_RAW_PER_DAY x water_days,
+ *        held between GT_SOIL_CAL_DRY_RAW + hysteresis (truly dry soil
+ *        always alerts) and GT_SOIL_CAL_WET_RAW - hysteresis (a daily plant
+ *        doesn't alert on the wet pot's noise)
+ *   wet  GT_SOIL_CAL_WET_MIN_RAW, the bottom of the watered range; for a
+ *        plant watered every 1..3 days, which is meant to stay that wet,
+ *        GT_SOIL_CAL_WET_MAX_RAW + hysteresis instead
+ * A 7-day plant gets the analysis defaults. GT_OK, or GT_ERR_INVAL with
+ * the outputs untouched for a NULL or water_days outside 1..60. */
+gt_status gt_plant_soil_lines(uint32_t water_days, uint32_t *dry_out, uint32_t *wet_out);
 
 /* Read the page's form (form_len bytes, not NUL-terminated) into *out, with
  * set_us as its save time. GT_OK, or GT_ERR_INVAL with *out untouched for a

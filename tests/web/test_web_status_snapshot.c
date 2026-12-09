@@ -41,8 +41,8 @@ static void test_wss01_empty_is_unknown(void)
     CHECK_EQ(snapshot.soil.state, GT_WEB_SENSOR_NO_DATA);
     CHECK_EQ(snapshot.active_count, 0);
     CHECK_EQ(snapshot.now_us, WEB_T0);
-    CHECK_EQ(snapshot.soil_dry_raw, GT_ANALYSIS_SOIL_DRY_RAW);
-    CHECK_EQ(snapshot.soil_wet_raw, GT_ANALYSIS_SOIL_WET_RAW);
+    CHECK_EQ(snapshot.soil_dry_raw, WEB_TEST_DRY_RAW);
+    CHECK_EQ(snapshot.soil_wet_raw, WEB_TEST_WET_RAW);
 }
 
 /* ---- WSS-02: fresh readings in range are online and "ok" ---- */

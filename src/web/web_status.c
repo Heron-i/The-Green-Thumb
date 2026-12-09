@@ -283,7 +283,10 @@ gt_status gt_web_status_init(gt_web_status *status, const gt_analysis_cfg *cfg)
     static gt_analysis scratch_analysis;
     static gt_watering_detector scratch_watering;
     gt_watering_cfg watering_cfg;
-    gt_watering_cfg_default(&watering_cfg, cfg->soil_dry_raw, cfg->soil_wet_raw);
+    /* How far a watering moves the reading depends on the pot, not the
+     * plant: the rise is measured against the calibrated dry..wet span,
+     * not the plant's alert lines. */
+    gt_watering_cfg_default(&watering_cfg, GT_SOIL_CAL_DRY_RAW, GT_SOIL_CAL_WET_RAW);
     if (gt_analysis_init(&scratch_analysis, cfg, on_alert, status) != GT_OK
         || gt_watering_init(&scratch_watering, &watering_cfg, on_watered, status) != GT_OK) {
         return GT_ERR_INVAL;
@@ -387,6 +390,9 @@ static void add_to_report(gt_web_status *status, const gt_record *record)
         day->light_covered_us += cfg->light_period_us;
         day->light_count++;
         return;
+    }
+    if (record->value > GT_SOIL_RAW_VALID_MAX) {
+        return;   /* not a moisture reading, as in the analysis engine */
     }
     day->soil_count++;
     day->soil_dry += record->value < cfg->soil_dry_raw;

@@ -25,8 +25,9 @@
  *   -s          the folder for the plant profile (plant_store.h), e.g.
  *               /var/lib/plantpi-web; without it the page can't save a plant
  *   -d/-w/-l    soil dry and wet raw counts and low-light lux-hours, as in
- *               plant_analyze (until calibration sets
- *               the defaults). A saved plant's light choice replaces -l.
+ *               plant_analyze, in place of the calibrated defaults
+ *               (notes/Calibration.md). A saved plant replaces all three:
+ *               its watering interval sets -d/-w, its light choice -l.
  *   LOG_DIR     storage's log directory (/var/lib/plantpi)
  *   WEB_DIR     the page's files: index.html, app.js, style.css (build/web)
  *
@@ -167,8 +168,6 @@ static int parse_args(int argc, char **argv, web_options *options)
         usage(argv[0]);
         return 0;
     }
-    /* The hysteresis band follows the calibration constants, as in plant_analyze. */
-    cfg->hysteresis_raw = (cfg->soil_wet_raw - cfg->soil_dry_raw) * GT_ANALYSIS_HYSTERESIS_PCT / 100u;
     options->log_dir = argv[optind];
     options->web_dir = argv[optind + 1];
     return 1;
@@ -316,13 +315,19 @@ static int load_plant(const char *plant_dir, gt_plant_profile *profile_out)
 }
 
 /* (Re)start *status for `profile` (or none): the base thresholds with the
- * plant's light target. GT_OK, or GT_ERR_INVAL for bad base thresholds. */
+ * plant's light target and soil lines (plant_profile.h). GT_OK, or
+ * GT_ERR_INVAL for bad base thresholds. */
 static gt_status start_status(gt_web_status *status, const gt_analysis_cfg *base_cfg,
                               const gt_plant_profile *profile)
 {
     gt_analysis_cfg cfg = *base_cfg;
     if (profile != NULL) {
         cfg.low_light_lux_hours = gt_plant_light_target(profile->light);
+        uint32_t dry_raw = 0, wet_raw = 0;
+        if (gt_plant_soil_lines(profile->water_days, &dry_raw, &wet_raw) == GT_OK) {
+            cfg.soil_dry_raw = dry_raw;
+            cfg.soil_wet_raw = wet_raw;
+        }
     }
     gt_status result = gt_web_status_init(status, &cfg);
     if (result == GT_OK) {
