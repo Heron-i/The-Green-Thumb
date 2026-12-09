@@ -1,0 +1,1 @@
+soak_monitor: sampling every 60 s into /home/heron-i/soak/monitor.csv (log directory /var/lib/plantpi)

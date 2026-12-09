@@ -1,0 +1,5 @@
+log_verify: PASS
+segments=3 corrupt_files=0 data=177076 gaps=0 gap_readings=0 first_seq=0 last_seq=177075
+sent=177076 lost=0 sent_first=0 sent_last=177075
+cadence sensor=light period_ms=1000 data=174173 intervals=174172 skipped=0 off_period=2 min_us=989615 max_us=1010283 first_off_seq=173227
+cadence sensor=soil period_ms=60000 data=2903 intervals=2902 skipped=0 off_period=0 min_us=59998283 max_us=60001131 first_off_seq=none
