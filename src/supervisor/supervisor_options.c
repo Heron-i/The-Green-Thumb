@@ -15,13 +15,16 @@
 
 #define PORT_MAX 65535ul
 
-/* optind is getopt's global "next argv index"; 1 restarts it at argv[1].
+/* optind is getopt's global "next argv index". Setting it to 0 (not 1)
+ * makes glibc's getopt fully start over: with 1 it keeps a hidden pointer
+ * into the previous argv when the last parse stopped on a bad option, and
+ * reads that stale memory on the next call (Valgrind, SUO-09 then SUO-10).
  * optarg is getopt's global pointer to the current option's value. */
 int gt_sup_parse_options(int argc, char **argv, gt_sup_options *options)
 {
     memset(options, 0, sizeof *options);
     options->i2c_dev = "/dev/i2c-1";
-    optind = 1;
+    optind = 0;
 
     int option;
     unsigned long port = 0;
