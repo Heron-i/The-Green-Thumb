@@ -28,6 +28,17 @@
  *   (and "lux":null).
  * /api/history:
  *   {"api":1,"total":70,"events":[{...as in active...}, ...]}  newest first
+ * /api/plant (the plant profile and the 7-day report):
+ *   {"api":1,
+ *    "profile":{"name":"Fern","water_days":7,"light":"indirect","set_ms":..},
+ *              (null until a plant is set up)
+ *    "target_lux_hours":6000,"dry_raw":400,"wet_raw":1200,
+ *    "report":[{"date":"2024-09-28","verdict":"low",
+ *               "light":{"lux_hours":2400.0,"covered_pct":100},
+ *               "soil":{"count":1440,"min":300,"max":1300,"dry_pct":20,"wet_pct":30}},
+ *              ...]}   7 local days, oldest first, the last is today;
+ *   "light" / "soil" are null for a day without those readings. verdict
+ *   is "in_progress", "enough", "low", "not_enough_readings" or "no_data".
  *
  * Every function returns
  *   GT_OK         out holds the whole text and its NUL; *len_out = its length
@@ -37,9 +48,13 @@
 #define GT_WEB_JSON_API          1
 #define GT_WEB_JSON_STATUS_MAX   8192u    /* fits a full status with room to spare */
 #define GT_WEB_JSON_HISTORY_MAX  32768u   /* fits GT_WEB_EVENTS_MAX events */
+#define GT_WEB_JSON_PLANT_MAX    4096u    /* fits the largest profile and report */
 
 gt_status gt_web_json_status(const gt_web_snapshot *snapshot, char *out, size_t out_size,
                              size_t *len_out);
+
+gt_status gt_web_json_plant(const gt_web_snapshot *snapshot, char *out, size_t out_size,
+                            size_t *len_out);
 
 gt_status gt_web_json_history(const gt_web_status *status, char *out, size_t out_size,
                               size_t *len_out);

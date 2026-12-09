@@ -7,7 +7,7 @@
  * child path is built from the right directory, with a too-long directory
  * name refused rather than cut short. Pure strings: no sockets, no
  * processes. Run under make test / asan / memcheck.
- * Implements SUO-01 through SUO-10.
+ * Implements SUO-01 through SUO-11.
  *
  * Rejected cases may print getopt's own message to stderr; that output is
  * expected.
@@ -249,6 +249,33 @@ static void test_suo10_web_option(void)
     CHECK_EQ(parse_words(&args, text_words, &options), 0);
 }
 
+/* ---- SUO-11: -P gives the dashboard its plant profile folder ----
+ * Without -P there is none (the page shows readings but can't save a
+ * plant). The folder is not one of the three directories. */
+static void test_suo11_plant_dir_option(void)
+{
+    const char *const without_words[] = { "supervisor_main", "-W", "8080", "build",
+                                          "/var/lib/plantpi", "/run/plantpi", NULL };
+    const char *const with_words[] = { "supervisor_main", "-W", "8080", "-P",
+                                       "/var/lib/plantpi-web", "build", "/var/lib/plantpi",
+                                       "/run/plantpi", NULL };
+    const char *const missing_words[] = { "supervisor_main", "build", "/var/lib/plantpi",
+                                          "/run/plantpi", "-P", NULL };
+    sample_args args;
+    gt_sup_options options;
+
+    CHECK_EQ(parse_words(&args, without_words, &options), 1);
+    CHECK(options.plant_dir == NULL);
+
+    CHECK_EQ(parse_words(&args, with_words, &options), 1);
+    CHECK(text_is(options.plant_dir, "/var/lib/plantpi-web"));
+    CHECK(text_is(options.web_port, "8080"));
+    CHECK(text_is(options.bin_dir, "build"));
+    CHECK(text_is(options.run_dir, "/run/plantpi"));
+
+    CHECK_EQ(parse_words(&args, missing_words, &options), 0);   /* -P needs a folder */
+}
+
 static const test_case_t tests[] = {
     { "SUO-01", "three directories alone give the defaults", test_suo01_defaults },
     { "SUO-02", "-i replaces the default I2C device", test_suo02_i2c_device },
@@ -260,6 +287,7 @@ static const test_case_t tests[] = {
     { "SUO-08", "the hub's state file goes in RUN_DIR", test_suo08_hub_state_path },
     { "SUO-09", "-N turns the notifier on, with its state dir", test_suo09_notify_option },
     { "SUO-10", "-W turns the dashboard on, with its port", test_suo10_web_option },
+    { "SUO-11", "-P gives the dashboard its plant folder", test_suo11_plant_dir_option },
 };
 
 int main(void) { return RUN_TESTS(tests); }

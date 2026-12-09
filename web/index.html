@@ -1,8 +1,10 @@
 <!DOCTYPE html>
 <!-- The Green Thumb dashboard page, served by web_server (src/web/web_main.c).
      Each card is a <section data-card="NAME">; web/app.js fills each one
-     from /api/status or /api/history. To add a card (a report, a graph),
-     add a section here and a renderer in app.js: nothing else changes. -->
+     from /api/status, /api/plant or /api/history. To add a card (a graph),
+     add a section here and a renderer in app.js: nothing else changes.
+     The plant form (#setup) posts to /api/plant; it opens by itself until
+     this Pi has a plant, and again from "Set a new plant". -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -13,7 +15,13 @@
 </head>
 <body>
   <header class="top">
-    <h1>Green Thumb</h1>
+    <div class="top-row">
+      <div>
+        <p class="brand">Green Thumb</p>
+        <h1 id="plant-name">Your plant</h1>
+      </div>
+      <button type="button" class="button-quiet" id="new-plant" hidden>Set a new plant</button>
+    </div>
     <p class="updated" id="updated">Connecting…</p>
   </header>
 
@@ -22,10 +30,45 @@
   </div>
 
   <main class="cards">
+    <section class="card card-wide setup" id="setup" hidden>
+      <h2 id="setup-title">Set up your plant</h2>
+      <p class="note" id="setup-intro">Tell Green Thumb about the plant this Pi is watching.
+        It remembers it, even after a restart.</p>
+      <form id="setup-form" novalidate>
+        <label class="field">
+          <span>Plant name</span>
+          <input type="text" name="name" maxlength="32" required autocomplete="off"
+                 placeholder="e.g. Fern">
+        </label>
+        <label class="field">
+          <span>Needs water every</span>
+          <span class="inline">
+            <input type="number" name="water_days" min="1" max="60" value="7" required
+                   inputmode="numeric"> days
+          </span>
+        </label>
+        <fieldset class="field light-choice">
+          <legend>How much light does it like?</legend>
+          <label><input type="radio" name="light" value="dark">
+            <span><strong>Dark</strong><small>Low light, away from windows</small></span></label>
+          <label><input type="radio" name="light" value="indirect" checked>
+            <span><strong>Indirect sunlight</strong><small>Bright, but no direct sun</small></span></label>
+          <label><input type="radio" name="light" value="full">
+            <span><strong>Full sunlight</strong><small>Direct sun for much of the day</small></span></label>
+        </fieldset>
+        <p class="form-error" id="setup-error" role="alert" hidden></p>
+        <div class="form-buttons">
+          <button type="submit" class="button">Save plant</button>
+          <button type="button" class="button-quiet" id="setup-cancel" hidden>Cancel</button>
+        </div>
+      </form>
+    </section>
+
     <section class="card card-wide status" data-card="status" aria-live="polite">
       <p class="eyebrow">Plant status</p>
       <h2 class="status-title" data-field="title">Loading…</h2>
       <p class="status-detail" data-field="detail"></p>
+      <p class="status-plant" data-field="plant"></p>
     </section>
 
     <section class="card" data-card="soil">
@@ -60,9 +103,11 @@
       <dl class="sensors" data-field="list"></dl>
     </section>
 
-    <section class="card" data-card="weekly">
-      <h2>Weekly report</h2>
-      <p class="note">Weekly plant-care reports will appear here.</p>
+    <section class="card card-wide" data-card="week">
+      <h2>Last 7 days</h2>
+      <p class="note">Tap a day to see how it went.</p>
+      <div class="day-strip" data-field="strip" role="tablist" aria-label="Last 7 days"></div>
+      <div class="day-report" data-field="report" aria-live="polite"></div>
     </section>
 
     <section class="card card-wide" data-card="history">

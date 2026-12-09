@@ -39,14 +39,16 @@
  * systemd every process's lines land in the same journal.
  *
  * Usage: supervisor_main [-i /dev/i2c-1] [-x light|soil]... [-N NOTIFY_STATE_DIR]
- *                        [-W PORT] BIN_DIR LOG_DIR RUN_DIR
- *   e.g. supervisor_main -N /var/lib/plantpi-notify -W 8080 build /var/lib/plantpi /run/plantpi
+ *                        [-W PORT] [-P PLANT_DIR] BIN_DIR LOG_DIR RUN_DIR
+ *   e.g. supervisor_main -N /var/lib/plantpi-notify -W 8080 -P /var/lib/plantpi-web
+ *        build /var/lib/plantpi /run/plantpi
  *   -x leaves a child out (e.g. -x soil for a run without the plant).
  *   -N also starts plant_notify (SMS), reading LOG_DIR and keeping its own
  *   state in NOTIFY_STATE_DIR; without -N it isn't started.
  *   -W also starts web_server (the dashboard), last, on TCP PORT, reading
  *   LOG_DIR and serving the page files from BIN_DIR/web; without -W it
- *   isn't started. */
+ *   isn't started. -P gives it PLANT_DIR to keep the plant profile in;
+ *   without -P the page shows readings but can't save a plant. */
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -155,6 +157,10 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
                                   (char *)options->notify_state_dir, NULL };
     char *const web_argv[] = { (char *)paths->web_program, "-p", (char *)options->web_port,
                                (char *)options->log_dir, (char *)paths->web_dir, NULL };
+    /* With -P, the same plus "-s PLANT_DIR", so the page can save a plant. */
+    char *const web_plant_argv[] = { (char *)paths->web_program, "-p", (char *)options->web_port,
+                                     "-s", (char *)options->plant_dir, (char *)options->log_dir,
+                                     (char *)paths->web_dir, NULL };
 
     gt_supervisor supervisor;
     gt_sup_init(&supervisor, gt_sup_proc_ops_linux(), NULL);
@@ -170,14 +176,16 @@ static void supervise(const gt_sup_options *options, const gt_sup_paths *paths,
         gt_sup_add_child(&supervisor, GT_CHILD_NOTIFY, notify_argv);
     }
     if (options->web_port != NULL) {
-        gt_sup_add_child(&supervisor, GT_CHILD_WEB, web_argv);
+        gt_sup_add_child(&supervisor, GT_CHILD_WEB,
+                         options->plant_dir != NULL ? web_plant_argv : web_argv);
     }
 
     char fields[GT_LOG_LINE_MAX];
-    snprintf(fields, sizeof fields, "bin=%s log=%s run=%s light=%d soil=%d notify=%d web=%s",
-             options->bin_dir, options->log_dir, options->run_dir,
+    snprintf(fields, sizeof fields, "bin=%s log=%s run=%s light=%d soil=%d notify=%d web=%s "
+             "plant_dir=%s", options->bin_dir, options->log_dir, options->run_dir,
              !options->skip_light, !options->skip_soil, options->notify_state_dir != NULL,
-             options->web_port != NULL ? options->web_port : "off");
+             options->web_port != NULL ? options->web_port : "off",
+             options->plant_dir != NULL ? options->plant_dir : "none");
     log_line(GT_LOG_INFO, "sup_start", fields);
 
     /* systemd's NOTIFY_SOCKET: off (and silent) when started by hand. */
@@ -298,7 +306,7 @@ int main(int argc, char **argv)
     if (!gt_sup_parse_options(argc, argv, &options)) {
         fprintf(stderr,
                 "usage: %s [-i /dev/i2c-1] [-x light|soil]... [-N NOTIFY_STATE_DIR] "
-                "[-W PORT] BIN_DIR LOG_DIR RUN_DIR\n"
+                "[-W PORT] [-P PLANT_DIR] BIN_DIR LOG_DIR RUN_DIR\n"
                 "  e.g. %s build /var/lib/plantpi /run/plantpi\n", argv[0], argv[0]);
         return 2;
     }

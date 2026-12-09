@@ -6,7 +6,7 @@
  * time is up, and survives a client that disappears mid-reply (no SIGPIPE,
  * the slot is freed). The clock is the test's own number passed to
  * gt_web_server_handle, so the 5 s limit is tested without waiting 5 s.
- * Implements WSC-01 through WSC-06.
+ * Implements WSC-01 through WSC-07.
  *
  * What these tests cannot prove: behaviour on the Pi's Wi-Fi, or with
  * many real browsers. The on-Pi check in the plan covers that. */
@@ -25,12 +25,20 @@
 static gt_web_server server;   /* static: room for 8 whole replies */
 static size_t big_body_len;    /* respond() sends this many bytes when nonzero */
 
-/* gt_web_respond_fn for the tests: a fixed small JSON, or big_body_len
- * bytes of 'x' to make a reply too large to send in one go. */
-static void respond(void *ctx, gt_web_route route, char *body, size_t body_max,
+/* gt_web_respond_fn for the tests: a POST's own body echoed back, a fixed
+ * small JSON, or big_body_len bytes of 'x' to make a reply too large to
+ * send in one go. */
+static void respond(void *ctx, const gt_http_request *request, char *body, size_t body_max,
                     gt_web_response *response)
 {
     (void)ctx;
+    response->status_code = 200;
+    response->content_type = gt_web_route_type(request->route);
+    if (request->route == GT_WEB_ROUTE_API_PLANT_SAVE && request->body_len <= body_max) {
+        memcpy(body, request->body, request->body_len);
+        response->body_len = request->body_len;
+        return;
+    }
     size_t length = big_body_len != 0 ? big_body_len : 8u;
     if (length > body_max) {
         length = body_max;
@@ -40,8 +48,6 @@ static void respond(void *ctx, gt_web_route route, char *body, size_t body_max,
     } else {
         memcpy(body, "{\"ok\":1}", 8);
     }
-    response->status_code = 200;
-    response->content_type = gt_web_route_type(route);
     response->body_len = length;
 }
 
@@ -241,6 +247,33 @@ static void test_wsc06_split_request(void)
     gt_web_server_close(&server);
 }
 
+/* ---- WSC-07: a POST whose body arrives later reaches respond() whole ----
+ * The headers come first, the body in a second send; a too-large body is
+ * answered 413 without calling respond(). */
+static void test_wsc07_post_body_split(void)
+{
+    CHECK(open_server());
+    int fd = connect_client(0);
+    CHECK(fd >= 0);
+    const char *head = "POST /api/plant HTTP/1.1\r\nContent-Length: 13\r\n\r\n";
+    send(fd, head, strlen(head), 0);
+    pump(3, 0);
+    CHECK_EQ(gt_web_server_active(&server), 1);   /* still waiting for the body */
+    send(fd, "name=Fern&a=1", 13, 0);
+    pump(10, 0);
+    char reply[1024];
+    size_t length = read_all(fd, reply, sizeof reply);
+    CHECK(starts(reply, "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n"
+                        "Content-Length: 13\r\n"));
+    CHECK(length >= 13 && strcmp(reply + length - 13u, "name=Fern&a=1") == 0);
+    close(fd);
+
+    ask("POST /api/plant HTTP/1.1\r\nContent-Length: 5000\r\n\r\n", reply, sizeof reply);
+    CHECK(starts(reply, "HTTP/1.0 413 Content Too Large\r\n"));
+    CHECK_EQ(server.bad_requests, 1);
+    gt_web_server_close(&server);
+}
+
 static const test_case_t tests[] = {
     {"WSC-01", "a GET for /api/status is answered", test_wsc01_serves_api_status},
     {"WSC-02", "errors get 404 / 405 / 400", test_wsc02_errors_answered},
@@ -248,6 +281,7 @@ static const test_case_t tests[] = {
     {"WSC-04", "a ninth connection is refused", test_wsc04_ninth_client_refused},
     {"WSC-05", "a client gone mid-reply frees its slot", test_wsc05_vanished_client_survives},
     {"WSC-06", "a request split across sends is answered", test_wsc06_split_request},
+    {"WSC-07", "a POST body sent later arrives whole", test_wsc07_post_body_split},
 };
 
 int main(void)

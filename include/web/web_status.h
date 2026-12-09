@@ -6,6 +6,7 @@
 #include "ipc.h"
 #include "log_record.h"
 #include "notify_msg.h"
+#include "plant_profile.h"
 #include "watering_detect.h"
 
 /* What the web dashboard knows about the plant, built from stored records.
@@ -18,18 +19,29 @@
  *   - its own analysis engine and watering detector (the same code
  *     plant_analyze and plant_notify use, so the page and the texts agree),
  *   - a ring of the last GT_WEB_EVENTS_MAX events (alerts and waterings),
- *     each with the same wording as its SMS (gt_notify_msg_format).
+ *     each with the same wording as its SMS (gt_notify_msg_format),
+ *   - each of the last GT_WEB_REPORT_DAYS local calendar days' light total
+ *     and soil summary, for the 7-day report,
+ *   - the plant profile, if the user has set one up (plant_profile.h).
  * gt_web_status_snapshot then turns it into what the page shows at a given
  * wall-clock time: each sensor online / stale / offline, the active
- * notifications and one overall plant status.
+ * notifications (including "time to water" every N days), one overall
+ * plant status, and the 7-day report.
  *
- * Pure: no clock, no files, no malloc, no printing. The struct is large
- * (about 12 KiB), so declare it static. It holds a pointer to itself (the
- * analysis callbacks), so it must not be copied or moved after init. */
+ * Days: the analysis engine (and so the SMS low-light check) counts UTC
+ * days. The 7-day report counts the Pi's local days instead (its TZ
+ * setting, through localtime_r), so "Mon" on the page is the user's
+ * Monday.
+ *
+ * Pure: no clock, no files, no malloc, no printing; only the local-day
+ * functions read the TZ setting. The struct is large (about 13 KiB), so
+ * declare it static. It holds a pointer to itself (the analysis
+ * callbacks), so it must not be copied or moved after init. */
 
 #define GT_WEB_EVENTS_MAX   64u
 #define GT_WEB_DAYS         7u
-#define GT_WEB_ACTIVE_MAX   6u
+#define GT_WEB_REPORT_DAYS  7u      /* the report: 6 finished days and today */
+#define GT_WEB_ACTIVE_MAX   8u
 #define GT_WEB_TEXT_MAX     (GT_NOTIFY_SMS_MAX + 1u)   /* a text plus its NUL */
 
 /* A sensor whose newest reading is older than this (against wall time) is
@@ -55,6 +67,41 @@ typedef struct {
     double   lux_hours;             /* as measured, not scaled up */
     uint32_t covered_pct;           /* share of the day with light readings, 0..100 */
 } gt_web_day;
+
+/* One local calendar day's totals, as fed (the report's raw material).
+ * int64_t: a signed 64-bit whole number, so days before 1970 are negative. */
+typedef struct {
+    int64_t  day_number;            /* local days since 1970-01-01 (gt_web_local_day) */
+    double   lux_hours;             /* as measured, not scaled up */
+    uint64_t light_covered_us;      /* light readings x the light period */
+    uint32_t light_count;
+    uint32_t soil_count;
+    uint32_t soil_dry, soil_wet;    /* readings below dry_raw / above wet_raw */
+    uint32_t soil_min, soil_max;
+} gt_web_day_totals;
+
+/* How a report day's light went. */
+typedef enum {
+    GT_WEB_DAY_NO_DATA = 0,             /* a finished day with no light readings */
+    GT_WEB_DAY_IN_PROGRESS,             /* today */
+    GT_WEB_DAY_ENOUGH,                  /* at or over the target */
+    GT_WEB_DAY_LOW,                     /* under the target */
+    GT_WEB_DAY_NOT_ENOUGH_READINGS      /* too much of the day unmeasured to judge */
+} gt_web_day_verdict;
+
+/* One day of the 7-day report, as the page shows it. */
+typedef struct {
+    int64_t            day_number;      /* local days since 1970-01-01 */
+    int                year;            /* its date, e.g. 2024 */
+    unsigned           month, mday;     /* 1..12, 1..31 */
+    gt_web_day_verdict verdict;
+    int                has_light;       /* 1 if any light reading */
+    double             lux_hours;
+    uint32_t           covered_pct;     /* of the day (today: of the day so far), 0..100 */
+    uint32_t           soil_count;      /* 0: no soil readings; the rest are then 0 */
+    uint32_t           soil_min, soil_max;
+    uint32_t           dry_pct, wet_pct;    /* share of soil readings, 0..100 */
+} gt_web_report_day;
 
 /* The newest DATA from one sensor. */
 typedef struct {
@@ -84,6 +131,18 @@ typedef struct {
     int                  has_watered;
     gt_watered_event     last_watered;
     uint64_t             records;       /* records fed */
+    /* report days: a ring by local day, oldest overwritten first */
+    gt_web_day_totals    report_days[GT_WEB_REPORT_DAYS];
+    uint32_t             report_count;  /* held, at most GT_WEB_REPORT_DAYS */
+    uint32_t             report_next;   /* slot the next new day goes in */
+    /* the local day of the last 15-minute block looked up (localtime_r is
+     * slow next to one reading a second; every time zone's offset is a
+     * whole number of 15-minute steps, so a block never spans midnight) */
+    uint64_t             zone_block;    /* block number + 1; 0 = none yet */
+    int64_t              zone_day;
+    /* the plant, if set up */
+    int                  has_profile;
+    gt_plant_profile     profile;
 } gt_web_status;
 
 typedef enum {
@@ -128,6 +187,9 @@ typedef struct {
     uint64_t           last_watered_us;
     uint32_t           soil_dry_raw, soil_wet_raw;  /* the thresholds in use */
     double             low_light_lux_hours;
+    int                has_profile;
+    gt_plant_profile   profile;         /* valid if has_profile */
+    gt_web_report_day  report[GT_WEB_REPORT_DAYS];  /* oldest first; the last is today */
 } gt_web_snapshot;
 
 /* Start an empty status that analyses with `cfg` (copied in; the watering
@@ -146,8 +208,27 @@ void gt_web_status_snapshot(const gt_web_status *status, uint64_t now_us,
  * the ones held (or for NULL status). */
 const gt_web_event *gt_web_status_event(const gt_web_status *status, uint32_t index);
 
-/* Names for the JSON ("online", "needs_water", ...); "unknown" if out of range. */
+/* Set the plant (copied in), or clear it with NULL. It changes only the
+ * snapshot (name, "time to water" reminder); the light target is the
+ * analysis cfg's, which the caller sets from the profile before init.
+ * NULL status is a no-op. */
+void gt_web_status_set_profile(gt_web_status *status, const gt_plant_profile *profile);
+
+/* Names for the JSON ("online", "needs_water", "enough", ...); "unknown"
+ * if out of range. */
 const char *gt_web_sensor_state_name(gt_web_sensor_state state);
 const char *gt_web_plant_state_name(gt_web_plant_state state);
+const char *gt_web_day_verdict_name(gt_web_day_verdict verdict);
+
+/* The local calendar day (days since 1970-01-01, by the TZ setting) that
+ * timestamp_us falls in; *into_day_us (if not NULL) gets how far into that
+ * day it is. Falls back to the UTC day if the time can't be converted. */
+int64_t gt_web_local_day(uint64_t timestamp_us, uint64_t *into_day_us);
+
+/* A calendar date to its day number (1970-01-01 is 0), and back. Works for
+ * any date, before 1970 included (the proleptic Gregorian calendar). */
+int64_t gt_web_days_from_civil(int year, unsigned month, unsigned mday);
+void gt_web_civil_from_days(int64_t days, int *year_out, unsigned *month_out,
+                            unsigned *mday_out);
 
 #endif
