@@ -25,3 +25,43 @@ It starts with the rest of Green Thumb at boot (`sudo systemctl enable green-thu
 
 Readings reach the page about a minute after they are taken, because storage writes to the SD card once a minute. Why it doesn't open by itself when you join the Wi-Fi (a "captive portal") is explained in `notes/Web-Dashboard.md`.
 
+
+## Watching samples in the terminal
+All commands run on the Pi, from `~/The-Green-Thumb`.
+
+### Live, one line per sample
+This runs the two sensor programs against `hub_listen`, a small stand-in for the hub that prints each reading as it arrives. Stop the service first so only one program reads each sensor. While it is stopped, nothing is stored, no texts are sent and the dashboard is down.
+
+1. Build the three programs and stop the service:
+   ```
+   make hub_listen light_sensor soil_sensor
+   sudo systemctl stop green-thumb
+   ```
+2. In the first terminal, start the listener. The samples print here:
+   ```
+   ./build/hub_listen /tmp/gt-watch.sock
+   ```
+3. In a second terminal, start the light sensor:
+   ```
+   ./build/light_sensor /dev/i2c-1 /tmp/gt-watch.sock
+   ```
+4. In a third terminal, start the soil sensor:
+   ```
+   ./build/soil_sensor /tmp/gt-watch.sock
+   ```
+
+Each line is the sensor, the sample number and the raw reading, for example `light 12 250`.
+
+When you are done, press Ctrl-C in all three terminals, then start the service again:
+```
+sudo systemctl start green-thumb
+```
+
+### From the stored log, with the service running
+This leaves the service alone and shows the last 20 stored samples, refreshing every 5 seconds. Storage writes once a minute, so new samples appear in batches, about a minute late.
+```
+make log_dump
+watch -n 5 "./build/log_dump /var/lib/plantpi | tail -n 20"
+```
+The columns are `segment,seq,type,sensor,timestamp_us,value`. Press Ctrl-C to stop.
+
